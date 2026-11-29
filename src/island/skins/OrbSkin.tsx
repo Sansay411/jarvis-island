@@ -1,110 +1,129 @@
-// «Сфера» — a single glowing orb made of small light dots that ripples with
-// voice levels, condenses while thinking, scatters slightly on error, smiles
-// as an arc of dots when happy, and forms dot-constellations for emotes.
-// Runs zero RAF ticks when resting idle.
+// «Сфера» — a volumetric 3D holographic Fibonacci particle sphere rendered
+// with crisp pinpoint optical light and rotating orbital rings on a HiDPI canvas.
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { ActivityGlyph } from "./ActivityGlyph";
+import {
+  ORB_EDGES,
+  ORB_FOCAL,
+  ORB_RADIUS,
+  ORB_SEEDS,
+  PARTICLE_COUNT,
+  computeTargetPose,
+  project3D,
+  rotate3D,
+} from "./orbGeometry";
 import type { EyesProps } from "./types";
 import { BOX_H, BOX_W, useFaceMotion } from "./useFaceMotion";
 
-interface DotSeed {
-  ring: number; // 0 = center, 1 = inner, 2 = mid, 3 = outer
-  angle: number;
-  r: number;
-  z: number; // 0.35..1 depth factor for parallax & brightness
-  size: number;
-  scatterA: number;
-  scatterD: number;
-}
+const PAD = 10;
+const CANVAS_W = BOX_W + PAD * 2;
+const CANVAS_H = BOX_H + PAD * 2;
+const CENTER_X = CANVAS_W / 2;
+const CENTER_Y = CANVAS_H / 2;
+const RING_STEPS = 44;
 
-const CX = BOX_W / 2;
-const CY = BOX_H / 2;
+function drawOrbitalRing(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  yaw: number,
+  pitch: number,
+  roll: number,
+  rgb: string,
+  alpha: number,
+  lineWidth: number,
+) {
+  if (alpha < 0.01) return;
+  ctx.save();
+  ctx.lineWidth = lineWidth;
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  for (let s = 0; s < RING_STEPS; s++) {
+    const a0 = (s / RING_STEPS) * Math.PI * 2;
+    const a1 = ((s + 1) / RING_STEPS) * Math.PI * 2;
+    const x0 = Math.cos(a0);
+    const y0 = Math.sin(a0) * sr;
+    const z0 = Math.sin(a0) * cr;
+    const x1 = Math.cos(a1);
+    const y1 = Math.sin(a1) * sr;
+    const z1 = Math.sin(a1) * cr;
 
-const DOTS: DotSeed[] = (() => {
-  const list: DotSeed[] = [
-    { ring: 0, angle: 0, r: 0, z: 1, size: 1.55, scatterA: 0.4, scatterD: 1.2 },
-  ];
-  const rings: [number, number, number][] = [
-    [1, 6, 3.3],
-    [2, 10, 6.4],
-    [3, 14, 9.3],
-  ];
-  let idx = 1;
-  for (const [ring, count, radius] of rings) {
-    for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2 + ring * 0.42;
-      const z = Math.sqrt(Math.max(0.18, 1 - (radius / 10.6) ** 2));
-      const scatterA = angle + ((idx * 1.618) % 1 - 0.5) * 0.9;
-      const scatterD = 1.6 + ((idx * 7) % 5) * 0.72;
-      list.push({
-        ring,
-        angle,
-        r: radius,
-        z,
-        size: ring === 1 ? 1.28 : ring === 2 ? 1.05 : 0.82,
-        scatterA,
-        scatterD,
-      });
-      idx++;
-    }
+    const [rx0, ry0, rz0] = rotate3D(x0, y0, z0, yaw, pitch);
+    const [rx1, ry1, rz1] = rotate3D(x1, y1, z1, yaw, pitch);
+    const avgZ = (rz0 + rz1) * 0.5;
+    // Fade back hemisphere gently so 3D orientation reads unmistakably.
+    const depthAlpha = avgZ >= 0 ? alpha : alpha * 0.24;
+    if (depthAlpha < 0.012) continue;
+
+    const p0 = project3D(rx0, ry0, rz0, radius, ORB_FOCAL);
+    const p1 = project3D(rx1, ry1, rz1, radius, ORB_FOCAL);
+    ctx.strokeStyle = `rgba(${rgb}, ${depthAlpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo(cx + p0.px, cy + p0.py);
+    ctx.lineTo(cx + p1.px, cy + p1.py);
+    ctx.stroke();
   }
-  return list;
-})();
-
-const DOT_COUNT = DOTS.length;
-
-function arcPoint(i: number, total: number): [number, number] {
-  const t = total > 1 ? i / (total - 1) : 0.5;
-  // Two subtle layered rows along a smiling upward curve.
-  const row = i % 2 === 0 ? 0 : 1;
-  const u = (t - 0.5) * 2; // -1..1
-  const x = u * 11.2;
-  // A smile: the ends sit higher than the middle.
-  const y = -3.4 + (1 - u * u) * 6.6 + (row ? 1.65 : -0.45);
-  return [x, y];
-}
-
-function heartPoint(i: number, total: number): [number, number] {
-  // Parametric heart distributed along perimeter + inner echo.
-  const inner = i < 9;
-  const t = inner ? (i / 9) * Math.PI * 2 : ((i - 9) / Math.max(1, total - 9)) * Math.PI * 2;
-  const s = inner ? 0.34 : 0.62;
-  const x = 16 * Math.sin(t) ** 3 * s;
-  const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * s + 0.6;
-  return [x, y];
-}
-
-function starPoint(i: number, total: number): [number, number] {
-  if (i === 0) return [0, 0];
-  const arm = (i - 1) % 4;
-  const step = Math.floor((i - 1) / 4);
-  const maxStep = Math.ceil((total - 1) / 4);
-  const frac = (step + 1) / maxStep;
-  const a = (arm * Math.PI) / 2;
-  // Alternate points sit slightly off-axis near the center so the star reads full.
-  const diag = step % 2 === 1 && frac < 0.65;
-  const theta = diag ? a + Math.PI / 4 : a;
-  const rad = diag ? frac * 5.2 : frac * 10.6;
-  return [Math.cos(theta) * rad, Math.sin(theta) * rad];
+  ctx.restore();
 }
 
 export function OrbSkin(props: EyesProps) {
   const { mood, scale = 1, emote = null, bob = false, alarm = false, activity = null, onBoop } = props;
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const glowId = `orb-glow-${uid}`;
-  const coreId = `orb-core-${uid}`;
-
   const m = useFaceMotion(props, { calmness: 0.9 });
-  const dotsRef = useRef<(SVGCircleElement | null)[]>([]);
-  const haloRef = useRef<SVGCircleElement | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const phaseRef = useRef(0);
+  const structureAlphaRef = useRef(1);
 
-  const propsRef = useRef({ mood, emote, activity, reduced: m.reduced });
-  propsRef.current = { mood, emote, activity, reduced: m.reduced };
+  const simRef = useRef<{
+    initialized: boolean;
+    cx: Float32Array;
+    cy: Float32Array;
+    cz: Float32Array;
+    cs: Float32Array;
+    ca: Float32Array;
+    px: Float32Array;
+    py: Float32Array;
+    pz: Float32Array;
+    order: Int32Array;
+  } | null>(null);
+  if (!simRef.current) {
+    const order = new Int32Array(PARTICLE_COUNT);
+    for (let i = 0; i < PARTICLE_COUNT; i++) order[i] = i;
+    simRef.current = {
+      initialized: false,
+      cx: new Float32Array(PARTICLE_COUNT),
+      cy: new Float32Array(PARTICLE_COUNT),
+      cz: new Float32Array(PARTICLE_COUNT),
+      cs: new Float32Array(PARTICLE_COUNT),
+      ca: new Float32Array(PARTICLE_COUNT),
+      px: new Float32Array(PARTICLE_COUNT),
+      py: new Float32Array(PARTICLE_COUNT),
+      pz: new Float32Array(PARTICLE_COUNT),
+      order,
+    };
+  }
 
-  const renderFrame = (phase: number) => {
-    const { mood: curMood, emote: curEmote, activity: curAct, reduced } = propsRef.current;
+  const propsRef = useRef({ mood, emote, activity, reduced: m.reduced, scale });
+  propsRef.current = { mood, emote, activity, reduced: m.reduced, scale };
+
+  const drawFrame = (dt: number) => {
+    const canvas = canvasRef.current;
+    const sim = simRef.current;
+    if (!canvas || !sim) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const { mood: curMood, emote: curEmote, activity: curAct, reduced, scale: curScale } = propsRef.current;
+    const dpr = Math.min(3, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+    const backingW = Math.max(1, Math.round(CANVAS_W * curScale * dpr));
+    const backingH = Math.max(1, Math.round(CANVAS_H * curScale * dpr));
+    if (canvas.width !== backingW || canvas.height !== backingH) {
+      canvas.width = backingW;
+      canvas.height = backingH;
+    }
+
     const gx = m.gx.get();
     const lift = m.lift.get();
     const lvl = m.lvl.get();
@@ -112,219 +131,313 @@ export function OrbSkin(props: EyesProps) {
     const widen = m.widen.get();
     const sizeAsym = m.sizeL.get() - m.sizeR.get();
     const lidAvg = (m.lidL.get() + m.lidR.get()) * 0.5;
-    const tiltAvg = (m.tiltL.get() - m.tiltR.get()) * 0.5; // positive = determined, negative = sad
+    const tiltAvg = (m.tiltL.get() - m.tiltR.get()) * 0.5;
     const life = m.life.get();
+
+    const snap = reduced || !sim.initialized || dt <= 0;
+    const damp = snap ? 1 : 1 - Math.exp(-9.5 * Math.min(0.08, dt));
 
     const isError = curMood === "error";
     const isSleep = curMood === "sleep";
     const isThinking = curMood === "thinking";
     const isVoice = curMood === "listening" || curMood === "speaking";
-    const isHappyArc = curMood === "happy" || curEmote === "laugh" || curEmote === "boop";
-    const isHeart = curEmote === "heart";
-    const isStar = curEmote === "star";
-    const isWink = curEmote === "wink";
+    const isShapeEmote = curMood === "happy" || curEmote === "laugh" || curEmote === "boop" || curEmote === "heart" || curEmote === "star";
 
-    const color = isError ? "var(--danger)" : "#fffdf6";
-    const outerColor = isError ? "#ff8a7a" : "#f3e4c6";
+    const wantStructure = !isShapeEmote && !isSleep ? 1 : 0;
+    structureAlphaRef.current += (wantStructure - structureAlphaRef.current) * (snap ? 1 : Math.min(1, dt * 8));
 
-    if (haloRef.current) {
-      const hr = isSleep ? 6.5 : isThinking ? 7.8 : isVoice ? 10.2 + lvl * 4.5 : 9.8 * widen;
-      haloRef.current.setAttribute("cx", (CX + gx * 0.55).toFixed(2));
-      haloRef.current.setAttribute("cy", (CY + lift * 0.55).toFixed(2));
-      haloRef.current.setAttribute("r", Math.max(4, hr).toFixed(2));
-      haloRef.current.setAttribute("opacity", (isSleep ? 0.16 : isError ? 0.34 : 0.28 + lvl * 0.25).toFixed(2));
+    const poseInput = {
+      mood: curMood,
+      emote: curEmote,
+      activity: curAct,
+      phase: phaseRef.current,
+      gx,
+      lift,
+      lvl,
+      blink,
+      widen,
+      sizeAsym,
+      lidAvg,
+      tiltAvg,
+      life,
+      reduced,
+    };
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const target = computeTargetPose(ORB_SEEDS[i]!, poseInput);
+      if (snap) {
+        sim.cx[i] = target.tx;
+        sim.cy[i] = target.ty;
+        sim.cz[i] = target.tz;
+        sim.cs[i] = target.sizeMul;
+        sim.ca[i] = target.alphaMul;
+      } else {
+        sim.cx[i] = sim.cx[i]! + (target.tx - sim.cx[i]!) * damp;
+        sim.cy[i] = sim.cy[i]! + (target.ty - sim.cy[i]!) * damp;
+        sim.cz[i] = sim.cz[i]! + (target.tz - sim.cz[i]!) * damp;
+        sim.cs[i] = sim.cs[i]! + (target.sizeMul - sim.cs[i]!) * damp;
+        sim.ca[i] = sim.ca[i]! + (target.alphaMul - sim.ca[i]!) * damp;
+      }
+      const proj = project3D(sim.cx[i]!, sim.cy[i]!, sim.cz[i]!, ORB_RADIUS, ORB_FOCAL);
+      sim.px[i] = proj.px;
+      sim.py[i] = proj.py;
+      sim.pz[i] = proj.pz;
+    }
+    sim.initialized = true;
+
+    ctx.setTransform(backingW / CANVAS_W, 0, 0, backingH / CANVAS_H, 0, 0);
+    ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+
+    const safeWiden = 1 + (widen - 1) * 0.55;
+    const coreShiftX = CENTER_X + gx * 0.52;
+    const coreShiftY = CENTER_Y + lift * 0.52;
+
+    // 1. Subtle deep volumetric glow + upper-left holographic core sheen (leaves dark space for crisp points).
+    const auraR = isSleep ? 8.5 : isThinking ? 11.2 : isVoice ? 13.5 + lvl * 4.2 : 12.6 * safeWiden;
+    const auraGrad = ctx.createRadialGradient(coreShiftX, coreShiftY, 0.4, coreShiftX, coreShiftY, Math.max(4, auraR));
+    if (isError) {
+      auraGrad.addColorStop(0, "rgba(255, 130, 114, 0.28)");
+      auraGrad.addColorStop(0.5, "rgba(255, 90, 74, 0.14)");
+      auraGrad.addColorStop(1, "rgba(255, 90, 74, 0)");
+    } else {
+      const coreAlpha = isSleep ? 0.14 : isThinking ? 0.24 : 0.2 + lvl * 0.18;
+      auraGrad.addColorStop(0, `rgba(255, 248, 226, ${coreAlpha.toFixed(3)})`);
+      auraGrad.addColorStop(0.42, `rgba(243, 198, 128, ${(coreAlpha * 0.5).toFixed(3)})`);
+      auraGrad.addColorStop(1, "rgba(180, 125, 62, 0)");
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.arc(coreShiftX, coreShiftY, Math.max(4, auraR), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Switch to additive light blending.
+    ctx.globalCompositeOperation = "lighter";
+
+    const sAlpha = structureAlphaRef.current * Math.max(0, Math.min(1, blink));
+    const baseLineW = Math.max(0.32, 0.42 / Math.max(0.75, curScale * 0.8));
+
+    // 2. Signature J.A.R.V.I.S. holographic Fresnel rim + 2 counter-tilted 3D orbital rings.
+    if (sAlpha > 0.04) {
+      const shellRgb = isError ? "255, 122, 108" : "248, 214, 152";
+      const rimR = ORB_RADIUS * safeWiden * (isVoice ? 1 + lvl * 0.12 : 1);
+      ctx.strokeStyle = `rgba(${shellRgb}, ${(0.11 * sAlpha).toFixed(3)})`;
+      ctx.lineWidth = baseLineW * 0.9;
+      ctx.beginPath();
+      ctx.arc(coreShiftX, coreShiftY, rimR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const t = phaseRef.current;
+      const ringAlpha = (isThinking ? 0.34 : isVoice ? 0.24 + lvl * 0.16 : 0.2) * sAlpha;
+      const rScale = ORB_RADIUS * (isThinking ? 1.03 : 1.07 * safeWiden);
+      drawOrbitalRing(
+        ctx,
+        coreShiftX,
+        coreShiftY,
+        rScale,
+        (reduced ? 0.35 : t * (isThinking ? 1.05 : 0.38)) + gx * 0.14,
+        0.25 - lift * 0.1,
+        0.58,
+        isError ? "255, 120, 105" : "255, 224, 168",
+        ringAlpha,
+        baseLineW,
+      );
+      drawOrbitalRing(
+        ctx,
+        coreShiftX,
+        coreShiftY,
+        rScale * 0.95,
+        (reduced ? -0.45 : -t * (isThinking ? 0.92 : 0.29)) + gx * 0.12,
+        -0.22 - lift * 0.1,
+        -0.62,
+        isError ? "255, 160, 145" : "243, 205, 142",
+        ringAlpha * 0.82,
+        baseLineW,
+      );
     }
 
-    for (let i = 0; i < DOT_COUNT; i++) {
-      const el = dotsRef.current[i];
-      if (!el) continue;
-      const d = DOTS[i]!;
-
-      let dx: number;
-      let dy: number;
-      let rSize = d.size;
-      let op = (0.45 + 0.55 * d.z) * life;
-
-      if (isHappyArc) {
-        const [ax, ay] = arcPoint(i, DOT_COUNT);
-        dx = ax + gx * 0.45;
-        dy = ay + lift * 0.7;
-        rSize = d.ring <= 1 ? 1.25 : 1.0;
-        op = 0.92;
-      } else if (isHeart) {
-        const [hx, hy] = heartPoint(i, DOT_COUNT);
-        const pulse = reduced ? 1 : 1 + 0.08 * Math.sin(phase * 4);
-        dx = hx * pulse + gx * 0.35;
-        dy = hy * pulse + lift * 0.5;
-        rSize = i < 9 ? 0.95 : 1.15;
-        op = 0.95;
-      } else if (isStar) {
-        const [sx, sy] = starPoint(i, DOT_COUNT);
-        const rot = reduced ? 0 : phase * 0.8;
-        const c = Math.cos(rot);
-        const s = Math.sin(rot);
-        dx = sx * c - sy * s + gx * 0.35;
-        dy = sx * s + sy * c + lift * 0.5;
-        rSize = i === 0 ? 1.55 : 1.05;
-        op = 0.96;
-      } else {
-        // Spherical constellation with dynamic radial / angular modulation.
-        const spin = reduced
-          ? 0
-          : isThinking
-            ? phase * (d.ring === 2 ? -1.2 : 1.45)
-            : curAct === "draw"
-              ? phase * 1.1
-              : curAct === "code"
-                ? phase * 0.9
-                : 0;
-
-        let rad = d.r * widen;
-        if (isThinking && !curAct) {
-          rad *= 0.64 + (reduced ? 0 : 0.06 * Math.sin(phase * 2.4 + d.ring));
-        } else if (isVoice) {
-          // Concentric voice ripple traveling outward from center.
-          const wave = reduced ? lvl * 2.6 : Math.sin(phase * 5.2 - d.ring * 1.15) * (0.45 + lvl * 2.4) + lvl * 3.1;
-          rad = Math.max(0, d.r + wave * (0.35 + d.ring * 0.25));
-          rSize = d.size * (1 + lvl * 0.38);
-        } else if (curAct === "connect") {
-          const wave = reduced ? 0 : Math.sin(phase * 4.5 - d.ring * 1.2) * 1.25;
-          rad = Math.max(0, d.r * 0.92 + wave);
-        } else if (curAct === "speak") {
-          const wave = reduced ? 0 : Math.sin(phase * 6 - d.ring) * 1.5;
-          rad = Math.max(0, d.r + wave);
-        } else if (curAct === "code") {
-          rad *= 0.78;
+    // 3. Expanding acoustic voice ripples.
+    if (isVoice && lvl > 0.04) {
+      for (let w = 0; w < 2; w++) {
+        const t = reduced ? 0.45 + w * 0.35 : (phaseRef.current * 0.9 + w * 0.5) % 1;
+        const rr = ORB_RADIUS * (0.95 + t * (0.52 + lvl * 0.4));
+        const ra = (1 - t) * (0.12 + lvl * 0.22);
+        if (ra > 0.02) {
+          ctx.strokeStyle = isError ? `rgba(255, 125, 110, ${ra.toFixed(3)})` : `rgba(255, 232, 188, ${ra.toFixed(3)})`;
+          ctx.lineWidth = baseLineW;
+          ctx.beginPath();
+          ctx.arc(coreShiftX, coreShiftY, rr, 0, Math.PI * 2);
+          ctx.stroke();
         }
+      }
+    }
 
-        const theta = d.angle + spin;
-        dx = Math.cos(theta) * rad;
-        dy = Math.sin(theta) * rad;
+    // 4. Delicate front-hemisphere lattice filaments between outer Fibonacci neighbors.
+    if (sAlpha > 0.02 && !isThinking) {
+      ctx.lineWidth = baseLineW * 0.82;
+      for (let e = 0; e < ORB_EDGES.length; e++) {
+        const [a, b] = ORB_EDGES[e]!;
+        const avgZ = (sim.pz[a]! + sim.pz[b]!) * 0.5;
+        if (avgZ < 0.0) continue;
+        const depth = Math.max(0, Math.min(1, avgZ));
+        const edgeA = sAlpha * depth * 0.2;
+        if (edgeA < 0.015) continue;
+        ctx.strokeStyle = isError
+          ? `rgba(255, 130, 118, ${edgeA.toFixed(3)})`
+          : `rgba(248, 224, 178, ${edgeA.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(CENTER_X + sim.px[a]!, CENTER_Y + sim.py[a]!);
+        ctx.lineTo(CENTER_X + sim.px[b]!, CENTER_Y + sim.py[b]!);
+        ctx.stroke();
+      }
+    }
 
-        // Blink & sleep flatten vertically.
-        const flatY = isSleep ? 0.16 : Math.max(0.12, blink);
-        dy *= flatY;
+    // 5. Depth-sort particles back-to-front by projected Z and paint crisp optical nodes.
+    const order = sim.order;
+    order.sort((a, b) => sim.pz[a]! - sim.pz[b]!);
 
-        // Wink curls the right hemisphere slightly upward.
-        if (isWink && dx > 1) {
-          dy = dy * 0.22 - 1.4 * Math.sin(Math.min(1, dx / 9.5) * Math.PI);
-        }
+    const minRadius = curScale < 0.85 ? 0.52 : 0.36;
 
-        // Confusion tilts asymmetry across left/right halves.
-        if (Math.abs(sizeAsym) > 0.05) {
-          const sideScale = dx < 0 ? 1 + sizeAsym * 0.35 : 1 - sizeAsym * 0.35;
-          dy *= Math.max(0.45, sideScale);
-        }
+    for (let k = 0; k < PARTICLE_COUNT; k++) {
+      const i = order[k]!;
+      const seed = ORB_SEEDS[i]!;
+      const x = CENTER_X + sim.px[i]!;
+      const y = CENTER_Y + sim.py[i]!;
+      const z = sim.pz[i]!;
+      const depth = Math.max(0, Math.min(1, (z + 1.05) / 2.1)); // 0 = far back, 1 = front pole
+      const dotA = Math.max(0.1, Math.min(0.98, (0.14 + 0.84 * depth * depth) * sim.ca[i]!));
 
-        // Lids/tilts (sad droops outer edges, determined pinches top center).
-        if (lidAvg > 0.05) {
-          if (dy < 0) dy *= 1 - lidAvg * 0.65;
-          if (tiltAvg < -5) dy += (Math.abs(dx) / 9.5) * 2.2 * lidAvg;
-          else if (tiltAvg > 5) dy -= (Math.abs(dx) / 9.5) * 1.8 * lidAvg;
-        }
+      const persp = Math.max(0.68, Math.min(1.36, ORB_FOCAL / Math.max(0.5, ORB_FOCAL - z)));
+      const rad = Math.max(minRadius, seed.baseSize * sim.cs[i]! * persp);
 
-        // Error scatters dots slightly outward.
-        if (isError) {
-          const jitter = reduced ? 1 : 0.85 + 0.25 * Math.sin(phase * 9 + i);
-          dx += Math.cos(d.scatterA) * d.scatterD * jitter;
-          dy += Math.sin(d.scatterA) * d.scatterD * jitter * 0.55;
-        }
-
-        // 3D spherical parallax: closer (inner) dots track gaze more strongly.
-        const parallax = 0.55 + d.z * 0.75;
-        dx += gx * parallax;
-        dy += lift * parallax;
-
-        if (isSleep) op *= 0.45;
+      // Soft localized glow only on top front highlights so interior stays crisp and dark-contrasted.
+      if (z > 0.38 || isShapeEmote) {
+        const haloR = rad * 1.95;
+        const haloA = dotA * (isShapeEmote ? 0.16 : 0.18);
+        ctx.fillStyle = isError
+          ? `rgba(255, 118, 102, ${haloA.toFixed(3)})`
+          : seed.shell === 0
+            ? `rgba(255, 246, 218, ${haloA.toFixed(3)})`
+            : `rgba(255, 216, 148, ${haloA.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, haloR, 0, Math.PI * 2);
+        ctx.fill();
       }
 
-      el.setAttribute("cx", (CX + dx).toFixed(2));
-      el.setAttribute("cy", (CY + dy).toFixed(2));
-      el.setAttribute("r", Math.max(0.45, rSize).toFixed(2));
-      el.setAttribute("fill", d.ring <= 1 ? color : outerColor);
-      el.setAttribute("opacity", Math.max(0.15, Math.min(1, op)).toFixed(2));
+      // Rich warm bronze back -> amber-gold mid -> incandescent warm white front.
+      let r: number;
+      let g: number;
+      let b: number;
+      if (isError) {
+        r = 255;
+        g = Math.round(88 + 132 * depth);
+        b = Math.round(76 + 126 * depth);
+      } else if (seed.shell === 0) {
+        r = 255;
+        g = Math.round(224 + 28 * depth);
+        b = Math.round(170 + 75 * depth);
+      } else {
+        r = Math.round(178 + 77 * depth);
+        g = Math.round(122 + 129 * depth);
+        b = Math.round(64 + 180 * depth);
+      }
+
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${dotA.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
     }
+
+    ctx.globalCompositeOperation = "source-over";
   };
 
-  // Subscribe to MotionValues so blinks, gaze and emotes update without needing an idle RAF loop.
   useEffect(() => {
-    renderFrame(phaseRef.current);
+    drawFrame(0);
     const values = [m.gx, m.lift, m.lvl, m.blinkL, m.blinkR, m.widen, m.sizeL, m.sizeR, m.lidL, m.lidR, m.tiltL, m.tiltR, m.life];
-    const unsubs = values.map((mv) => mv.on("change", () => renderFrame(phaseRef.current)));
+    const unsubs = values.map((mv) => mv.on("change", () => drawFrame(0)));
     return () => unsubs.forEach((off) => off());
-  }, [mood, emote, activity, m.reduced]);
+  }, [mood, emote, activity, scale, m.reduced]);
 
-  // Continuous gentle RAF only when actively busy (never while resting idle).
   useEffect(() => {
-    const animated =
-      !m.reduced &&
-      (mood === "thinking" ||
-        mood === "listening" ||
-        mood === "speaking" ||
-        mood === "error" ||
-        Boolean(activity) ||
-        emote === "heart" ||
-        emote === "star" ||
-        bob ||
-        alarm);
-    if (!animated) {
-      renderFrame(phaseRef.current);
+    if (m.reduced) {
+      drawFrame(0);
       return;
     }
+    const highRate =
+      mood === "attentive" ||
+      mood === "thinking" ||
+      mood === "listening" ||
+      mood === "speaking" ||
+      mood === "happy" ||
+      mood === "error" ||
+      Boolean(activity) ||
+      Boolean(emote) ||
+      bob ||
+      alarm;
+
     let raf = 0;
     let last = performance.now();
+    const minFrameMs = highRate ? 0 : 32;
+
     const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      phaseRef.current += dt;
-      renderFrame(phaseRef.current);
+      if (typeof document !== "undefined" && document.hidden) {
+        last = now;
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      const elapsedMs = now - last;
+      if (elapsedMs >= minFrameMs) {
+        const dt = Math.min(0.06, elapsedMs / 1000);
+        last = now;
+        phaseRef.current += dt;
+        drawFrame(dt);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [mood, emote, activity, bob, alarm, m.reduced]);
+  }, [mood, emote, activity, bob, alarm, scale, m.reduced]);
 
   return (
-    <svg
-      width={BOX_W * scale}
-      height={BOX_H * scale}
-      viewBox={`0 0 ${BOX_W} ${BOX_H}`}
-      style={{ overflow: "visible", display: "block", pointerEvents: onBoop ? "auto" : undefined }}
+    <span
+      style={{
+        position: "relative",
+        display: "block",
+        width: BOX_W * scale,
+        height: BOX_H * scale,
+        overflow: "visible",
+        pointerEvents: onBoop ? "auto" : undefined,
+      }}
       aria-hidden="true"
       onDoubleClick={onBoop}
     >
-      <defs>
-        <radialGradient id={coreId}>
-          <stop offset="0" stopColor={mood === "error" ? "var(--danger)" : "#fffdf6"} stopOpacity="0.8" />
-          <stop offset="0.55" stopColor={mood === "error" ? "var(--danger)" : "#f3e4c6"} stopOpacity="0.28" />
-          <stop offset="1" stopColor={mood === "error" ? "var(--danger)" : "#f3e4c6"} stopOpacity="0" />
-        </radialGradient>
-        <filter id={glowId} x="-150%" y="-150%" width="400%" height="400%">
-          <feGaussianBlur in="SourceGraphic" stdDeviation="1.15" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-
-      <circle ref={haloRef} cx={CX} cy={CY} r={9.8} fill={`url(#${coreId})`} opacity={0.28} />
-      <g filter={`url(#${glowId})`}>
-        {DOTS.map((_, i) => (
-          <circle
-            key={i}
-            ref={(el) => {
-              dotsRef.current[i] = el;
-            }}
-            cx={CX}
-            cy={CY}
-            r={1}
-            fill="#f3e4c6"
-          />
-        ))}
-      </g>
-
-      <ActivityGlyph activity={activity} color="#fff6e2" variant="soft" reduced={m.reduced} scale={scale} />
-    </svg>
+      <canvas
+        ref={canvasRef}
+        style={{
+          position: "absolute",
+          left: -PAD * scale,
+          top: -PAD * scale,
+          width: CANVAS_W * scale,
+          height: CANVAS_H * scale,
+          display: "block",
+          pointerEvents: "none",
+        }}
+      />
+      {activity && (
+        <svg
+          width={BOX_W * scale}
+          height={BOX_H * scale}
+          viewBox={`0 0 ${BOX_W} ${BOX_H}`}
+          style={{
+            position: "relative",
+            overflow: "visible",
+            display: "block",
+            pointerEvents: "none",
+          }}
+        >
+          <ActivityGlyph activity={activity} color="#fff6e2" variant="soft" reduced={m.reduced} scale={scale} />
+        </svg>
+      )}
+    </span>
   );
 }

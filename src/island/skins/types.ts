@@ -35,7 +35,7 @@ export const SKINS: SkinMeta[] = [
   {
     id: "orb",
     label: "Сфера",
-    desc: "Облако светящихся точек",
+    desc: "Объёмная 3D-сфера из частиц света",
     accent: "#f3e4c6",
     accentHi: "#fffdf6",
     accentLo: "#c8a978",
