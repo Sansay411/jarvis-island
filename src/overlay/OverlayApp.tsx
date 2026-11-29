@@ -19,6 +19,8 @@ import type {
   OverlayArrowItem,
   OverlayCaptionItem,
   OverlayCardItem,
+  OverlayCursorPayload,
+  OverlayCursorState,
   OverlayDrawPayload,
   OverlayItem,
   OverlayMonitor,
@@ -34,6 +36,7 @@ import "./overlay.css";
 export interface OverlayQaProps {
   items: OverlayItem[];
   monitor: OverlayMonitor;
+  cursor?: OverlayCursorState | null;
   pulseSeq?: number;
   reducedMotion?: boolean;
   onDismissCard?: (id: string) => void;
@@ -180,6 +183,7 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
     qa ? qa.items.map((it) => wrapItem(it, Date.now())) : [],
   );
   const [monitor, setMonitor] = useState<OverlayMonitor>(() => qa?.monitor ?? DEFAULT_MONITOR);
+  const [cursor, setCursor] = useState<OverlayCursorState | null>(() => qa?.cursor ?? null);
   const [pulseSeq, setPulseSeq] = useState<number>(() => qa?.pulseSeq ?? 0);
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => qa?.reducedMotion ?? false);
   const [viewport, setViewport] = useState<ViewportSize>(() => ({
@@ -210,7 +214,8 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
     if (!qa) return;
     setActive(qa.items.map((it) => wrapItem(it, Date.now())));
     setMonitor(qa.monitor);
-  }, [qa?.items, qa?.monitor]);
+    setCursor(qa.cursor ?? null);
+  }, [qa?.items, qa?.monitor, qa?.cursor]);
 
   useEffect(() => {
     if (qa?.pulseSeq !== undefined) setPulseSeq(qa.pulseSeq);
@@ -255,7 +260,15 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
     void Promise.all([
       listen<OverlayDrawPayload>("overlay:draw", (e) => applyDraw(e.payload)),
       listen("overlay:clear", () => {
-        if (alive) setActive([]);
+        if (alive) {
+          setActive([]);
+          setCursor(null);
+        }
+      }),
+      listen<OverlayCursorPayload>("overlay:cursor", (e) => {
+        if (!alive) return;
+        if (e.payload.monitor) setMonitor(e.payload.monitor);
+        setCursor(e.payload.cursor ?? null);
       }),
       listen("overlay:pulse", () => {
         if (alive) setPulseSeq((n) => n + 1);
@@ -275,6 +288,7 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
           setMonitor(snap.monitor);
           const now = Date.now();
           setActive(snap.items.map((it) => wrapItem(it, now)));
+          setCursor(snap.cursor ?? null);
         })
         .catch(() => {});
       void syncSettings();
@@ -637,6 +651,40 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
           onMoved={reportInteractiveRects}
         />
       ))}
+
+      {/* Click-through virtual second cursor for Jarvis */}
+      {cursor && cursor.visible && (() => {
+        const pt = physicalToCssPoint({ x: cursor.x, y: cursor.y }, monitor);
+        const cx = Math.max(0, Math.min(viewport.width, pt.x));
+        const cy = Math.max(0, Math.min(viewport.height, pt.y));
+        const nearRight = cx > viewport.width - 190;
+        const nearBottom = cy > viewport.height - 46;
+        return (
+          <div
+            className={`ov-vcursor ov-vcursor--${cursor.state}`}
+            style={{ transform: `translate3d(${cx}px, ${cy}px, 0)` }}
+            aria-hidden="true"
+          >
+            {cursor.clickSeq > 0 && (
+              <span key={cursor.clickSeq} className="ov-vcursor-ripple" />
+            )}
+            <svg className="ov-vcursor-svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M4.2 2.8L18.4 12.1L11.7 13.7L8.4 20.1L4.2 2.8Z"
+                fill="var(--amber)"
+                stroke="#121318"
+                strokeWidth="1.75"
+                strokeLinejoin="round"
+              />
+              <circle cx="9.6" cy="11.2" r="2.1" fill="#fff4dc" />
+            </svg>
+            <div className={`ov-vcursor-tag${nearRight ? " is-left" : ""}${nearBottom ? " is-above" : ""}`}>
+              <span className="ov-vcursor-dot" />
+              <span>{cursor.label ? `Джарвис · ${cursor.label}` : "Джарвис"}</span>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

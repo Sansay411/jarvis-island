@@ -518,7 +518,7 @@ impl Pipeline {
             .vm
             .app
             .try_state::<Arc<crate::area::AreaManager>>()
-            .is_some_and(|a| a.has_pending());
+            .is_some_and(|a| a.pending_age().is_some_and(|age| age < Duration::from_secs(300)));
         has_area || self.invite_until.is_some_and(|t| Instant::now() < t)
     }
 
@@ -820,14 +820,15 @@ impl VoiceManager {
         // Phrases are synthesised one at a time, in order.
         let (synth_tx, mut synth_rx) = mpsc::unbounded_channel::<(u64, String)>();
         let synth_generation=Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let live_speaker = Arc::new(parking_lot::Mutex::new(speaker));
         {
             let ev_tx = ev_tx.clone();
-            let speaker = speaker.clone();
+            let live_speaker = live_speaker.clone();
             let generation=synth_generation.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some((gen, phrase)) = synth_rx.recv().await {
                     if gen!=generation.load(std::sync::atomic::Ordering::Acquire) { continue; }
-                    let sp = speaker.clone();
+                    let sp = live_speaker.lock().clone();
                     let (chunks, live) = (ev_tx.clone(), generation.clone());
                     let pcm = tokio::task::spawn_blocking(move || {
                         // Streaming voices start playing before the phrase is
@@ -1239,6 +1240,20 @@ impl VoiceManager {
                                             continue;
                                         }
                                         Intent::Unsure(text) => {
+                                            let has_area = pl
+                                                .vm
+                                                .app
+                                                .try_state::<Arc<crate::area::AreaManager>>()
+                                                .is_some_and(|a| a.has_pending());
+                                            if has_area {
+                                                tracing::info!(words, "voice: unsure phrasing promoted to Addressed because a screen area is pending");
+                                                pl.emit_transcript("user", &text, true);
+                                                pl.speech_end_at = Some(ended);
+                                                pl.first_audio_pending = true;
+                                                pl.on_request(text, continues, Heard::Addressed, woke_here);
+                                                pl.refresh_state(&vad);
+                                                continue;
+                                            }
                                             tracing::info!(words, "voice: named words that read like talk, for the model to judge");
                                             pl.ambient_line = Some(text.clone());
                                             pl.speech_end_at = Some(ended);
@@ -1475,6 +1490,24 @@ impl VoiceManager {
                         Ctl::Rest => pl.rest(),
                         Ctl::Hush => pl.hush(),
                         Ctl::Say(line) => pl.say(line),
+                        Ctl::RefreshSettings => {
+                            let s = store.settings();
+                            pl.wake_enabled = s.voice.wake_word;
+                            pl.cloud_stt = s.voice.cloud_stt;
+                            pl.duck_media = s.voice.duck_media;
+                            pl.address_vy = s.persona.address == "vy";
+                            let speech = self.speech.clone();
+                            let live_sp = live_speaker.clone();
+                            let (v_id, v_rate) = (s.voice.tts_voice, s.voice.tts_rate);
+                            tokio::task::spawn_blocking(move || {
+                                if let Ok(sp) = speech.get(&v_id, v_rate) {
+                                    *live_sp.lock() = sp;
+                                }
+                            });
+                            if !pl.wake_enabled && !pl.awake {
+                                pl.ending = true;
+                            }
+                        }
                     }
                     pl.refresh_state(&vad);
                 }

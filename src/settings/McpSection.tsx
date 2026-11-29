@@ -8,6 +8,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
 import { hasTauri } from "../lib/workspace-ipc";
+import { settingsPlatformCopy } from "../lib/platform";
+
+const platformCopy = settingsPlatformCopy();
 import { Group, Row, Segmented, Switch } from "./controls";
 import { build, CATALOG, CATEGORIES, NEEDS_LABEL, ready, type CatalogCategory, type CatalogEntry } from "./mcpCatalog";
 
@@ -162,6 +165,16 @@ function ServerForm({ initial, onDone, notify }: { initial: Draft; onDone: () =>
       setSaving(true);
       notify("info", d.enabled ? "Запускаю сервер и читаю его инструменты…" : "Сохраняю…");
       await invoke("mcp_save", { config, secrets, previousId: d.previousId });
+      if (d.enabled && hasTauri()) {
+        const latest = await invoke<ServerView[]>("mcp_list").catch(() => [] as ServerView[]);
+        const savedId = d.previousId || d.name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+        const matched = latest.find((s) => s.config.id === savedId || s.config.name === d.name);
+        if (matched && matched.state === "failed") {
+          notify("error", matched.error ? `${d.name}: ${matched.error}` : `${d.name}: не удалось запустить сервер`);
+          onDone();
+          return;
+        }
+      }
       notify("ok", "Сервер сохранён");
       onDone();
     } catch (e) {
@@ -214,7 +227,7 @@ function ServerForm({ initial, onDone, notify }: { initial: Draft; onDone: () =>
       )}
       <Row
         label={d.kind === "stdio" ? "Переменные окружения" : "Заголовки"}
-        hint={`${d.kind === "stdio" ? "ИМЯ=значение" : "Имя: значение"}, по одной на строку. Хранятся в диспетчере учётных данных Windows.`}
+        hint={`${d.kind === "stdio" ? "ИМЯ=значение" : "Имя: значение"}, по одной на строку. Хранятся в ${platformCopy.keyStoreLocation}.`}
       >
         {d.secrets === null ? (
           <div className="inline">
@@ -224,7 +237,7 @@ function ServerForm({ initial, onDone, notify }: { initial: Draft; onDone: () =>
             </button>
           </div>
         ) : (
-          <>
+          <div className="row-control-stack">
             <textarea
               className="mono"
               rows={2}
@@ -237,7 +250,7 @@ function ServerForm({ initial, onDone, notify }: { initial: Draft; onDone: () =>
             {d.kind === "http" && d.storedKeys.length > 0 && !sameOrigin(initial.url, d.url) && (
               <span className="note">Адрес изменился, поэтому сохранённые заголовки не переносятся. Введите их заново.</span>
             )}
-          </>
+          </div>
         )}
       </Row>
       <div className="actions mcp-form-actions">
@@ -305,6 +318,15 @@ function CatalogCard({ entry, installed, notify, onDone }: { entry: CatalogEntry
       const { transport, secrets } = build(entry, values);
       const config: ServerConfig = { id: entry.id, name: entry.name, enabled: true, transport, envKeys: [], headerKeys: [], disabledTools: [] };
       await invoke("mcp_save", { config, secrets, previousId: null });
+      if (hasTauri()) {
+        const latest = await invoke<ServerView[]>("mcp_list").catch(() => [] as ServerView[]);
+        const matched = latest.find((s) => s.config.id === entry.id);
+        if (matched && matched.state === "failed") {
+          notify("error", matched.error ? `${entry.name}: ${matched.error}` : `${entry.name}: не удалось подключиться`);
+          onDone();
+          return;
+        }
+      }
       notify("ok", `${entry.name} подключён`);
       setOpen(false);
       onDone();
@@ -355,7 +377,18 @@ function CatalogCard({ entry, installed, notify, onDone }: { entry: CatalogEntry
                   onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
                 />
                 {f.link && (
-                  <a className="mcp-cat-link" href={f.link} target="_blank" rel="noreferrer">
+                  <a
+                    className="mcp-cat-link"
+                    href={f.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => {
+                      if (hasTauri() && f.link) {
+                        e.preventDefault();
+                        void invoke("open_url", { url: f.link }).catch((err) => notify("error", errorMessage(err)));
+                      }
+                    }}
+                  >
                     Где взять
                   </a>
                 )}
@@ -371,7 +404,7 @@ function CatalogCard({ entry, installed, notify, onDone }: { entry: CatalogEntry
             </button>
           </div>
           {(entry.fields.some((f) => f.target === "env" || f.target === "header")) && (
-            <p className="note">Ключи хранятся в диспетчере учётных данных Windows и уходят только этому серверу.</p>
+            <p className="note">Ключи хранятся в {platformCopy.keyStoreLocation} и уходят только этому серверу.</p>
           )}
         </div>
       )}
@@ -393,7 +426,14 @@ function Catalog({ servers, notify, onDone }: { servers: ServerView[]; notify: (
         <input className="mcp-cat-search" value={query} placeholder="Найти: почта, поиск, GitHub, умный дом…" onChange={(e) => setQuery(e.target.value)} />
         <div className="mcp-cat-chips" role="tablist">
           {CATEGORIES.map((c) => (
-            <button key={c.id} className={`mcp-cat-chip${cat === c.id ? " is-on" : ""}`} onClick={() => setCat(c.id)}>
+            <button
+              key={c.id}
+              type="button"
+              role="tab"
+              aria-selected={cat === c.id}
+              className={`mcp-cat-chip${cat === c.id ? " is-on" : ""}`}
+              onClick={() => setCat(c.id)}
+            >
               {c.label}
             </button>
           ))}
@@ -556,7 +596,11 @@ export function McpSection({ notify, vy }: { notify: (tone: Tone, text: string) 
         </Group>
       ) : (
         <Group title={form === "import" ? "Импорт" : form.previousId ? `Изменить «${form.name}»` : "Новый сервер"}>
-          {form === "import" ? <ImportForm onDone={close} notify={notify} /> : <ServerForm initial={form} onDone={close} notify={notify} />}
+          {form === "import" ? (
+            <ImportForm onDone={close} notify={notify} />
+          ) : (
+            <ServerForm key={form.previousId ?? "new"} initial={form} onDone={close} notify={notify} />
+          )}
         </Group>
       )}
     </>

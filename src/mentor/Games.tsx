@@ -3,19 +3,22 @@
 // feed, spent on a skill.
 
 import { useEffect, useRef, useState } from "react";
-import { gamesIpc } from "../games/ipc";
 import type { BoardGameId } from "../games/types";
 import { mentorIpc } from "../store/mentor";
 import { ART, type ArtName } from "./art";
 
 const BOARD_GAMES: Array<{ id: BoardGameId; art: ArtName; title: string; meta: string; text: string }> = [
-  { id: "chess", art: "chess", title: "Шахматы с Джарвисом", meta: "Партия 1×1 · живой голос", text: "Настоящая партия за доской: комментирую ходы, шучу или играю строго по-деловому." },
-  { id: "checkers", art: "checkers", title: "Русские шашки", meta: "8×8 · дамки и серии боя", text: "Обязательный бой вперёд и назад, прорывы в дамки и живой спор за столом." },
-  { id: "battleship", art: "battleship", title: "Морской бой", meta: "10×10 · флот", text: "Честная морская дуэль без подглядывания: расставь корабли и проверим интуицию." },
+  { id: "chess", art: "chess", title: "Шахматы", meta: "Лёгкий · Соперник · Мастер", text: "Классика FIDE 8×8. Спокойная партия против Джарвиса без лишнего шума." },
+  { id: "checkers", art: "checkers", title: "Русские шашки", meta: "Лёгкий · Соперник · Мастер", text: "Обязательный бой вперёд и назад, серии прыжков и дальнобойные дамки." },
+  { id: "battleship", art: "battleship", title: "Морской бой", meta: "Лёгкий · Соперник · Мастер", text: "Честная морская дуэль 10×10 без подглядывания: расставь флот и найди корабли." },
 ];
 
-export type GameId = "sprint" | "words" | "sudoku" | "schulte" | "memory";
+export type GameId = BoardGameId | "sprint" | "words" | "sudoku" | "schulte" | "memory";
+export const BOARD_GAME_IDS: BoardGameId[] = ["chess", "checkers", "battleship"];
 export const GAME_TITLE: Record<GameId, string> = {
+  chess: "Шахматы",
+  checkers: "Русские шашки",
+  battleship: "Морской бой",
   sprint: "Спринт счёта",
   words: "Слова на скорость",
   sudoku: "Судоку",
@@ -23,8 +26,17 @@ export const GAME_TITLE: Record<GameId, string> = {
   memory: "Мемори",
 };
 /** The track a game trains. */
-export const GAME_TRACK: Record<GameId, string> = { sprint: "code", words: "english", sudoku: "mind", schulte: "mind", memory: "mind" };
-const GAMES: Array<{ id: GameId; art: ArtName; meta: string; text: string }> = [
+export const GAME_TRACK: Record<GameId, string> = {
+  chess: "mind",
+  checkers: "mind",
+  battleship: "mind",
+  sprint: "code",
+  words: "english",
+  sudoku: "mind",
+  schulte: "mind",
+  memory: "mind",
+};
+const GAMES: Array<{ id: Exclude<GameId, BoardGameId>; art: ArtName; meta: string; text: string }> = [
   { id: "sudoku", art: "level", meta: "4×4 с картинками до 9×9", text: "Мини-судоку с моими иконками или классика трёх уровней. Подсказка, если застрял." },
   { id: "sprint", art: "sprint", meta: "60 секунд", text: "Примеры в уме на время. Каждый верный: очко, сложность растёт." },
   { id: "words", art: "words", meta: "60 секунд", text: "Слово и перевод. Чем быстрее, тем больше слов." },
@@ -41,27 +53,30 @@ export function GamePicker({ onPick }: { onPick: (g: GameId) => void }) {
     void Promise.all(GAMES.map((g) => mentorIpc.best(GAME_TITLE[g.id]).then((v) => [g.id, v] as const))).then((all) => setBest(Object.fromEntries(all)));
   }, []);
   return (
-    <div className="rs-games is-many">
-      {BOARD_GAMES.map((bg) => (
-        <button key={bg.id} type="button" className="rs-tile is-feature" onClick={() => void gamesIpc.open(bg.id)}>
-          <img className="rs-tile-art" src={ART[bg.art]} alt="" draggable={false} />
-          <span className="rs-tile-badge">С Джарвисом</span>
-          <b>{bg.title}</b>
-          <span className="rs-tile-meta">{bg.meta}</span>
-          <span className="rs-tile-text">{bg.text}</span>
-        </button>
-      ))}
-      {GAMES.map((g) => (
-        <button key={g.id} type="button" className="rs-tile" onClick={() => onPick(g.id)}>
-          <img className="rs-tile-art" src={ART[g.art]} alt="" draggable={false} />
-          <b>{GAME_TITLE[g.id]}</b>
-          <span className="rs-tile-meta">
-            {g.meta}
-            {best[g.id] ? ` · рекорд ${best[g.id]}` : ""}
-          </span>
-          <span className="rs-tile-text">{g.text}</span>
-        </button>
-      ))}
+    <div className="rs-games-wrap">
+      <div className="rs-games rs-games-board">
+        {BOARD_GAMES.map((bg) => (
+          <button key={bg.id} type="button" className="rs-tile is-board-card" onClick={() => onPick(bg.id)}>
+            <img className="rs-tile-art" src={ART[bg.art]} alt="" draggable={false} />
+            <b>{bg.title}</b>
+            <span className="rs-tile-meta">{bg.meta}</span>
+            <span className="rs-tile-text">{bg.text}</span>
+          </button>
+        ))}
+      </div>
+      <div className="rs-games is-many">
+        {GAMES.map((g) => (
+          <button key={g.id} type="button" className="rs-tile" onClick={() => onPick(g.id)}>
+            <img className="rs-tile-art" src={ART[g.art]} alt="" draggable={false} />
+            <b>{GAME_TITLE[g.id]}</b>
+            <span className="rs-tile-meta">
+              {g.meta}
+              {best[g.id] ? ` · рекорд ${best[g.id]}` : ""}
+            </span>
+            <span className="rs-tile-text">{g.text}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

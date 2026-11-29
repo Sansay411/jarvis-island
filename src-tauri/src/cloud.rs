@@ -160,15 +160,15 @@ pub fn recognize(pcm: &[f32]) -> AppResult<String> {
 }
 
 /// How long after the request ended the cloud answer is still awaited.
-const STT_DEADLINE: Duration = Duration::from_millis(2500);
+const STT_DEADLINE: Duration = Duration::from_millis(1350);
 /// Late answers in a row; two of them pause the cloud for half an hour, so a
 /// slow line does not hold every request for the whole deadline.
 static STT_LATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Recognise a finished request: SpeechKit through the cloud and the local
 /// model at once. The cloud text wins when it arrives within
-/// [`STT_DEADLINE`] and has words; otherwise the local one is used, so a
-/// slow or absent network costs little.
+/// [`STT_DEADLINE`] and has words; unambiguous local fast/stop commands win
+/// immediately without waiting on the network.
 pub fn transcribe_request(pcm: &[f32], local: impl FnOnce() -> AppResult<Transcript>) -> AppResult<Transcript> {
     if !stt_available() || !(STT_MIN..=STT_MAX).contains(&pcm.len()) {
         return local();
@@ -180,6 +180,11 @@ pub fn transcribe_request(pcm: &[f32], local: impl FnOnce() -> AppResult<Transcr
         let _ = tx.send(recognize(&audio));
     });
     let mine = local();
+    if let Ok(ref t) = mine {
+        if crate::agent::fast::device_command(&t.text) || crate::voice::intent::is_stop(&t.text) {
+            return mine;
+        }
+    }
     match rx.recv_timeout(STT_DEADLINE.saturating_sub(started.elapsed())) {
         Ok(Ok(text)) if stt::is_meaningful(&text) => {
             STT_LATE.store(0, std::sync::atomic::Ordering::Relaxed);

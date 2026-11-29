@@ -61,10 +61,14 @@ function ModelCombobox({
 }) {
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(true);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setActiveIdx(-1);
+      return;
+    }
     const onDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -75,6 +79,10 @@ function ModelCombobox({
   }, [open]);
 
   const visible = useMemo(() => modelFilter(models, value, showAll), [models, value, showAll]);
+
+  useEffect(() => {
+    setActiveIdx((i) => (i >= visible.length ? Math.max(-1, visible.length - 1) : i));
+  }, [visible.length]);
 
   return (
     <div className="model-combo" ref={wrapRef}>
@@ -95,7 +103,31 @@ function ModelCombobox({
           onChange={(e) => {
             onChange(e.target.value);
             setShowAll(false);
+            setActiveIdx(-1);
             if (models.length > 0) setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setOpen(false);
+              return;
+            }
+            if (visible.length === 0) return;
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              if (!open) setOpen(true);
+              setActiveIdx((i) => (i + 1) % visible.length);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              if (!open) setOpen(true);
+              setActiveIdx((i) => (i <= 0 ? visible.length - 1 : i - 1));
+            } else if (e.key === "Enter" && open && activeIdx >= 0 && activeIdx < visible.length) {
+              e.preventDefault();
+              const picked = visible[activeIdx];
+              if (picked) {
+                onChange(picked.id);
+                setOpen(false);
+              }
+            }
           }}
         />
         {models.length > 0 && (
@@ -126,15 +158,17 @@ function ModelCombobox({
 
       {open && visible.length > 0 && (
         <ul className="model-menu" role="listbox" aria-label="Модели на сервере">
-          {visible.map((m) => {
-            const active = m.id === value;
+          {visible.map((m, idx) => {
+            const selected = m.id === value;
+            const active = idx === activeIdx || (activeIdx < 0 && selected);
             const note = m.reason ?? (m.vision === "yes" ? "видит экран" : undefined);
             return (
-              <li key={m.id} role="option" aria-selected={active}>
+              <li key={m.id} role="option" aria-selected={selected}>
                 <button
                   type="button"
                   className={`model-opt${active ? " is-active" : ""}${!m.suitable ? " is-unsuitable" : ""}`}
                   title={m.reason ?? undefined}
+                  onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => {
                     onChange(m.id);
                     setOpen(false);
@@ -161,6 +195,7 @@ export function ModelSection({
   presets,
   preset,
   hasLlmKey,
+  llmKeyMatchesOrigin,
   busy,
   onPatchProvider,
   onTest,
@@ -171,6 +206,7 @@ export function ModelSection({
   presets: ProviderPreset[];
   preset: ProviderPreset;
   hasLlmKey: boolean;
+  llmKeyMatchesOrigin?: boolean;
   busy: boolean;
   onPatchProvider: (patch: Partial<ProviderDraft>) => void;
   onTest: () => void;
@@ -182,6 +218,8 @@ export function ModelSection({
 
   const [modelsList, setModelsList] = useState<ModelsListResult | null>(qaMock?.models ?? null);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const modelsSeq = useRef(0);
 
   const [probe, setProbe] = useState<ModelProbe | null>(qaMock?.probe ?? null);
   const [probeLoading, setProbeLoading] = useState(false);
@@ -199,20 +237,26 @@ export function ModelSection({
   const fetchModels = useCallback(async () => {
     if (!isLocal || !effectiveUrl) {
       setModelsList(null);
+      setModelsError(null);
       return;
     }
     if (!hasTauri()) return;
+    const seq = ++modelsSeq.current;
     setModelsLoading(true);
+    setModelsError(null);
     try {
       const res = await invoke<ModelsListResult>("models_list", {
         preset: preset.id,
         baseUrl: effectiveUrl,
       });
+      if (modelsSeq.current !== seq) return;
       setModelsList(res);
-    } catch {
+    } catch (e) {
+      if (modelsSeq.current !== seq) return;
       setModelsList(null);
+      setModelsError(errorMessage(e));
     } finally {
-      setModelsLoading(false);
+      if (modelsSeq.current === seq) setModelsLoading(false);
     }
   }, [isLocal, effectiveUrl, preset.id]);
 
@@ -321,14 +365,21 @@ export function ModelSection({
       }
     >
       {isLocal ? (
-        <ModelCombobox
-          value={provider.model}
-          placeholder="Выберите или введите модель"
-          models={modelsList?.models ?? []}
-          loading={modelsLoading}
-          onChange={(m) => onPatchProvider({ model: m })}
-          onRefresh={() => void fetchModels()}
-        />
+        <>
+          <ModelCombobox
+            value={provider.model}
+            placeholder="Выберите или введите модель"
+            models={modelsList?.models ?? []}
+            loading={modelsLoading}
+            onChange={(m) => onPatchProvider({ model: m })}
+            onRefresh={() => void fetchModels()}
+          />
+          {modelsError && (
+            <p className="probe-key-hint" style={{ color: "var(--err, #b42318)" }}>
+              {modelsError}
+            </p>
+          )}
+        </>
       ) : (
         <input
           className="mono"
@@ -376,10 +427,11 @@ export function ModelSection({
             value={provider.preset}
             onChange={(e) => {
               const p = presets.find((x) => x.id === e.target.value)!;
+              const keepModel = p.defaultModel || (p.id === provider.preset ? provider.model : "");
               onPatchProvider({
                 preset: p.id,
                 baseUrl: "",
-                model: p.defaultModel || (isLocalOrCustomPreset(p.id) ? "" : provider.model),
+                model: keepModel,
               });
             }}
           >
@@ -391,17 +443,23 @@ export function ModelSection({
           </select>
         </Row>
 
+        {isLocal && preset.id === "custom" && apiUrlRow}
+
         {preset.needsKey && (
           <>
             {renderKeyField(effectiveUrl)}
             {preset.id === "custom" && !hasLlmKey && (
               <p className="probe-key-hint">Для локальных адресов (localhost) ключ не обязателен.</p>
             )}
+            {hasLlmKey && llmKeyMatchesOrigin === false && preset.id !== "custom" && (
+              <p className="probe-key-hint">
+                Сохранённый ключ относится к другому провайдеру — нажмите «Заменить», чтобы указать ключ для {preset.label}.
+              </p>
+            )}
           </>
         )}
 
-        {isLocal && preset.id === "custom" && apiUrlRow}
-        {isLocal && modelInputRow}
+        {(isLocal || preset.defaultModel === "") && modelInputRow}
 
         {isLocal && provider.model.trim() && (
           <div className={`probe-card${probe ? ` is-${probe.verdict}` : ""}`} role="region" aria-label="Проверка локальной модели">
@@ -500,7 +558,7 @@ export function ModelSection({
           <details className="more">
             <summary>{isLocal ? "Дополнительные настройки сервера" : "Адрес API и модель для экрана"}</summary>
             {(!isLocal || preset.id !== "custom") && apiUrlRow}
-            {!isLocal && modelInputRow}
+            {!isLocal && preset.defaultModel !== "" && modelInputRow}
             {!showVisionFieldOutside && visionModelRow}
           </details>
         )}

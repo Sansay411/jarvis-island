@@ -213,6 +213,9 @@ pub async fn connect(planner: &Arc<Planner>, client_id_in: String, client_secret
         if s.planner.google_client_id != id {
             s.planner.google_client_id = id.clone();
             planner.store().save_settings(&s)?;
+            if let Some(app) = planner.app() {
+                let _ = app.emit("settings:changed", ());
+            }
         }
     }
 

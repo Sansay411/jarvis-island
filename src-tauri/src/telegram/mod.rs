@@ -14,7 +14,7 @@ use chrono::{Datelike, Duration as CDur, Local, NaiveDate, NaiveTime, Weekday};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::{AppError, AppResult};
 use crate::store::secrets;
@@ -102,6 +102,32 @@ impl Bot {
         let code = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         self.inner.lock().pairing = Some(code.clone());
         code
+    }
+
+    pub fn clear_state(&self) {
+        let mut i = self.inner.lock();
+        i.username.clear();
+        i.token_seen.clear();
+        i.pairing = None;
+        i.error = None;
+        i.running = false;
+    }
+
+    pub async fn probe_me(&self, app: &AppHandle, token: &str) -> AppResult<String> {
+        let me = call(token, "getMe", json!({}), 10).await?;
+        let name = me.get("username").and_then(Value::as_str).unwrap_or("").to_string();
+        let store = app.state::<crate::state::AppState>().store.clone();
+        let mut s = store.settings();
+        if s.telegram.bot_username != name {
+            s.telegram.bot_username = name.clone();
+            let _ = store.save_settings(&s);
+            let _ = app.emit("settings:changed", ());
+        }
+        let mut i = self.inner.lock();
+        i.username = name.clone();
+        i.token_seen = token.to_string();
+        i.error = None;
+        Ok(name)
     }
 }
 
@@ -425,6 +451,7 @@ async fn handle(app: &AppHandle, bot: &Bot, token: &str, u: &Value) -> AppResult
                 let mut s = store.settings();
                 s.telegram.chat_id = chat;
                 store.save_settings(&s)?;
+                let _ = app.emit("settings:changed", ());
                 bot.inner.lock().pairing = None;
                 return send(token, chat, "Готово, этот чат привязан к Джарвису. Утром пришлю план, вечером — итог дня, перед событиями — напоминания.", Some(menu())).await;
             }
@@ -551,6 +578,7 @@ pub fn spawn(app: AppHandle, bot: Arc<Bot>) {
                         if s.telegram.bot_username != name {
                             s.telegram.bot_username = name.clone();
                             let _ = store.save_settings(&s);
+                            let _ = app.emit("settings:changed", ());
                         }
                         let mut i = bot.inner.lock();
                         i.username = name;

@@ -19,7 +19,6 @@ pub mod cloud;
 pub mod clips;
 pub mod error;
 pub mod filekit;
-pub mod games;
 pub mod geo;
 pub mod github;
 pub mod hub;
@@ -27,7 +26,6 @@ mod ipc;
 mod ipc_area;
 mod ipc_clips;
 mod ipc_files;
-mod ipc_games;
 mod ipc_hub;
 pub mod jobs;
 pub mod learn;
@@ -82,7 +80,8 @@ fn init_logging() {
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let chat = MenuItem::with_id(app, "chat", "Открыть чат", true, None::<&str>)?;
-    let games_item = MenuItem::with_id(app, "games", "Игры с Джарвисом", true, None::<&str>)?;
+    let area_pick = MenuItem::with_id(app, "area_pick", "Выделить область (Ctrl+Alt+A)", true, None::<&str>)?;
+    let games_item = MenuItem::with_id(app, "games", "Игры (Перезагрузка)", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Показать или скрыть остров", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Настройки", true, None::<&str>)?;
     let update = MenuItem::with_id(app, "update", "Проверить обновления", true, None::<&str>)?;
@@ -90,7 +89,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Выйти из JARVIS", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&chat, &games_item, &toggle, &sep, &cancel, &settings, &update, &sep2, &quit])?;
+    let menu = Menu::with_items(app, &[&chat, &area_pick, &games_item, &toggle, &sep, &cancel, &settings, &update, &sep2, &quit])?;
     TrayIconBuilder::with_id("jarvis")
         .icon(app.default_window_icon().cloned().expect("bundled icon"))
         .tooltip("JARVIS")
@@ -102,8 +101,18 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 app.state::<AppState>().island.set_user_hidden(false);
                 emit_command(app, "open-workspace");
             }
+            "area_pick" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = area::open_picker(&app) {
+                        tracing::warn!("tray area_pick failed: {e}");
+                        app.state::<Arc<agent::Agent>>().post_report(e.to_string(), false);
+                        emit_command(&app, "open-workspace");
+                    }
+                });
+            }
             "games" => {
-                let _ = app.state::<Arc<games::GamesHub>>().open_window(None);
+                let _ = app.state::<Arc<mentor::Mentor>>().voluntary(Some("games".into()));
             }
             "cancel" => app.state::<Arc<agent::Agent>>().cancel(),
             "settings" => {
@@ -296,12 +305,12 @@ pub fn run() {
             let mentor = mentor::Mentor::new(Some(app.handle().clone()), app.state::<AppState>().store.clone())?;
             mentor::guard::spawn(app.handle().clone(), mentor.clone());
             app.manage(mentor);
-            app.manage(games::GamesHub::new(Some(app.handle().clone()), app.state::<AppState>().store.clone()));
             let bot = Arc::new(telegram::Bot::default());
             telegram::spawn(app.handle().clone(), bot.clone());
             app.manage(bot);
             app.manage(jobs::JobManager::new(app.handle().clone()));
             let area_mgr = area::AreaManager::new(app.handle().clone());
+            area_mgr.sync_settings(&settings);
             area_mgr.spawn_circle_watcher();
             app.manage(area_mgr);
             app.manage(voice::VoiceManager::new(app.handle().clone()));
@@ -369,11 +378,15 @@ pub fn run() {
                 }
                 return;
             }
-            if window.label() == games::GAMES_LABEL {
-                if matches!(event, WindowEvent::Destroyed) {
-                    if let Some(g) = window.app_handle().try_state::<Arc<games::GamesHub>>() {
-                        g.on_window_closed();
+            if window.label() == area::PICKER_LABEL {
+                match event {
+                    WindowEvent::Destroyed => {
+                        if let Some(mgr) = window.app_handle().try_state::<Arc<area::AreaManager>>() {
+                            mgr.on_picker_destroyed();
+                        }
                     }
+                    WindowEvent::Focused(false) => area::on_picker_focus_lost(window.app_handle()),
+                    _ => {}
                 }
                 return;
             }
@@ -474,11 +487,13 @@ pub fn run() {
             ipc_agent::learn_reflect_now,
             ipc_agent::history_clear,
             ipc_agent::tasks_recent,
+            ipc_agent::open_url,
             ipc_agent::settings_open,
             ipc_agent::welcome_open,
             ipc_agent::welcome_dismiss,
             ipc_agent::welcome_complete,
             ipc_area::area_open_picker,
+            ipc_area::area_picker_ready,
             ipc_area::area_picker_state,
             ipc_area::area_confirm_rect,
             ipc_area::area_confirm_click,
@@ -556,13 +571,6 @@ pub fn run() {
             ipc_mentor::telegram_set_token,
             ipc_mentor::telegram_pair,
             ipc_mentor::telegram_unbind,
-            ipc_games::games_open,
-            ipc_games::games_ready,
-            ipc_games::games_stats,
-            ipc_games::games_record_finish,
-            ipc_games::games_sync_snapshot,
-            ipc_games::games_reply_cmd,
-            ipc_games::games_comment,
             overlay::overlay_ready,
             overlay::overlay_set_interactive_rects,
             overlay::overlay_dismiss_item,

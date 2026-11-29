@@ -9,8 +9,13 @@ use crate::area::{self, AreaManager, PendingAreaPreview, PickerState};
 use crate::error::AppResult;
 
 #[tauri::command]
-pub fn area_open_picker(app: AppHandle) -> AppResult<()> {
+pub async fn area_open_picker(app: AppHandle) -> AppResult<()> {
     area::open_picker(&app)
+}
+
+#[tauri::command]
+pub fn area_picker_ready(app: AppHandle) {
+    area::picker_ready(&app);
 }
 
 #[tauri::command]

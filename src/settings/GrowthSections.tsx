@@ -5,8 +5,9 @@
 
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { errorMessage } from "../lib/ipc";
-import { Group, Row, Switch } from "./controls";
+import { listen } from "@tauri-apps/api/event";
+import { errorMessage, isTauri } from "../lib/ipc";
+import { ClearableTimeInput, ClampedNumberInput, Group, ListTextarea, Row, Switch } from "./controls";
 import type { Settings } from "./SettingsApp";
 
 type Tone = "ok" | "error" | "info";
@@ -25,11 +26,6 @@ const TRACKS: Array<{ id: string; label: string; hint: string }> = [
   { id: "projects", label: "Свои проекты", hint: "Шаги по папкам проектов и глубокая работа утром." },
 ];
 
-function num(v: string, min: number, max: number): number {
-  const n = Math.round(Number(v));
-  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min;
-}
-
 export function MentorSection({ draft, set }: Props) {
   const m = draft.mentor;
   const put = (patch: Partial<Settings["mentor"]>) => set((s) => ({ ...s, mentor: { ...s.mentor, ...patch } }));
@@ -40,10 +36,10 @@ export function MentorSection({ draft, set }: Props) {
           <Switch label="Следить за короткими видео" checked={m.guard} onChange={(v) => put({ guard: v })} />
         </Row>
         <Row label="Минут коротких видео в день">
-          <input type="number" min={0} max={240} value={m.shortMinutes} onChange={(e) => put({ shortMinutes: num(e.target.value, 0, 240) })} />
+          <ClampedNumberInput min={0} max={240} value={m.shortMinutes} onChange={(v) => put({ shortMinutes: v })} />
         </Row>
         <Row label="Минут YouTube в день" hint="Учебные ролики не считаются: по словам в названии или после «Это была учёба».">
-          <input type="number" min={0} max={480} value={m.youtubeMinutes} onChange={(e) => put({ youtubeMinutes: num(e.target.value, 0, 480) })} />
+          <ClampedNumberInput min={0} max={480} value={m.youtubeMinutes} onChange={(v) => put({ youtubeMinutes: v })} />
         </Row>
         <Row label="Польза добавляет минуты" hint="Лента, игра, разминка и фокус дают ещё до 20 минут в день: сначала полезное, потом приятное.">
           <Switch label="Польза добавляет минуты" checked={m.earn} onChange={(v) => put({ earn: v })} />
@@ -53,9 +49,9 @@ export function MentorSection({ draft, set }: Props) {
         </Row>
         <Row label="Тихие часы" hint="Ночью лента крадёт сон. В эти часы короткие видео закрываются сразу. Пусто — выключено.">
           <span className="row-pair">
-            <input type="time" value={m.nightFrom} onChange={(e) => put({ nightFrom: e.target.value })} aria-label="С" />
+            <ClearableTimeInput value={m.nightFrom} ariaLabel="С" onChange={(v) => put({ nightFrom: v })} />
             <span>—</span>
-            <input type="time" value={m.nightTo} onChange={(e) => put({ nightTo: e.target.value })} aria-label="До" />
+            <ClearableTimeInput value={m.nightTo} ariaLabel="До" onChange={(v) => put({ nightTo: v })} />
           </span>
         </Row>
         <Row label="Говорить вслух" hint="«TikTok уже десять минут. Я закрыл…» — голосом Джарвиса.">
@@ -80,7 +76,7 @@ export function MentorSection({ draft, set }: Props) {
           <input value={m.ifThen} placeholder="сделаю 20 приседаний и одну карточку английского" onChange={(e) => put({ ifThen: e.target.value })} />
         </Row>
         <Row label="Слова учебных видео" hint="Через запятую. Ролик с таким словом в названии не тратит минуты YouTube." wide>
-          <textarea rows={3} value={m.learningWords.join(", ")} onChange={(e) => put({ learningWords: e.target.value.split(",").map((w) => w.trim()).filter(Boolean) })} />
+          <ListTextarea rows={3} values={m.learningWords} separator="," onChange={(learningWords) => put({ learningWords })} />
         </Row>
       </Group>
     </>
@@ -105,19 +101,37 @@ export function CalendarSection({ draft, set, notify }: Props) {
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
+
   useEffect(() => {
-    invoke<SyncStatus>("planner_google_status")
-      .then((s) => {
-        setSt(s);
-        setClientId(s.clientId);
-      })
-      .catch(() => {});
+    if (!isTauri()) return;
+    let cancelled = false;
+    const refresh = () => {
+      invoke<SyncStatus>("planner_google_status")
+        .then((s) => {
+          if (cancelled) return;
+          setSt(s);
+          setClientId((prev) => prev || s.clientId);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const unlistenPromise = listen("planner:sync", refresh);
+    return () => {
+      cancelled = true;
+      void unlistenPromise.then((fn) => fn());
+    };
   }, []);
+
   const run = async (cmd: string, args: Record<string, unknown> = {}, ok?: string) => {
+    if (!isTauri()) {
+      notify("info", "Доступно только в установленном приложении Джарвис.");
+      return;
+    }
     setBusy(true);
     try {
       const s = await invoke<SyncStatus>(cmd, args);
       setSt(s);
+      if (cmd === "planner_google_connect") setSecret("");
       if (ok) notify("ok", ok);
     } catch (e) {
       notify("error", errorMessage(e));
@@ -125,6 +139,7 @@ export function CalendarSection({ draft, set, notify }: Props) {
       setBusy(false);
     }
   };
+
   return (
     <>
       <Group title="Планировщик">
@@ -136,10 +151,20 @@ export function CalendarSection({ draft, set, notify }: Props) {
           </span>
         </Row>
         <Row label="Напоминать на острове за, мин" hint="Остров откроется с событием и кнопкой «Фокус», а в компактном виде покажет обратный отсчёт. 0 — не напоминать.">
-          <input type="number" min={0} max={60} value={p.islandRemind} onChange={(e) => put({ islandRemind: num(e.target.value, 0, 60) })} />
+          <ClampedNumberInput min={0} max={60} value={p.islandRemind} onChange={(v) => put({ islandRemind: v })} />
         </Row>
         <Row label="Окно календаря" hint="Как в Google: неделя, день, месяц, перетаскивание и растягивание событий. Клавиши T, D, W, M, C.">
-          <button className="btn" onClick={() => void invoke("planner_open", { date: null })}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              if (!isTauri()) {
+                notify("info", "Окно планировщика доступно в приложении Джарвис.");
+                return;
+              }
+              void invoke("planner_open", { date: null }).catch((e) => notify("error", errorMessage(e)));
+            }}
+          >
             Открыть планировщик
           </button>
         </Row>
@@ -162,10 +187,10 @@ export function CalendarSection({ draft, set, notify }: Props) {
         >
           {st?.connected ? (
             <span className="row-pair">
-              <button className="btn" disabled={busy} onClick={() => void run("planner_google_sync", {}, "Синхронизировано")}>
-                Синхронизировать
+              <button type="button" className="btn" disabled={busy} onClick={() => void run("planner_google_sync", {}, "Синхронизировано")}>
+                {busy || st.syncing ? "Синхронизация…" : "Синхронизировать"}
               </button>
-              <button className="btn" disabled={busy} onClick={() => void run("planner_google_disconnect", {}, "Google Календарь отключён")}>
+              <button type="button" className="btn" disabled={busy} onClick={() => void run("planner_google_disconnect", {}, "Google Календарь отключён")}>
                 Отключить
               </button>
             </span>
@@ -180,7 +205,7 @@ export function CalendarSection({ draft, set, notify }: Props) {
               <input className="mono" type="password" value={secret} spellCheck={false} placeholder={st?.hasSecret ? "••••••••" : "GOCSPX-…"} onChange={(e) => setSecret(e.target.value.trim())} />
             </Row>
             <Row label="Войти через Google" hint={st?.connecting ? "Откройте браузер и подтвердите доступ…" : "Откроется браузер: выберите аккаунт и разрешите доступ к календарю."}>
-              <button className="btn btn-solid" disabled={busy || !clientId} onClick={() => void run("planner_google_connect", { clientId, clientSecret: secret }, "Google Календарь подключён")}>
+              <button type="button" className="btn btn-solid" disabled={busy || !clientId} onClick={() => void run("planner_google_connect", { clientId, clientSecret: secret }, "Google Календарь подключён")}>
                 {busy ? "Жду браузер…" : "Подключить"}
               </button>
             </Row>
@@ -214,23 +239,48 @@ interface BotStatus {
 
 export function TelegramSection({ draft, set, notify }: Props) {
   const t = draft.telegram;
+  const vy = draft.persona.address === "vy";
   const put = (patch: Partial<Settings["telegram"]>) => set((s) => ({ ...s, telegram: { ...s.telegram, ...patch } }));
   const [st, setSt] = useState<BotStatus | null>(null);
   const [token, setToken] = useState("");
-  const refresh = () => void invoke<BotStatus>("telegram_status").then(setSt).catch(() => {});
+  const [busy, setBusy] = useState(false);
+
   useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    const refresh = () => {
+      invoke<BotStatus>("telegram_status")
+        .then((next) => {
+          if (!cancelled) setSt(next);
+        })
+        .catch(() => {});
+    };
     refresh();
     const id = window.setInterval(refresh, 4000);
-    return () => window.clearInterval(id);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
   }, []);
-  const run = async (cmd: string, args: Record<string, unknown> = {}, ok?: string) => {
+
+  const run = async (cmd: string, args: Record<string, unknown> = {}, ok?: string): Promise<boolean> => {
+    if (!isTauri()) {
+      notify("info", "Доступно только в установленном приложении Джарвис.");
+      return false;
+    }
+    setBusy(true);
     try {
       setSt(await invoke<BotStatus>(cmd, args));
       if (ok) notify("ok", ok);
+      return true;
     } catch (e) {
       notify("error", errorMessage(e));
+      return false;
+    } finally {
+      setBusy(false);
     }
   };
+
   return (
     <>
       <Group title="Бот">
@@ -246,7 +296,7 @@ export function TelegramSection({ draft, set, notify }: Props) {
           }
         >
           {st?.hasToken && (
-            <button className="btn" onClick={() => void run("telegram_set_token", { token: "" }, "Токен удалён")}>
+            <button type="button" className="btn" disabled={busy} onClick={() => void run("telegram_set_token", { token: "" }, "Токен удалён")}>
               Удалить токен
             </button>
           )}
@@ -255,22 +305,33 @@ export function TelegramSection({ draft, set, notify }: Props) {
           <Row label="Токен от @BotFather" hint="Хранится в диспетчере учётных данных Windows." wide>
             <span className="row-pair is-grow">
               <input className="mono" type="password" value={token} spellCheck={false} placeholder="123456789:AA…" onChange={(e) => setToken(e.target.value.trim())} />
-              <button className="btn btn-solid" disabled={!token} onClick={() => void run("telegram_set_token", { token }, "Токен сохранён").then(() => setToken(""))}>
-                Сохранить
+              <button
+                type="button"
+                className="btn btn-solid"
+                disabled={busy || !token}
+                onClick={async () => {
+                  const ok = await run("telegram_set_token", { token }, "Токен сохранён");
+                  if (ok) setToken("");
+                }}
+              >
+                {busy ? "Проверяю…" : "Сохранить"}
               </button>
             </span>
           </Row>
         )}
         {st?.hasToken && (
-          <Row label={st.bound ? "Свой чат привязан" : "Привязать свой чат"} hint={st.link ? "Откройте ссылку на телефоне и нажмите «Start». Ссылка одноразовая." : "Бот отвечает только одному чату — вашему."}>
+          <Row
+            label={st.bound ? "Свой чат привязан" : "Привязать свой чат"}
+            hint={st.link ? "Откройте ссылку на телефоне и нажмите «Start». Ссылка одноразовая." : `Бот отвечает только одному чату — ${vy ? "вашему" : "твоему"}.`}
+          >
             {st.bound ? (
-              <button className="btn" onClick={() => void run("telegram_unbind", {}, "Чат отвязан")}>
+              <button type="button" className="btn" disabled={busy} onClick={() => void run("telegram_unbind", {}, "Чат отвязан")}>
                 Отвязать
               </button>
             ) : st.link ? (
               <span className="mono selectable">{st.link}</span>
             ) : (
-              <button className="btn btn-solid" onClick={() => void run("telegram_pair")}>
+              <button type="button" className="btn btn-solid" disabled={busy} onClick={() => void run("telegram_pair")}>
                 Получить ссылку
               </button>
             )}
@@ -281,14 +342,14 @@ export function TelegramSection({ draft, set, notify }: Props) {
         <Row label="Бот включён">
           <Switch label="Бот включён" checked={t.enabled} onChange={(v) => put({ enabled: v })} />
         </Row>
-        <Row label="Утренний план" hint="План дня, задачи и твой план «если — то». Пусто — не присылать.">
-          <input type="time" value={t.morning} onChange={(e) => put({ morning: e.target.value })} />
+        <Row label="Утренний план" hint={`План дня, задачи и ${vy ? "ваш" : "твой"} план «если — то». Пусто — не присылать.`}>
+          <ClearableTimeInput value={t.morning} ariaLabel="Время утреннего плана" onChange={(v) => put({ morning: v })} />
         </Row>
-        <Row label="Вечерний итог" hint="Статистика дня и итог из трёх вопросов.">
-          <input type="time" value={t.evening} onChange={(e) => put({ evening: e.target.value })} />
+        <Row label="Вечерний итог" hint="Статистика дня и итог из трёх вопросов. Пусто — не присылать.">
+          <ClearableTimeInput value={t.evening} ariaLabel="Время вечернего итога" onChange={(v) => put({ evening: v })} />
         </Row>
         <Row label="Напоминать о событии за, мин" hint="0 — не напоминать. С кнопкой «Начать фокус на компьютере».">
-          <input type="number" min={0} max={120} value={t.remindBefore} onChange={(e) => put({ remindBefore: num(e.target.value, 0, 120) })} />
+          <ClampedNumberInput min={0} max={120} value={t.remindBefore} onChange={(v) => put({ remindBefore: v })} />
         </Row>
         <Row label="Просьбы Джарвису с телефона" hint="Обычное сообщение боту — задача Джарвису на компьютере. Всё, что что-то меняет, ждёт подтверждения на компьютере.">
           <Switch label="Просьбы с телефона" checked={t.agent} onChange={(v) => put({ agent: v })} />

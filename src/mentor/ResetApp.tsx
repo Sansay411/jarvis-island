@@ -12,7 +12,9 @@ import { isTauri } from "../lib/ipc";
 import heroUrl from "../../installer/ui/hero.png";
 import { daysRu, mentorIpc, minutesRu, startMentorFeed, useMentor, type Intervention, type Reward, type Step } from "../store/mentor";
 import { Feed, type FeedResult } from "./Feed";
-import { Game, GamePicker, GAME_TITLE, GAME_TRACK, PUZZLES, type GameId } from "./Games";
+import { BOARD_GAME_IDS, Game, GamePicker, GAME_TITLE, GAME_TRACK, PUZZLES, type GameId } from "./Games";
+import { BoardGameView } from "./BoardGames";
+import type { BoardGameId } from "../games/types";
 import { Memory, Schulte, Sudoku } from "./Puzzles";
 import { Breath, Workout } from "./Body";
 import { ART } from "./art";
@@ -66,7 +68,9 @@ export default function ResetApp() {
     void mentorIpc.pending().then((p) => {
       if (!p) return;
       setIv(p);
-      if (p.screen) setScreen({ id: p.screen } as Screen);
+      if (p.game && (Object.keys(GAME_TITLE) as GameId[]).includes(p.game as GameId)) {
+        setScreen({ id: "game", game: p.game as GameId });
+      } else if (p.screen) setScreen({ id: p.screen } as Screen);
     });
     if (!isTauri()) {
       const q = new URLSearchParams(location.search);
@@ -98,7 +102,11 @@ export default function ResetApp() {
     }
     const un = listen<Intervention>("mentor:reset", (e) => {
       setIv(e.payload);
-      setScreen(e.payload.screen ? ({ id: e.payload.screen } as Screen) : { id: "intro" });
+      if (e.payload.game && (Object.keys(GAME_TITLE) as GameId[]).includes(e.payload.game as GameId)) {
+        setScreen({ id: "game", game: e.payload.game as GameId });
+      } else {
+        setScreen(e.payload.screen ? ({ id: e.payload.screen } as Screen) : { id: "intro" });
+      }
       setMood(null);
     });
     return () => void un.then((f) => f());
@@ -126,7 +134,7 @@ export default function ResetApp() {
 
   const tiles = [
     { id: "feed", title: "Лента знаний", meta: "7 карточек · 3 мин", text: "Код, английский, тело. Как лента — только после неё ты умнее.", earn: "+3 мин видео" },
-    { id: "games", title: "Игры для головы", meta: "Судоку, счёт, слова, Шульте", text: "Побей свой рекорд. Быстро, азартно и с пользой.", earn: "+2 мин видео" },
+    { id: "games", title: "Игры для головы", meta: "Шахматы, шашки, морской бой, судоку", text: "Спокойная партия или быстрый рекорд. Без лишнего шума, с пользой для ума.", earn: "+2 мин видео" },
     { id: "workout", title: "Разминка", meta: "3 упражнения · 3 мин", text: "Движение снимает тягу лучше силы воли.", earn: "+3 мин видео" },
     { id: "step", title: "Шаг по проекту", meta: "10 минут фокуса", text: "Самое маленькое действие. Дальше пойдёт само.", earn: "+2 XP за минуту" },
   ];
@@ -238,7 +246,14 @@ export default function ResetApp() {
         )}
         {screen.id === "game" && (
           <section className="rs-screen rs-center">
-            {PUZZLES.includes(screen.game) ? (
+            {BOARD_GAME_IDS.includes(screen.game as BoardGameId) ? (
+              <BoardGameView
+                game={screen.game as BoardGameId}
+                onDone={(score, note) =>
+                  void finish("game", GAME_TRACK[screen.game], GAME_TITLE[screen.game], 5, score, Math.min(70, Math.max(20, Math.round(score / 2))), 0, note)
+                }
+              />
+            ) : PUZZLES.includes(screen.game) ? (
               (() => {
                 const g = screen.game;
                 const done = (score: number, note: string) => void finish("game", GAME_TRACK[g], GAME_TITLE[g], 3, score, Math.min(90, Math.round(score / 3)), 0, note);
@@ -335,7 +350,11 @@ export default function ResetApp() {
         </span>
         <div className="foot-actions">
           {screen.id !== "intro" && screen.id !== "done" && screen.id !== "started" && (
-            <button type="button" className="btn btn-ghost" onClick={() => setScreen({ id: "intro" })}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setScreen(screen.id === "game" ? { id: "games" } : { id: "intro" })}
+            >
               Назад
             </button>
           )}

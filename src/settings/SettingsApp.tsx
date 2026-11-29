@@ -4,7 +4,7 @@
 // settings people actually change. Secrets go straight to the system key
 // store through `secret_set`; the UI only ever learns whether a key exists.
 
-import { AnimatePresence, motion, useMotionValue, useSpring, type MotionValue } from "motion/react";
+import { AnimatePresence, MotionConfig, motion, useMotionValue, useSpring, type MotionValue } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -23,7 +23,7 @@ import { Eyes, type EyeMood, type SkinId } from "../island/Eyes";
 import { DEFAULT_SKIN, normalizeSkin, skinCssVars } from "../island/skins/types";
 import "./settings.css";
 import { TitleBar } from "./TitleBar";
-import { Group, Row, Segmented, Switch } from "./controls";
+import { ClampedNumberInput, Group, ListTextarea, Row, Segmented, Switch } from "./controls";
 import { McpSection } from "./McpSection";
 import { SkillsSection } from "./SkillsSection";
 import { LessonsSection } from "./LessonsSection";
@@ -80,7 +80,15 @@ export interface Settings {
   shortcuts: { workspace: string; voice: string; clipboard: string; area: string };
   privacy: { storeHistory: boolean; allowScreen: boolean; allowClipboardRead: boolean };
   clipboard: { enabled: boolean; maxItems: number; keepDays: number; skipSecrets: boolean; ignoredApps: string[] };
-  agent: { maxSteps: number; confirmModerate: boolean; fullControl: boolean; projectRoots: string[]; learnSkills: boolean; selfLearning: boolean };
+  agent: {
+    maxSteps: number;
+    confirmModerate: boolean;
+    fullControl: boolean;
+    virtualCursor: boolean;
+    projectRoots: string[];
+    learnSkills: boolean;
+    selfLearning: boolean;
+  };
   launchAtStartup: boolean;
   reduceMotion: boolean;
   updates: { autoCheck: boolean };
@@ -106,8 +114,10 @@ interface SettingsView {
   settings: Settings;
   presets: Preset[];
   hasLlmKey: boolean;
+  llmKeyMatchesOrigin?: boolean;
   hasVoiceKey: boolean;
   hasAzureKey: boolean;
+  azureRegion?: string;
   hasElevenlabsKey: boolean;
   hasYandexKey: boolean;
   logPath: string | null;
@@ -164,17 +174,17 @@ type Tone = "ok" | "error" | "info";
 const FALLBACK_SETTINGS_VIEW: SettingsView = {
   settings: {
     provider: {
-      preset: "dashscope",
-      baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-      model: "qwen3.8-max",
+      preset: "jarvis-cloud",
+      baseUrl: "https://jarvis-cloud.credo-x5.workers.dev",
+      model: "deepseek-flash",
       visionModel: "",
       temperature: 0.3,
     },
     voice: {
       enabled: true,
       engine: "local",
-      sttModel: "gigaam-v2-rnnt",
-      ttsVoice: "edge:ru-RU-DmitryNeural",
+      sttModel: "gigaam-v3",
+      ttsVoice: "yandex:kirill",
       ttsRate: 1.0,
       ttsPitch: 0,
       autoSpeakReplies: true,
@@ -192,16 +202,17 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
       micGainDb: 0,
       noiseSuppression: "auto",
     },
-    persona: { userName: "Александр", address: "ty", style: "witty", humor: 65 },
+    persona: { userName: "", address: "ty", style: "witty", humor: 65 },
     appearance: { skin: DEFAULT_SKIN },
     shortcuts: { workspace: "Ctrl+Alt+J", voice: "Ctrl+Alt+K", clipboard: "Ctrl+Alt+V", area: "Ctrl+Alt+A" },
     privacy: { storeHistory: true, allowScreen: true, allowClipboardRead: true },
     clipboard: { enabled: true, maxItems: 200, keepDays: 30, skipSecrets: true, ignoredApps: ["KeepassXC.exe"] },
     agent: {
-      maxSteps: 28,
+      maxSteps: 32,
       confirmModerate: false,
       fullControl: true,
-      projectRoots: ["C:\\Users\\-pin\\Documents\\Jarvis"],
+      virtualCursor: true,
+      projectRoots: [],
       learnSkills: true,
       selfLearning: true,
     },
@@ -227,6 +238,14 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
   },
   presets: [
     {
+      id: "jarvis-cloud",
+      label: "Jarvis Cloud (встроенно)",
+      baseUrl: "https://jarvis-cloud.credo-x5.workers.dev",
+      defaultModel: "deepseek-flash",
+      needsKey: false,
+      dashscope: false,
+    },
+    {
       id: "dashscope",
       label: "Alibaba Model Studio (Qwen)",
       baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -239,6 +258,22 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
       label: "DeepSeek",
       baseUrl: "https://api.deepseek.com/v1",
       defaultModel: "deepseek-chat",
+      needsKey: true,
+      dashscope: false,
+    },
+    {
+      id: "openai",
+      label: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "",
+      needsKey: true,
+      dashscope: false,
+    },
+    {
+      id: "openrouter",
+      label: "OpenRouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      defaultModel: "",
       needsKey: true,
       dashscope: false,
     },
@@ -267,13 +302,15 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
       dashscope: false,
     },
   ],
-  hasLlmKey: true,
-  hasVoiceKey: true,
+  hasLlmKey: false,
+  llmKeyMatchesOrigin: false,
+  hasVoiceKey: false,
   hasAzureKey: false,
+  azureRegion: "westeurope",
   hasElevenlabsKey: false,
   hasYandexKey: false,
-  logPath: "C:\\Users\\-pin\\AppData\\Local\\dev.jarvis.desktop\\logs\\jarvis.log",
-  dataPath: "C:\\Users\\-pin\\AppData\\Local\\dev.jarvis.desktop\\jarvis.db",
+  logPath: null,
+  dataPath: null,
 };
 
 function normalizeSettingsView(v: SettingsView): SettingsView {
@@ -287,6 +324,7 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
       updates: v.settings.updates ?? { autoCheck: true },
       agent: {
         ...v.settings.agent,
+        virtualCursor: v.settings.agent?.virtualCursor ?? true,
         learnSkills: v.settings.agent?.learnSkills ?? true,
         selfLearning: v.settings.agent?.selfLearning ?? true,
       },
@@ -304,7 +342,7 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
         ...v.settings.voice,
         // The realtime engine left the settings (2026-11-23): one voice pipeline.
         engine: "local",
-        ttsVoice: v.settings.voice.ttsVoice || "edge:ru-RU-DmitryNeural",
+        ttsVoice: v.settings.voice.ttsVoice || "yandex:kirill",
         ttsRate: typeof v.settings.voice.ttsRate === "number" ? v.settings.voice.ttsRate : 1.0,
         ttsPitch: typeof v.settings.voice.ttsPitch === "number" ? v.settings.voice.ttsPitch : 0,
         autoSpeakReplies: !!v.settings.voice.autoSpeakReplies,
@@ -455,6 +493,8 @@ function useVoicePreview() {
     void workspaceIpc.tts.stop();
   }, [level]);
 
+  useEffect(() => () => stop(), [stop]);
+
   const play = useCallback(
     async (key: string, voice: string, rate: number, text?: string) => {
       stop();
@@ -527,13 +567,13 @@ function Keycaps({ value }: { value: string }) {
 function YandexVoice({
   has,
   notify,
-  onChanged,
-  onUse,
+  onSaved,
+  onCleared,
 }: {
   has: boolean;
   notify: (tone: Tone, text: string) => void;
-  onChanged: () => void;
-  onUse: (id: string) => void;
+  onSaved: (id: string) => void;
+  onCleared: () => void;
 }) {
   return (
     <>
@@ -544,10 +584,8 @@ function YandexVoice({
         kind="yandex"
         has={has}
         notify={notify}
-        onChanged={() => {
-          onChanged();
-          onUse("yandex:kirill");
-        }}
+        onSaved={() => onSaved("yandex:kirill")}
+        onCleared={onCleared}
       />
     </>
   );
@@ -557,13 +595,13 @@ function YandexVoice({
 function ElevenVoice({
   has,
   notify,
-  onChanged,
-  onUse,
+  onSaved,
+  onCleared,
 }: {
   has: boolean;
   notify: (tone: Tone, text: string) => void;
-  onChanged: () => void;
-  onUse: (id: string) => void;
+  onSaved: (id: string) => void;
+  onCleared: () => void;
 }) {
   return (
     <>
@@ -574,10 +612,8 @@ function ElevenVoice({
         kind="elevenlabs"
         has={has}
         notify={notify}
-        onChanged={() => {
-          onChanged();
-          onUse("eleven:rQOBu7YxCDxGiFdTm28w");
-        }}
+        onSaved={() => onSaved("eleven:rQOBu7YxCDxGiFdTm28w")}
+        onCleared={onCleared}
       />
     </>
   );
@@ -586,35 +622,36 @@ function ElevenVoice({
 /** Microsoft neural voices through the user's own free Azure Speech (F0). */
 function AzureVoice({
   has,
+  azureRegion,
   notify,
-  onChanged,
-  onUse,
+  onSaved,
+  onCleared,
 }: {
   has: boolean;
+  azureRegion?: string;
   notify: (tone: Tone, text: string) => void;
-  onChanged: () => void;
-  onUse: (id: string) => void;
+  onSaved: (id: string) => void;
+  onCleared: () => void;
 }) {
-  const [region, setRegion] = useState("westeurope");
+  const [region, setRegion] = useState(azureRegion || "westeurope");
+  useEffect(() => {
+    if (azureRegion) setRegion(azureRegion);
+  }, [azureRegion]);
   return (
     <>
       <p className="note">
         Дополнительное подключение через личный ключ Azure Speech (тариф Free F0 — 500 000 символов в месяц). Не требуется для работы встроенных голосов Edge Neural HD.
       </p>
-      {!has && (
-        <Row label="Регион" hint="Как в Azure, латиницей: westeurope, eastus, swedencentral…">
-          <input className="mono" value={region} spellCheck={false} onChange={(e) => setRegion(e.target.value.trim().toLowerCase())} />
-        </Row>
-      )}
+      <Row label="Регион" hint="Как в Azure, латиницей: westeurope, eastus, swedencentral…">
+        <input className="mono" value={region} spellCheck={false} onChange={(e) => setRegion(e.target.value.trim().toLowerCase())} />
+      </Row>
       <KeyField
         kind="azure"
         has={has}
         baseUrl={region}
         notify={notify}
-        onChanged={() => {
-          onChanged();
-          onUse("azure:ru-RU-DmitryNeural");
-        }}
+        onSaved={() => onSaved("azure:ru-RU-DmitryNeural")}
+        onCleared={onCleared}
       />
     </>
   );
@@ -623,13 +660,15 @@ function AzureVoice({
 function KeyField({
   kind,
   has,
-  onChanged,
+  onSaved,
+  onCleared,
   baseUrl,
   notify,
 }: {
   kind: "llm" | "voice" | "azure" | "elevenlabs" | "yandex";
   has: boolean;
-  onChanged: () => void;
+  onSaved: () => void;
+  onCleared?: () => void;
   baseUrl?: string;
   notify: (tone: Tone, text: string) => void;
 }) {
@@ -642,15 +681,19 @@ function KeyField({
       await invoke("secret_set", { kind, value, baseUrl: baseUrl ?? null });
       setValue("");
       notify("ok", `Ключ сохранён в ${platformCopy.keyStoreLocation}`);
-      onChanged();
+      onSaved();
     } catch (e) {
       notify("error", errorMessage(e));
     }
   };
   const clear = async () => {
-    await invoke("secret_clear", { kind });
-    notify("ok", "Ключ удалён");
-    onChanged();
+    try {
+      await invoke("secret_clear", { kind });
+      notify("ok", "Ключ удалён");
+      (onCleared ?? onSaved)();
+    } catch (e) {
+      notify("error", errorMessage(e));
+    }
   };
 
   return (
@@ -988,10 +1031,25 @@ export default function SettingsApp({
   const preview = useVoicePreview();
   const { models, progress, download } = useModels();
   const statusTimer = useRef<number | undefined>(undefined);
+  const demoTimer = useRef<number | undefined>(undefined);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [confirmClipsClear, setConfirmClipsClear] = useState(false);
+  const [confirmHistoryClear, setConfirmHistoryClear] = useState(false);
 
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
+
+  useEffect(() => {
+    setConfirmClipsClear(false);
+    setConfirmHistoryClear(false);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [section]);
+
+  useEffect(() => () => {
+    window.clearTimeout(statusTimer.current);
+    window.clearTimeout(demoTimer.current);
+  }, []);
 
   const notify = useCallback((tone: Tone, text: string) => {
     setStatus({ tone, text });
@@ -1014,10 +1072,13 @@ export default function SettingsApp({
       const norm = normalizeSettingsView(v ?? FALLBACK_SETTINGS_VIEW);
       setView(norm);
       setDraft(structuredClone(norm.settings));
-    } catch {
-      const norm = normalizeSettingsView(FALLBACK_SETTINGS_VIEW);
-      setView(norm);
-      setDraft(structuredClone(norm.settings));
+    } catch (e) {
+      notify("error", `Не удалось загрузить настройки: ${errorMessage(e)}`);
+      if (!latest.current.view) {
+        const norm = normalizeSettingsView(FALLBACK_SETTINGS_VIEW);
+        setView(norm);
+        setDraft(structuredClone(norm.settings));
+      }
     }
   };
 
@@ -1033,6 +1094,13 @@ export default function SettingsApp({
       /* keep the current view */
     }
   };
+
+  const refreshDevices = useCallback(() => {
+    if (!hasTauri()) return;
+    void invoke<AudioDevices>("audio_devices")
+      .then(setDevices)
+      .catch((e) => notify("error", errorMessage(e)));
+  }, [notify]);
 
   const loadVoices = () => {
     if (!hasTauri()) {
@@ -1057,13 +1125,13 @@ export default function SettingsApp({
     }
   }, []);
 
-  // «Юмор на восемьдесят» said to JARVIS changes the settings while this
-  // window is open: take the new values unless the same fields are being edited.
+  // «Юмор на восемьдесят» or a Telegram/Google bind changes the settings while this
+  // window is open: take every clean top-level section and backend-owned metadata.
   const latest = useRef<{ view: SettingsView | null; draft: Settings | null }>({ view: null, draft: null });
   latest.current = { view, draft };
   useEffect(() => {
     if (!hasTauri()) return;
-    const off = listen("settings:changed", () => {
+    const offSettings = listen("settings:changed", () => {
       void invoke<SettingsView>("settings_get")
         .then((v) => {
           const norm = normalizeSettingsView(v);
@@ -1071,14 +1139,29 @@ export default function SettingsApp({
           setView(norm);
           if (!old || !cur || JSON.stringify(old.settings) === JSON.stringify(cur)) {
             setDraft(structuredClone(norm.settings));
-          } else if (JSON.stringify(old.settings.persona) === JSON.stringify(cur.persona)) {
-            setDraft({ ...cur, persona: { ...norm.settings.persona } });
+            return;
           }
+          const next = structuredClone(cur);
+          const keys = Object.keys(norm.settings) as Array<keyof Settings>;
+          for (const k of keys) {
+            if (JSON.stringify(old.settings[k]) === JSON.stringify(cur[k])) {
+              (next as unknown as Record<string, unknown>)[k] = structuredClone(norm.settings[k]);
+            }
+          }
+          next.planner.googleClientId = norm.settings.planner.googleClientId;
+          next.telegram.chatId = norm.settings.telegram.chatId;
+          next.telegram.botUsername = norm.settings.telegram.botUsername;
+          next.onboarding = structuredClone(norm.settings.onboarding);
+          setDraft(next);
         })
         .catch(() => {});
     });
+    const offLearn = listen("learn:changed", () => {
+      void invoke<Memory[]>("memories_list").then(setMemories).catch(() => {});
+    });
     return () => {
-      void off.then((f) => f());
+      void offSettings.then((f) => f());
+      void offLearn.then((f) => f());
     };
   }, []);
 
@@ -1089,9 +1172,9 @@ export default function SettingsApp({
       void invoke<TaskRecord[]>("tasks_recent").then(setTasks).catch(() => {});
     }
     if (section === "voice") {
-      void invoke<AudioDevices>("audio_devices").then(setDevices).catch(() => {});
+      refreshDevices();
     }
-  }, [section]);
+  }, [section, refreshDevices]);
 
   useEffect(() => {
     if (progress?.state === "done") loadVoices();
@@ -1099,7 +1182,6 @@ export default function SettingsApp({
 
   const [demoMood, setDemoMood] = useState<EyeMood | null>(null);
   const [demoActivity, setDemoActivity] = useState<Activity | null>(null);
-  const demoTimer = useRef<number | undefined>(undefined);
   const dirty = useMemo(() => JSON.stringify(view?.settings) !== JSON.stringify(draft), [view, draft]);
 
   if (!view || !draft) return <div className="settings-loading" />;
@@ -1190,17 +1272,19 @@ export default function SettingsApp({
     try {
       await workspaceIpc.agent.setFullControl(enabled);
       notify("ok", enabled ? "Автопилот включён" : "Автопилот выключен");
-    } catch {
-      /* saved via draft as well */
+    } catch (e) {
+      set((s) => ({ ...s, agent: { ...s.agent, fullControl: !enabled } }));
+      notify("error", errorMessage(e));
     }
   };
 
   const ttsModels = models.filter((m) => m.kind === "tts");
   const sttModels = models.filter((m) => m.kind === "stt");
-  const nonEdgeVoices = ttsVoices.filter((v) => !v.id.startsWith("edge:"));
+  const nonEdgeVoices = ttsVoices.filter((v) => !/^(edge|yandex|eleven|azure):/.test(v.id));
 
   return (
-    <div className="settings" data-skin={draft.appearance.skin} style={skinCssVars(draft.appearance.skin)}>
+    <MotionConfig reducedMotion={draft.reduceMotion ? "always" : "user"}>
+      <div className="settings" data-skin={draft.appearance.skin} style={skinCssVars(draft.appearance.skin)}>
       <TitleBar />
       <aside className="rail">
         <Face
@@ -1238,7 +1322,7 @@ export default function SettingsApp({
       </aside>
 
       <main className="page">
-        <div className="page-scroll">
+        <div className="page-scroll" ref={scrollRef}>
           <header className="page-head" key={section}>
             <h1>{current.label}</h1>
             <p className="says">{current.hint}</p>
@@ -1521,7 +1605,7 @@ export default function SettingsApp({
               </Group>
 
               <Group title="Разговор">
-                <Row label="Голосовой режим" hint="Ctrl+Alt+K или кнопка микрофона на острове.">
+                <Row label="Голосовой режим" hint={`${draft.shortcuts.voice || "Горячая клавиша"} или кнопка микрофона на острове.`}>
                   <Switch
                     label="Голосовой режим"
                     checked={draft.voice.enabled}
@@ -1635,37 +1719,67 @@ export default function SettingsApp({
                     <YandexVoice
                       has={view.hasYandexKey}
                       notify={notify}
-                      onChanged={loadVoices}
-                      onUse={(id) => void useCloudVoice(id)}
+                      onSaved={(id) => {
+                        loadVoices();
+                        void refreshStored();
+                        void useCloudVoice(id);
+                      }}
+                      onCleared={() => {
+                        loadVoices();
+                        void refreshStored();
+                      }}
                     />
                     <ElevenVoice
                       has={view.hasElevenlabsKey}
                       notify={notify}
-                      onChanged={loadVoices}
-                      onUse={(id) => void useCloudVoice(id)}
+                      onSaved={(id) => {
+                        loadVoices();
+                        void refreshStored();
+                        void useCloudVoice(id);
+                      }}
+                      onCleared={() => {
+                        loadVoices();
+                        void refreshStored();
+                      }}
                     />
                     <AzureVoice
                       has={view.hasAzureKey}
+                      azureRegion={view.azureRegion}
                       notify={notify}
-                      onChanged={loadVoices}
-                      onUse={(id) => void useCloudVoice(id)}
+                      onSaved={(id) => {
+                        loadVoices();
+                        void refreshStored();
+                        void useCloudVoice(id);
+                      }}
+                      onCleared={() => {
+                        loadVoices();
+                        void refreshStored();
+                      }}
                     />
                   </details>
                 </>
 
               <Group title="Устройства">
                 <Row label="Микрофон">
-                  <select
-                    value={draft.voice.inputDevice}
-                    onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, inputDevice: e.target.value } }))}
-                  >
-                    <option value="">По умолчанию{devices?.defaultInput ? ` (${devices.defaultInput})` : ""}</option>
-                    {devices?.inputs.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="inline">
+                    <select
+                      value={draft.voice.inputDevice}
+                      onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, inputDevice: e.target.value } }))}
+                    >
+                      <option value="">По умолчанию{devices?.defaultInput ? ` (${devices.defaultInput})` : ""}</option>
+                      {draft.voice.inputDevice && !devices?.inputs.includes(draft.voice.inputDevice) && (
+                        <option value={draft.voice.inputDevice}>{draft.voice.inputDevice} (отключено)</option>
+                      )}
+                      {devices?.inputs.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn" onClick={refreshDevices}>
+                      Обновить
+                    </button>
+                  </div>
                 </Row>
                 <Row label="Вывод звука">
                   <select
@@ -1673,6 +1787,9 @@ export default function SettingsApp({
                     onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, outputDevice: e.target.value } }))}
                   >
                     <option value="">По умолчанию{devices?.defaultOutput ? ` (${devices.defaultOutput})` : ""}</option>
+                    {draft.voice.outputDevice && !devices?.outputs.includes(draft.voice.outputDevice) && (
+                      <option value={draft.voice.outputDevice}>{draft.voice.outputDevice} (отключено)</option>
+                    )}
                     {devices?.outputs.map((d) => (
                       <option key={d} value={d}>
                         {d}
@@ -1700,6 +1817,11 @@ export default function SettingsApp({
               presets={view.presets}
               preset={preset}
               hasLlmKey={view.hasLlmKey}
+              llmKeyMatchesOrigin={
+                (view.llmKeyMatchesOrigin ?? view.hasLlmKey) &&
+                draft.provider.preset === view.settings.provider.preset &&
+                draft.provider.baseUrl.trim() === view.settings.provider.baseUrl.trim()
+              }
               busy={busy}
               onPatchProvider={(patch) => set((s) => ({ ...s, provider: { ...s.provider, ...patch } }))}
               onTest={() => void test()}
@@ -1709,7 +1831,8 @@ export default function SettingsApp({
                   kind="llm"
                   has={view.hasLlmKey}
                   baseUrl={baseUrl}
-                  onChanged={() => void refreshStored()}
+                  onSaved={() => void refreshStored()}
+                  onCleared={() => void refreshStored()}
                   notify={notify}
                 />
               )}
@@ -1752,24 +1875,24 @@ export default function SettingsApp({
                     />
                   </Row>
                 )}
+                <Row
+                  label="Второй курсор Джарвиса"
+                  hint="Показывает собственный призрачный курсор на экране и старается нажимать элементы в фоне, не перехватывая твою мышь."
+                >
+                  <Switch
+                    label="Второй курсор Джарвиса"
+                    checked={draft.agent.virtualCursor}
+                    onChange={(v) => set((s) => ({ ...s, agent: { ...s.agent, virtualCursor: v } }))}
+                  />
+                </Row>
                 <Row label="Папки проектов" hint="По одной на строке: здесь Джарвис ищет код, отсюда берёт коммиты для «Стрика».">
-                  <textarea
+                  <ListTextarea
                     className="mono"
                     rows={3}
-                    value={draft.agent.projectRoots.join("\n")}
+                    values={draft.agent.projectRoots}
+                    separator={"\n"}
                     spellCheck={false}
-                    onChange={(e) =>
-                      set((s) => ({
-                        ...s,
-                        agent: {
-                          ...s.agent,
-                          projectRoots: e.target.value
-                            .split("\n")
-                            .map((l) => l.trim())
-                            .filter(Boolean),
-                        },
-                      }))
-                    }
+                    onChange={(projectRoots) => set((s) => ({ ...s, agent: { ...s.agent, projectRoots } }))}
                   />
                 </Row>
               </Group>
@@ -1801,7 +1924,15 @@ export default function SettingsApp({
 
               <Group title="Обновления">
                 <Row
-                  label={updates.status?.available ? `Доступна версия ${updates.status.available.version}` : "Установлена последняя версия"}
+                  label={
+                    updates.status?.available
+                      ? `Доступна версия ${updates.status.available.version}`
+                      : updates.error
+                        ? "Не удалось проверить обновления"
+                        : updates.status?.checkedAt
+                          ? "Установлена последняя версия"
+                          : "Проверка обновлений не выполнялась"
+                  }
                   hint={
                     updates.error ??
                     (updates.progress
@@ -1816,11 +1947,16 @@ export default function SettingsApp({
                   }
                 >
                   {updates.status?.available ? (
-                    <button className="btn btn-primary" disabled={updates.progress !== null} onClick={() => void updates.install()}>
-                      {updates.progress ? "Устанавливаю…" : "Обновить и перезапустить"}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={updates.progress !== null || updates.status.installing}
+                      onClick={() => void updates.install()}
+                    >
+                      {updates.progress || updates.status.installing ? "Устанавливаю…" : "Обновить и перезапустить"}
                     </button>
                   ) : (
-                    <button className="btn" disabled={updates.checking} onClick={() => void updates.check()}>
+                    <button type="button" className="btn" disabled={updates.checking} onClick={() => void updates.check()}>
                       {updates.checking ? "Проверяю…" : "Проверить"}
                     </button>
                   )}
@@ -1945,66 +2081,78 @@ export default function SettingsApp({
                   />
                 </Row>
                 <Row label="Программы, которые не слушать" hint="Часть имени процесса, по одной на строке: keepass подойдёт к KeePassXC.exe.">
-                  <textarea
+                  <ListTextarea
                     className="mono"
                     rows={4}
-                    value={draft.clipboard.ignoredApps.join("\n")}
+                    values={draft.clipboard.ignoredApps}
+                    separator={"\n"}
                     spellCheck={false}
-                    onChange={(e) =>
+                    onChange={(ignoredApps) =>
                       set((s) => ({
                         ...s,
-                        clipboard: {
-                          ...s.clipboard,
-                          ignoredApps: e.target.value
-                            .split("\n")
-                            .map((l) => l.trim())
-                            .filter(Boolean),
-                        },
+                        clipboard: { ...s.clipboard, ignoredApps },
                       }))
                     }
                   />
                 </Row>
                 <Row label="Сколько записей хранить" hint="Закреплённые не считаются и не удаляются сами.">
-                  <input
+                  <ClampedNumberInput
                     className="narrow"
-                    type="number"
                     min={10}
                     max={1000}
+                    fallback={100}
                     value={draft.clipboard.maxItems}
-                    onChange={(e) =>
+                    onChange={(maxItems) =>
                       set((s) => ({
                         ...s,
-                        clipboard: { ...s.clipboard, maxItems: Math.min(1000, Math.max(10, Number(e.target.value) || 100)) },
+                        clipboard: { ...s.clipboard, maxItems },
                       }))
                     }
                   />
                 </Row>
                 <Row label="Сколько дней хранить" hint="0 — пока не вытеснят новые.">
-                  <input
+                  <ClampedNumberInput
                     className="narrow"
-                    type="number"
                     min={0}
                     max={365}
+                    fallback={0}
                     value={draft.clipboard.keepDays}
-                    onChange={(e) =>
+                    onChange={(keepDays) =>
                       set((s) => ({
                         ...s,
-                        clipboard: { ...s.clipboard, keepDays: Math.min(365, Math.max(0, Number(e.target.value) || 0)) },
+                        clipboard: { ...s.clipboard, keepDays },
                       }))
                     }
                   />
                 </Row>
                 <div className="actions">
-                  <button
-                    className="btn btn-danger"
-                    onClick={() =>
-                      void invoke<number>("clips_clear", { keepPinned: true }).then((n) =>
-                        notify("ok", n ? `Из истории буфера удалено: ${n}` : "История буфера уже пуста"),
-                      )
-                    }
-                  >
-                    Очистить историю буфера
-                  </button>
+                  {confirmClipsClear ? (
+                    <span className="row-pair">
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => {
+                          setConfirmClipsClear(false);
+                          if (!hasTauri()) {
+                            notify("ok", "История буфера уже пуста");
+                            return;
+                          }
+                          void invoke<number>("clips_clear", { keepPinned: true })
+                            .then((n) => notify("ok", n ? `Из истории буфера удалено: ${n}` : "История буфера уже пуста"))
+                            .catch((e) => notify("error", errorMessage(e)));
+                        }}
+                      >
+                        Точно очистить
+                      </button>
+                      <button type="button" className="btn" onClick={() => setConfirmClipsClear(false)}>
+                        Отмена
+                      </button>
+                    </span>
+                  ) : (
+                    <button type="button" className="btn btn-danger" onClick={() => setConfirmClipsClear(true)}>
+                      Очистить историю буфера
+                    </button>
+                  )}
                 </div>
               </Group>
             </>
@@ -2021,10 +2169,17 @@ export default function SettingsApp({
                       <li key={m.id}>
                         <span>{m.text}</span>
                         <button
+                          type="button"
                           className="btn btn-danger"
-                          onClick={() =>
-                            void invoke("memory_delete", { id: m.id }).then(() => invoke<Memory[]>("memories_list").then(setMemories))
-                          }
+                          onClick={() => {
+                            if (!hasTauri()) {
+                              setMemories((prev) => prev.filter((x) => x.id !== m.id));
+                              return;
+                            }
+                            void invoke("memory_delete", { id: m.id })
+                              .then(() => invoke<Memory[]>("memories_list").then(setMemories))
+                              .catch((e) => notify("error", errorMessage(e)));
+                          }}
                         >
                           Забыть
                         </button>
@@ -2056,12 +2211,37 @@ export default function SettingsApp({
                   </ul>
                 )}
                 <div className="actions">
-                  <button
-                    className="btn btn-danger"
-                    onClick={() => void invoke("history_clear").then(() => (setTasks([]), notify("ok", "История очищена")))}
-                  >
-                    Очистить историю
-                  </button>
+                  {confirmHistoryClear ? (
+                    <span className="row-pair">
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => {
+                          setConfirmHistoryClear(false);
+                          if (!hasTauri()) {
+                            setTasks([]);
+                            notify("ok", "История очищена");
+                            return;
+                          }
+                          void invoke("history_clear")
+                            .then(() => {
+                              setTasks([]);
+                              notify("ok", "История очищена");
+                            })
+                            .catch((e) => notify("error", errorMessage(e)));
+                        }}
+                      >
+                        Точно очистить
+                      </button>
+                      <button type="button" className="btn" onClick={() => setConfirmHistoryClear(false)}>
+                        Отмена
+                      </button>
+                    </span>
+                  ) : (
+                    <button type="button" className="btn btn-danger" onClick={() => setConfirmHistoryClear(true)}>
+                      Очистить историю
+                    </button>
+                  )}
                 </div>
               </Group>
             </>
@@ -2096,5 +2276,6 @@ export default function SettingsApp({
         </AnimatePresence>
       </main>
     </div>
+    </MotionConfig>
   );
 }

@@ -43,13 +43,13 @@ How you work on the PC
 - Connecting services («подключи/интегрируй X»): call `connect_find` first, briefly explain what it gets access to, then call `connect_service` (ask for missing non-secret fields like a folder path or URL first). Never ask the user to paste keys or tokens into the chat — `connect_service` collects them in a secure dialog. If the user pastes a key in chat anyway, never echo it back and recommend rotating it. If a service is not in the catalog, say so honestly and offer Settings → «Подключения» for a custom server; never invent package names.
 - Prefer the most direct native tool (system_volume, display_brightness, media_control, app_launch, window_action, window_layout, open_target, files_search, tasks_manage, focus_session, selection_grab, system_diagnostics, speak_aloud) over shell_run; use shell_run only when no dedicated tool fits.
 - Executive planning (`mission_plan`): only for long tasks (5 or more distinct steps) or when the user asks for a plan; never for everyday commands. Then call `mission_plan` FIRST with concise Russian step titles (`status: "running"` on the current step, `"pending"` on upcoming ones) and call `mission_plan` again to mark steps `"done"` / `"running"` / `"failed"` as you go. Skip `mission_plan` for simple 1–2 step commands.
+- Autonomy & non-intrusive work: take full ownership of multi-step tasks instead of dumping manual steps on the user. To write or edit text/code/config files, use `file_write` directly rather than typing into an editor. For multi-step UI sequences, combine clicks/keys/typing into `input_sequence` or `ui_act` `steps`. When working alongside the user without them asking to watch/switch windows, prefer background UIA (`ui_act`) and pass `background: true` on `app_launch`, `open_target`, `input_click`, or `input_sequence` so their active window and mouse stay undisturbed.
 - Executive desktop & Hub tools:
   - `window_layout`: arrange the desktop cleanly — `snapshot` saves current window rects, `tile_pair` places two apps side-by-side (`50-50` or `65-35`), `focus_clean` minimizes distracting windows while keeping `keep` apps open, `restore` puts saved windows back.
   - `selection_grab`: when the user refers to highlighted/selected text ("переведи выделенное", "объясни этот фрагмент", "озвучь выделенный текст"), call `selection_grab` to read it directly without overwriting their clipboard.
   - `calendar_manage`: the user's calendar (time blocks, synced with Google): list, create, move, delete. Prefer it over tasks_manage when a time or duration is given («тренировка завтра в 18:00 на час»).
   - Planning («спланируй мне завтра», «распиши неделю», «хочу успеть отчёт и зал»): you are the planner, not a template. Call `calendar_manage` `free` for the days, think about what the user said, their open tasks (`tasks_manage` list) and goals, energy over the day, breaks and meals, then say the plan in a few short lines and ask «Ставлю?». When they agree (or asked to put it in straight away), one `plan` call with all the blocks. If they only want an idea, `suggest` with their words as `wishes`.
-  - `growth`: the mentor — level, streak, short-video minutes left; `reset` opens «Перезагрузка» when the user is distracted or asks for a healthy break, with `screen` for one activity («давай разминку» → workout, «подыши со мной» → breath, «карточки» → feed).
-  - `game_play`: play Chess (`chess`), Russian Checkers (`checkers`) or Battleship (`battleship`) with the user in JARVIS's built-in Games Club window («давай в шахматы», «сыграем в морской бой», «пошли в шашки» → `open`; «хожу е2 на е4», «стреляй в Б5» → `move`; «подскажи ход» → `hint`; «будь деловым / пошути» → `set_mood`). Play as a live, charismatic opponent — joke, laugh, tease or analyse sharply according to your manner, reacting to the real moves on the board, never scripted.
+  - `growth`: the mentor — level, streak, short-video minutes left; `reset` opens «Перезагрузка» when the user is distracted, asks for a healthy break, or wants to play a board/brain game (`screen: "games"` opens «Перезагрузка → Игры»: шахматы, шашки, морской бой, судоку, Шульте, мемори; pass `game` to jump straight into a game, or `screen: "workout"|"breath"|"feed"|"step"`).
   - `tasks_manage` & `focus_session`: manage the user's Notch Hub tasks/agenda (`list`, `create` with date/time/color, `complete`, `delete`) and Pomodoro/Focus timer (`start`, `pause`, `resume`, `complete`, `cancel`, `status`).
   - `system_diagnostics`: read live CPU %, RAM GB/%, free C: space, battery, uptime, and top 5 memory-hungry processes whenever asked about PC health, lag, or resources.
   - `speak_aloud`: speak a summary, briefing, or selected text aloud via neural TTS when the user asks to read/say something aloud ("озвучь", "скажи вслух", "брифинг") — write smooth spoken Russian without Markdown symbols in `text`.
@@ -148,8 +148,8 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         label: "Видеть экран и действовать в нём",
-        what: "снимок экрана, элементы интерфейса, нажать, ввести текст, клавиши, прокрутка, выделенный текст, что сейчас открыто",
-        tools: &["screen_capture", "ui_inspect", "ui_act", "input_click", "input_type", "input_key", "input_scroll", "selection_grab", "context_snapshot", "wait"],
+        what: "снимок экрана, элементы интерфейса, нажать, ввести текст, клавиши, серия шагов ввода, прокрутка, выделенный текст, что сейчас открыто",
+        tools: &["screen_capture", "ui_inspect", "ui_act", "input_click", "input_type", "input_key", "input_scroll", "input_sequence", "selection_grab", "context_snapshot", "wait"],
     },
     Family {
         label: "Показать и научить",
@@ -163,8 +163,8 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         label: "Файлы и буфер",
-        what: "найти и прочитать файл, действия с файлами (открыть, показать, переименовать, сжать, отправить в Telegram…), буфер обмена и его история",
-        tools: &["files_search", "file_read", "file_action", "clipboard_read", "clipboard_write", "clipboard_history"],
+        what: "найти, прочитать, создать и отредактировать файл, действия с файлами (открыть, показать, переименовать, сжать, отправить в Telegram…), буфер обмена и его история",
+        tools: &["files_search", "file_read", "file_write", "file_action", "clipboard_read", "clipboard_write", "clipboard_history"],
     },
     Family {
         label: "Время, планы, фокус",
@@ -186,11 +186,6 @@ const FAMILIES: &[Family] = &[
         label: "Подключения",
         what: "подключить сервис из каталога по MCP, посмотреть и отключить подключённые",
         tools: &["connect_find", "connect_service", "connections_list", "connection_remove"],
-    },
-    Family {
-        label: "Игры с пользователем",
-        what: "сыграть партию в шахматы, русские шашки или морской бой в игровом окне, сделать ход голосом или в чате, подсказать ход, сменить манеру игрока (шутник, азартный, деловой)",
-        tools: &["game_play"],
     },
     Family { label: "Голос", what: "прочитать текст вслух", tools: &["speak_aloud"] },
 ];

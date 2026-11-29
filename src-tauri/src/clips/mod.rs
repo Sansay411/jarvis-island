@@ -117,15 +117,21 @@ impl Clips {
 
     /// Start listening for copies. Expired entries are dropped first.
     pub fn start(self: &Arc<Self>) {
-        let cfg = self.store().settings().clipboard;
-        if let Err(e) = self.store().clips_prune(limits(&cfg)) {
-            tracing::warn!("clipboard history: pruning failed: {e}");
-        }
+        self.prune_now();
         let me = Arc::clone(self);
         clipwatch::spawn(move || {
             let me = Arc::clone(&me);
             tauri::async_runtime::spawn_blocking(move || me.capture());
         });
+    }
+
+    pub fn prune_now(&self) {
+        let cfg = self.store().settings().clipboard;
+        if let Err(e) = self.store().clips_prune(limits(&cfg)) {
+            tracing::warn!("clipboard history: pruning failed: {e}");
+        } else {
+            self.changed();
+        }
     }
 
     /// The clipboard changed: record it if the settings and the privacy rules

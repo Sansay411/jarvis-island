@@ -176,11 +176,11 @@ export function PeekView() {
           <button
             type="button"
             className="icon-btn icon-btn-sm"
-            aria-label="Игры с Джарвисом"
-            title="Игры с Джарвисом"
+            aria-label="Игры"
+            title="Игры в «Перезагрузке»"
             onClick={() => {
-              if (isTauri()) void invoke("games_open", { game: null, difficulty: null, mood: null });
-              else window.open("/qa/games.html", "_blank");
+              if (isTauri()) void invoke("mentor_open_reset", { screen: "games", game: null });
+              else window.open("/qa/reset.html?screen=games", "_blank");
             }}
           >
             <Icon name="gamepad" size={14} />

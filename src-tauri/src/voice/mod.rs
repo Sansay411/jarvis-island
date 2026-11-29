@@ -20,7 +20,7 @@ use macos::{probe_mic_in_child, relaunch};
 pub mod azure;
 pub mod edge;
 pub mod elevenlabs;
-mod intent;
+pub(crate) mod intent;
 mod local;
 pub mod miclab;
 pub mod models;
@@ -125,7 +125,6 @@ const VOICE_TOOLS: &[&str] = &[
     "browser_switch_tab",
     "vscode_open",
     "memory_save",
-    "game_play",
 ];
 
 const INSTRUCTIONS: &str = "Ты — Джарвис, голосовой ассистент на компьютере пользователя с Windows 11. \
@@ -213,6 +212,8 @@ pub enum Ctl {
     Hush,
     /// Speak a line (reminders, timers) without starting a conversation.
     Say(String),
+    /// Reload live settings (voice, rate, wake_word, cloud_stt, address, duck_media).
+    RefreshSettings,
 }
 
 struct Session {
@@ -220,6 +221,9 @@ struct Session {
     cancel: CancellationToken,
     /// Local engine only.
     ctl: Option<mpsc::UnboundedSender<Ctl>>,
+    input_device: String,
+    output_device: String,
+    engine: String,
 }
 
 fn finish_session(slot:&Mutex<Option<Session>>,id:u64)->bool {
@@ -900,6 +904,14 @@ impl VoiceManager {
         Ok(true)
     }
 
+    pub fn invalidate_tts_caches(&self) {
+        self.speech.invalidate();
+        elevenlabs::invalidate_cache();
+        if let Some(tx) = self.session.lock().as_ref().and_then(|s| s.ctl.clone()) {
+            let _ = tx.send(Ctl::RefreshSettings);
+        }
+    }
+
     /// Keep the name listener in line with the settings (app start, saving
     /// settings, models downloaded), and pre-warm the free Edge Neural WS pool.
     pub fn apply_settings(self: &Arc<Self>) {
@@ -915,6 +927,31 @@ impl VoiceManager {
         };
         if chosen.starts_with(edge::PREFIX) {
             edge::prewarm();
+        }
+        if !v.enabled {
+            self.stop();
+            return;
+        }
+        let restart_devices = {
+            let s = self.session.lock();
+            if let Some(sess) = s.as_ref() {
+                let devices_changed = sess.input_device != v.input_device || sess.output_device != v.output_device;
+                let engine_changed = sess.engine != v.engine;
+                if let Some(tx) = &sess.ctl {
+                    let _ = tx.send(Ctl::RefreshSettings);
+                }
+                devices_changed || engine_changed
+            } else {
+                false
+            }
+        };
+        if restart_devices {
+            let was_active = self.is_active();
+            self.stop();
+            if was_active || self.wake_word_on() {
+                let _ = self.start(!was_active);
+            }
+            return;
         }
         let has_session = self.session.lock().is_some();
         if self.wake_word_on() {
@@ -960,7 +997,14 @@ impl VoiceManager {
                 return Ok(());
             }
             let c = CancellationToken::new();
-            *s = Some(Session { id:session_id,cancel: c.clone(), ctl: (!realtime).then_some(ctl_tx) });
+            *s = Some(Session {
+                id: session_id,
+                cancel: c.clone(),
+                ctl: (!realtime).then_some(ctl_tx),
+                input_device: settings.voice.input_device.clone(),
+                output_device: settings.voice.output_device.clone(),
+                engine: settings.voice.engine.clone(),
+            });
             c
         };
         let dormant = dormant && !realtime;
@@ -1298,7 +1342,7 @@ mod key_tests {
 
     #[test]
     fn old_session_finishing_cannot_remove_a_new_microphone_session() {
-        let slot=super::Mutex::new(Some(super::Session {id:2,cancel:Default::default(),ctl:None}));
+        let slot=super::Mutex::new(Some(super::Session {id:2,engine:"local".into(),input_device:String::new(),output_device:String::new(),cancel:Default::default(),ctl:None}));
         assert!(!super::finish_session(&slot,1));
         assert_eq!(slot.lock().as_ref().map(|s|s.id),Some(2));
         assert!(super::finish_session(&slot,2));

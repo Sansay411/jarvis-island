@@ -3,6 +3,7 @@
 //! while JARVIS is listening.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use crate::error::{AppError, AppResult};
 use crate::platform::display::{self, MonitorInfo, Rect};
 use crate::platform::{self, capture, winmgr};
 use crate::state::AppState;
+use crate::store::settings::Settings;
 
 pub const PICKER_LABEL: &str = "areapick";
 pub const EVT_PENDING: &str = "area:pending";
@@ -45,6 +47,7 @@ pub struct PendingArea {
     pub screen_rect: Rect,
     pub source: AreaSource,
     pub window_title: Option<String>,
+    pub created_at: Instant,
 }
 
 /// Lightweight preview sent to the island UI (full high-res data URL stays in
@@ -109,7 +112,10 @@ pub struct PickerState {
 
 struct PickerSession {
     monitor: MonitorInfo,
+    logical_scale: f64,
     windows: Vec<PickerWindowRect>,
+    opened_at: Instant,
+    ready_shown: bool,
 }
 
 struct WatcherGate {
@@ -120,8 +126,18 @@ pub struct AreaManager {
     app: AppHandle,
     pending: Mutex<Option<PendingArea>>,
     picker: Mutex<Option<PickerSession>>,
+    opening: AtomicBool,
+    circle_enabled: AtomicBool,
+    allow_screen: AtomicBool,
     watcher_gate: Mutex<WatcherGate>,
     watcher_cv: Condvar,
+}
+
+struct OpeningGuard<'a>(&'a AtomicBool);
+impl Drop for OpeningGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl AreaManager {
@@ -130,9 +146,17 @@ impl AreaManager {
             app,
             pending: Mutex::new(None),
             picker: Mutex::new(None),
+            opening: AtomicBool::new(false),
+            circle_enabled: AtomicBool::new(true),
+            allow_screen: AtomicBool::new(true),
             watcher_gate: Mutex::new(WatcherGate { listening: false }),
             watcher_cv: Condvar::new(),
         })
+    }
+
+    pub fn sync_settings(&self, s: &Settings) {
+        self.circle_enabled.store(s.voice.circle_to_ask, Ordering::Relaxed);
+        self.allow_screen.store(s.privacy.allow_screen, Ordering::Relaxed);
     }
 
     pub fn pending_preview(&self) -> Option<PendingAreaPreview> {
@@ -141,6 +165,14 @@ impl AreaManager {
 
     pub fn has_pending(&self) -> bool {
         self.pending.lock().is_some()
+    }
+
+    pub fn pending_age(&self) -> Option<Duration> {
+        self.pending.lock().as_ref().map(|a| a.created_at.elapsed())
+    }
+
+    pub fn on_picker_destroyed(&self) {
+        self.picker.lock().take();
     }
 
     pub fn set_pending(&self, area: PendingArea) {
@@ -167,7 +199,7 @@ impl AreaManager {
     pub fn picker_state(&self) -> Option<PickerState> {
         let guard = self.picker.lock();
         let s = guard.as_ref()?;
-        let scale = s.monitor.scale.max(0.5);
+        let scale = s.logical_scale;
         Some(PickerState {
             monitor_bounds: s.monitor.bounds,
             scale,
@@ -212,8 +244,14 @@ impl AreaManager {
                 }
             }
 
-            let settings = self.app.state::<AppState>().store.settings();
-            if !settings.voice.circle_to_ask || !settings.privacy.allow_screen {
+            if !self.circle_enabled.load(Ordering::Relaxed) || !self.allow_screen.load(Ordering::Relaxed) {
+                trail.clear();
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+            if self.picker.lock().is_some()
+                || self.pending.lock().as_ref().is_some_and(|a| a.source != AreaSource::Circle)
+            {
                 trail.clear();
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
@@ -232,7 +270,12 @@ impl AreaManager {
                 let cooled = last_detected.is_none_or(|t| now.duration_since(t) >= CIRCLE_COOLDOWN);
                 if cooled && trail.len() >= 8 {
                     let pts: Vec<(f64, f64)> = trail.iter().map(|&(px, py, _)| (px, py)).collect();
-                    if let Some(raw_rect) = detect_circle(&pts) {
+                    let scale = if cfg!(target_os = "macos") {
+                        1.0
+                    } else {
+                        display::monitor_for_point(x, y).map_or(1.0, |m| m.scale.max(1.0))
+                    };
+                    if let Some(raw_rect) = detect_circle_scaled(&pts, scale) {
                         trail.clear();
                         last_detected = Some(now);
                         self.handle_circled_rect(raw_rect);
@@ -270,6 +313,10 @@ impl AreaManager {
                     width: area.width,
                     height: area.height,
                 };
+                // Store the pending capture BEFORE creating/drawing the overlay
+                // so a fast voice-turn end never misses it.
+                self.set_pending(area);
+                let _ = self.app.emit(EVT_CIRCLED, &ev);
                 // A brief ring on the real screen confirms what was taken.
                 let ring = serde_json::json!({
                     "kind": "ring", "id": "area-circled", "x": ev.rect.x, "y": ev.rect.y,
@@ -278,8 +325,6 @@ impl AreaManager {
                 if let Err(e) = crate::overlay::draw(&self.app, vec![ring], false) {
                     tracing::debug!("circled ring not drawn: {e}");
                 }
-                self.set_pending(area);
-                let _ = self.app.emit(EVT_CIRCLED, ev);
             }
             Err(e) => {
                 tracing::warn!("circled area capture failed: {e}");
@@ -288,7 +333,7 @@ impl AreaManager {
     }
 }
 
-/// Open (or focus) the fullscreen area picker over the monitor under the cursor.
+/// Open (or toggle/focus) the fullscreen area picker over the monitor under the cursor.
 pub fn open_picker(app: &AppHandle) -> AppResult<()> {
     let settings = app.state::<AppState>().store.settings();
     if !settings.privacy.allow_screen {
@@ -297,16 +342,31 @@ pub fn open_picker(app: &AppHandle) -> AppResult<()> {
         ));
     }
 
-    if let Some(existing) = app.get_webview_window(PICKER_LABEL) {
-        let _ = existing.show();
-        let _ = existing.set_focus();
+    let area_mgr = app.state::<Arc<AreaManager>>();
+    if area_mgr.opening.swap(true, Ordering::AcqRel) {
         return Ok(());
+    }
+    let _guard = OpeningGuard(&area_mgr.opening);
+
+    if let Some(existing) = app.get_webview_window(PICKER_LABEL) {
+        let should_toggle_close = {
+            let g = area_mgr.picker.lock();
+            g.as_ref().is_some_and(|s| s.opened_at.elapsed() > Duration::from_millis(250))
+        };
+        if should_toggle_close {
+            drop(existing);
+            cancel_picker(app);
+            return Ok(());
+        }
+        let _ = existing.hide();
+        let _ = existing.destroy();
+        area_mgr.picker.lock().take();
     }
 
     let monitor = display::monitor_for_cursor()
         .or_else(display::primary_monitor)
         .ok_or_else(|| AppError::platform("Не удалось определить монитор под курсором"))?;
-    let scale = monitor.scale.max(0.5);
+    let scale = if cfg!(target_os = "macos") { 1.0 } else { monitor.scale.max(0.5) };
 
     let windows: Vec<PickerWindowRect> = winmgr::list_visible_windows_with_frames()
         .into_iter()
@@ -330,13 +390,19 @@ pub fn open_picker(app: &AppHandle) -> AppResult<()> {
         .collect();
 
     {
-        let area = app.state::<Arc<AreaManager>>();
-        *area.picker.lock() = Some(PickerSession { monitor: monitor.clone(), windows });
+        *area_mgr.picker.lock() = Some(PickerSession {
+            monitor: monitor.clone(),
+            logical_scale: scale,
+            windows,
+            opened_at: Instant::now(),
+            ready_shown: false,
+        });
     }
 
     let window = WebviewWindowBuilder::new(app, PICKER_LABEL, WebviewUrl::App("index.html".into()))
         .title("JARVIS — выбор области")
         .transparent(true)
+        .background_color(tauri::webview::Color(0, 0, 0, 0))
         .decorations(false)
         .shadow(false)
         .always_on_top(true)
@@ -347,16 +413,69 @@ pub fn open_picker(app: &AppHandle) -> AppResult<()> {
         .build()?;
 
     style_picker_window(&window);
+    position_picker_window(&window, monitor.bounds);
 
-    let b = monitor.bounds;
-    // Move to the target monitor first so per-monitor DPI applies, then size
-    // in exact physical pixels and re-anchor origin to cover the whole display.
+    // Reveal as soon as the frontend reports mounted (`area_picker_ready`),
+    // with a 350ms fallback so slow webview loads still become interactive.
+    let app_fallback = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        picker_ready(&app_fallback);
+    });
+    Ok(())
+}
+
+fn position_picker_window(window: &tauri::WebviewWindow, b: Rect) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSENDCHANGING,
+        };
+        unsafe {
+            let h = HWND(hwnd.0);
+            let flags = SWP_NOACTIVATE | SWP_NOSENDCHANGING;
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), b.x, b.y, b.width.max(1), b.height.max(1), flags);
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), b.x, b.y, b.width.max(1), b.height.max(1), flags);
+        }
+        return;
+    }
     let _ = window.set_position(PhysicalPosition::new(b.x, b.y));
     let _ = window.set_size(PhysicalSize::new(b.width.max(1) as u32, b.height.max(1) as u32));
     let _ = window.set_position(PhysicalPosition::new(b.x, b.y));
-    window.show()?;
+}
+
+pub fn picker_ready(app: &AppHandle) {
+    let Some(area_mgr) = app.try_state::<Arc<AreaManager>>() else { return };
+    let bounds = {
+        let mut g = area_mgr.picker.lock();
+        let Some(s) = g.as_mut() else { return };
+        if s.ready_shown {
+            return;
+        }
+        s.ready_shown = true;
+        s.opened_at = Instant::now();
+        s.monitor.bounds
+    };
+    let Some(window) = app.get_webview_window(PICKER_LABEL) else { return };
+    position_picker_window(&window, bounds);
+    let _ = window.show();
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        let _ = winmgr::focus(hwnd.0 as i64);
+    }
     let _ = window.set_focus();
-    Ok(())
+}
+
+pub fn on_picker_focus_lost(app: &AppHandle) {
+    let Some(area_mgr) = app.try_state::<Arc<AreaManager>>() else { return };
+    let should_cancel = {
+        let g = area_mgr.picker.lock();
+        g.as_ref().is_some_and(|s| s.ready_shown && s.opened_at.elapsed() > Duration::from_millis(350))
+    };
+    if should_cancel {
+        cancel_picker(app);
+    }
 }
 
 /// Remove Windows 11 rounded corners/borders and permanently exclude the
@@ -392,6 +511,17 @@ fn style_picker_window(window: &tauri::WebviewWindow) {
     let _ = window;
 }
 
+/// Hide the picker window without destroying it yet, returning its HWND.
+fn hide_picker_window(app: &AppHandle) -> Option<isize> {
+    let w = app.get_webview_window(PICKER_LABEL)?;
+    #[cfg(windows)]
+    let hwnd = w.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let hwnd = None;
+    let _ = w.hide();
+    hwnd
+}
+
 /// Close and hide the picker window, returning its HWND (if any) so capture can
 /// also exclude it as a second layer of safety.
 fn close_picker_window(app: &AppHandle) -> Option<isize> {
@@ -418,14 +548,24 @@ pub async fn confirm_rect(app: AppHandle, x1: f64, y1: f64, x2: f64, y2: f64) ->
         .lock()
         .take()
         .ok_or_else(|| AppError::invalid("Выбор области уже завершён"))?;
-    let picker_hwnd = close_picker_window(&app);
+
+    let Some(rect) = logical_to_physical_rect(x1, y1, x2, y2, session.monitor.bounds, session.logical_scale) else {
+        close_picker_window(&app);
+        return Err(AppError::invalid("Выбранная область слишком маленькая"));
+    };
+
+    let picker_hwnd = hide_picker_window(&app);
     // Let DWM finish compositing a frame without the picker overlay.
     tokio::time::sleep(Duration::from_millis(45)).await;
 
-    let rect = logical_to_physical_rect(x1, y1, x2, y2, session.monitor.bounds, session.monitor.scale)
-        .ok_or_else(|| AppError::invalid("Выбранная область слишком маленькая"))?;
-
-    finish_picker_capture(&app, rect, picker_hwnd, AreaSource::Picker, None).await
+    let res = finish_picker_capture(&app, rect, picker_hwnd, AreaSource::Picker, None).await;
+    close_picker_window(&app);
+    if let Err(ref e) = res {
+        if let Some(agent) = app.try_state::<Arc<crate::agent::Agent>>() {
+            agent.post_report(format!("Не удалось захватить область: {e}"), false);
+        }
+    }
+    res
 }
 
 /// Confirm a single click on the picker: pick the whole window under `(local_x, local_y)`.
@@ -436,10 +576,10 @@ pub async fn confirm_click(app: AppHandle, local_x: f64, local_y: f64, hwnd_hint
         .lock()
         .take()
         .ok_or_else(|| AppError::invalid("Выбор области уже завершён"))?;
-    let picker_hwnd = close_picker_window(&app);
+    let picker_hwnd = hide_picker_window(&app);
     tokio::time::sleep(Duration::from_millis(45)).await;
 
-    let scale = session.monitor.scale.max(0.5);
+    let scale = session.logical_scale;
     let phys_x = session.monitor.bounds.x + (local_x * scale).round() as i32;
     let phys_y = session.monitor.bounds.y + (local_y * scale).round() as i32;
 
@@ -469,7 +609,14 @@ pub async fn confirm_click(app: AppHandle, local_x: f64, local_y: f64, hwnd_hint
         }
     };
 
-    finish_picker_capture(&app, rect, picker_hwnd, AreaSource::Window, title).await
+    let res = finish_picker_capture(&app, rect, picker_hwnd, AreaSource::Window, title).await;
+    close_picker_window(&app);
+    if let Err(ref e) = res {
+        if let Some(agent) = app.try_state::<Arc<crate::agent::Agent>>() {
+            agent.post_report(format!("Не удалось захватить окно: {e}"), false);
+        }
+    }
+    res
 }
 
 async fn finish_picker_capture(
@@ -499,9 +646,12 @@ async fn finish_picker_capture(
     let manager = app.state::<Arc<AreaManager>>();
     manager.set_pending(area);
 
-    // Reveal the island, open chat with the area chip, and if voice is enabled
-    // and ready, start listening so the user can speak immediately.
-    app.state::<AppState>().island.set_user_hidden(false);
+    // Reveal the island (clearing both user and fullscreen flags so it never
+    // stays hidden after a slow pick or over a fullscreen window), open chat
+    // with the area chip, and start listening if voice is ready.
+    let island = &app.state::<AppState>().island;
+    island.set_fullscreen_hidden(false);
+    island.set_user_hidden(false);
     crate::shortcuts::emit_command(app, "area-picked");
 
     if settings.voice.enabled {
@@ -532,6 +682,7 @@ fn capture_and_encode(
         screen_rect: rect,
         source,
         window_title,
+        created_at: Instant::now(),
     })
 }
 
@@ -653,9 +804,16 @@ fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// Pure function: takes physical-pixel `(x, y)` points in chronological order
 /// and returns the loop's bounding `Rect` if a valid loop is detected.
 pub fn detect_circle(points: &[(f64, f64)]) -> Option<Rect> {
+    detect_circle_scaled(points, 1.0)
+}
+
+pub fn detect_circle_scaled(points: &[(f64, f64)], scale: f64) -> Option<Rect> {
     if points.len() < 5 {
         return None;
     }
+    let scale = if scale.is_finite() && scale > 0.5 { scale } else { 1.0 };
+    let min_step = MIN_STEP_PX * scale;
+    let min_bbox = MIN_BBOX_SIDE * scale;
 
     // Dedupe tiny stationary jitter so micro-movements cannot inflate turning.
     let mut pts: Vec<(f64, f64)> = Vec::with_capacity(points.len());
@@ -663,7 +821,7 @@ pub fn detect_circle(points: &[(f64, f64)]) -> Option<Rect> {
         if !x.is_finite() || !y.is_finite() {
             continue;
         }
-        if pts.last().is_none_or(|&prev| dist(prev, (x, y)) >= MIN_STEP_PX) {
+        if pts.last().is_none_or(|&prev| dist(prev, (x, y)) >= min_step) {
             pts.push((x, y));
         }
     }
@@ -703,7 +861,7 @@ pub fn detect_circle(points: &[(f64, f64)]) -> Option<Rect> {
 
         let w = max_x - min_x;
         let h = max_y - min_y;
-        if w < MIN_BBOX_SIDE || h < MIN_BBOX_SIDE {
+        if w < min_bbox || h < min_bbox {
             continue;
         }
         let aspect = w.max(h) / w.min(h);

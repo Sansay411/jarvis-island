@@ -111,6 +111,11 @@
   gap: 6px;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.areapick-window-tag > span:first-child {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 

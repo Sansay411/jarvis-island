@@ -290,6 +290,10 @@ impl Default for SpeechEngine {
 }
 
 impl SpeechEngine {
+    pub fn invalidate(&self) {
+        *self.slot.lock() = None;
+    }
+
     pub fn get(&self, voice: &str, rate: f32) -> AppResult<Arc<CachedSpeaker>> {
         let effective = if voice.trim().is_empty() {
             default_voice()

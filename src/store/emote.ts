@@ -124,6 +124,7 @@ const TOOL_ACTIVITY: Record<string, Activity> = {
   // Clicking, scrolling, switching & launching
   input_click: "click",
   input_scroll: "click",
+  input_sequence: "click",
   ui_act: "click",
   browser_switch_tab: "click",
   browser_close_tab: "click",
@@ -131,7 +132,6 @@ const TOOL_ACTIVITY: Record<string, Activity> = {
   window_layout: "click",
   app_launch: "click",
   open_target: "click",
-  game_play: "click",
 
   // Visual inspection of the screen
   screen_capture: "look",
@@ -146,6 +146,7 @@ const TOOL_ACTIVITY: Record<string, Activity> = {
   // Files & folders
   files_search: "files",
   file_action: "files",
+  file_write: "files",
 
   // Music & media playback
   media_control: "music",

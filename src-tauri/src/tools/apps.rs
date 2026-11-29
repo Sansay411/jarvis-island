@@ -26,6 +26,8 @@ struct LaunchArgs {
     id: Option<String>,
     #[serde(default = "yes")]
     reuse_existing: bool,
+    #[serde(default)]
+    background: bool,
 }
 
 fn yes() -> bool {
@@ -36,6 +38,7 @@ async fn app_launch(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let a: LaunchArgs = parse(args)?;
     let index = ctx.state().apps.clone();
     platform::blocking(move || {
+        let before_hwnd = a.background.then(|| winmgr::foreground_window().map(|w| w.hwnd)).flatten();
         let app = if let Some(id) = a.id.as_deref().filter(|s| !s.is_empty()) {
             index.by_id(id)?.ok_or_else(|| AppError::not_found(format!("Приложение с id «{id}» не найдено")))?
         } else {
@@ -60,6 +63,12 @@ async fn app_launch(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
 
         if a.reuse_existing {
             if let Some(w) = apps::running_windows(&app).into_iter().next() {
+                if a.background {
+                    return Ok(ToolOutput::ok(
+                        format!("{} уже открыт в фоне («{}»)", app.name, w.title),
+                        json!({ "app": app, "window": w, "launched": false, "background": true, "verified": true }),
+                    ));
+                }
                 let focused = winmgr::focus(w.hwnd)?;
                 return Ok(ToolOutput::ok(
                     format!("{} уже открыт — переключился на окно «{}»", app.name, focused.title),
@@ -69,9 +78,14 @@ async fn app_launch(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
         }
 
         let out = apps::launch(&app, Duration::from_secs(15))?;
+        if let Some(prev) = before_hwnd {
+            if winmgr::foreground_window().is_some_and(|w| w.hwnd != prev) {
+                let _ = winmgr::focus(prev);
+            }
+        }
         Ok(if out.verified {
             let title = out.window.as_ref().map(|w| w.title.clone()).unwrap_or_default();
-            ToolOutput::ok(format!("{} запущен, окно «{title}»", app.name), json!({ "app": out.app, "window": out.window, "verified": true }))
+            ToolOutput::ok(format!("{} запущен, окно «{title}»", app.name), json!({ "app": out.app, "window": out.window, "background": a.background, "verified": true }))
         } else {
             ToolOutput::fail(
                 format!("{}: команда запуска отправлена, но окно не появилось за 15 с", app.name),
@@ -210,6 +224,7 @@ fn open_risk(a: &Value) -> Risk {
 
 async fn open_target(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let target = str_arg(&args, "target").trim().to_string();
+    let background = args.get("background").and_then(Value::as_bool).unwrap_or(false);
     if target.is_empty() {
         return Err(AppError::invalid("Пустая цель"));
     }
@@ -229,16 +244,23 @@ async fn open_target(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
                 let same_window = before.as_ref().is_some_and(|(h, _)| *h == fg.hwnd);
                 let retitled = kind == "url" && before.as_ref().is_some_and(|(_, t)| *t != fg.title);
                 if !same_window || retitled {
+                    if background {
+                        if let Some((prev_hwnd, _)) = &before {
+                            if fg.hwnd != *prev_hwnd {
+                                let _ = winmgr::focus(*prev_hwnd);
+                            }
+                        }
+                    }
                     return Ok(ToolOutput::ok(
                         format!("Открыто: {target} → «{}»", fg.title),
-                        json!({ "kind": kind, "window": fg, "verified": true }),
+                        json!({ "kind": kind, "window": fg, "background": background, "verified": true }),
                     ));
                 }
             }
         }
         Ok(ToolOutput::ok(
             format!("Команда открытия отправлена: {target} (новое окно не стало активным)"),
-            json!({ "kind": kind, "verified": false }),
+            json!({ "kind": kind, "background": background, "verified": false }),
         ))
     })
     .await
@@ -262,12 +284,14 @@ pub fn tools() -> Vec<Tool> {
             name: "app_launch",
             description: "Open an installed application by name (`query`) or exact `id` from apps_find, and wait until \
                 its window appears (verified). If the app is already running, its window is focused instead unless \
-                reuse_existing=false. Returns candidates instead of launching when the name is ambiguous.",
+                reuse_existing=false. Pass background=true to keep the user's current window focused. Returns \
+                candidates instead of launching when the name is ambiguous.",
             schema: object(
                 json!({
                     "query": { "type": "string" },
                     "id": { "type": "string" },
-                    "reuse_existing": { "type": "boolean", "default": true }
+                    "reuse_existing": { "type": "boolean", "default": true },
+                    "background": { "type": "boolean", "default": false }
                 }),
                 &[],
             ),
@@ -329,8 +353,15 @@ pub fn tools() -> Vec<Tool> {
             name: "open_target",
             description: "Open a URL in the default browser, a folder in Explorer, a document with its default app, \
                 or a Windows Settings page (ms-settings:display, ms-settings:sound, ms-settings:bluetooth, \
-                ms-settings:network, ms-settings:apps …). Running programs/scripts this way requires confirmation.",
-            schema: object(json!({ "target": { "type": "string" } }), &["target"]),
+                ms-settings:network, ms-settings:apps …). Pass background=true to keep focus on the user's \
+                current window. Running programs/scripts this way requires confirmation.",
+            schema: object(
+                json!({
+                    "target": { "type": "string" },
+                    "background": { "type": "boolean", "default": false }
+                }),
+                &["target"],
+            ),
             risk: open_risk,
             title: |a| format!("Открыть {}", str_arg(a, "target")),
             timeout: Duration::from_secs(10),

@@ -11,7 +11,10 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, MONITORINFOF_PRIMARY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, MONITORINFOF_PRIMARY,
+};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use super::from_wide;
 
@@ -97,6 +100,11 @@ pub fn foreground_shape(own_hwnd: isize, island_monitor: isize, island_center_x:
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() || fg.0 as isize == own_hwnd {
+            return ForegroundShape::default();
+        }
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == GetCurrentProcessId() {
             return ForegroundShape::default();
         }
         let class = class_name(fg);

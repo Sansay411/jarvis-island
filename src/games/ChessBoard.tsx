@@ -16,23 +16,23 @@ const RANKS = ["8", "7", "6", "5", "4", "3", "2", "1"];
 
 function PieceSvg({ piece, size = 48 }: { piece: ChessPiece; size?: number }) {
   const isW = piece.color === "w";
-  const fill = isW ? "url(#chess-ivory)" : "url(#chess-obsidian)";
-  const stroke = isW ? "#22232a" : "#ffb23f";
+  const fill = isW ? "url(#chess-ivory)" : "url(#chess-slate)";
+  const stroke = isW ? "#242429" : "#181920";
   const strokeW = isW ? 1.5 : 1.35;
-  const detail = isW ? "#2b2c34" : "#ffd280";
+  const detail = isW ? "#3b3c46" : "#cfd2da";
 
   return (
     <svg className={`gm-piece is-${piece.color}`} width={size} height={size} viewBox="0 0 45 45" aria-hidden="true">
       <defs>
         <linearGradient id="chess-ivory" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#fffdf9" />
-          <stop offset="60%" stopColor="#eae7de" />
-          <stop offset="100%" stopColor="#cfcabd" />
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="60%" stopColor="#f3efe6" />
+          <stop offset="100%" stopColor="#dfd8c8" />
         </linearGradient>
-        <linearGradient id="chess-obsidian" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#2c2e39" />
-          <stop offset="55%" stopColor="#181920" />
-          <stop offset="100%" stopColor="#0d0e13" />
+        <linearGradient id="chess-slate" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#484b58" />
+          <stop offset="55%" stopColor="#2a2c35" />
+          <stop offset="100%" stopColor="#181920" />
         </linearGradient>
       </defs>
       <g fill={fill} stroke={stroke} strokeWidth={strokeW} strokeLinecap="round" strokeLinejoin="round">

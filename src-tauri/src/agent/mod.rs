@@ -303,6 +303,16 @@ fn build_user_message(text: &str, attachments: &[String], area: Option<&crate::a
     ChatMessage { role: Role::User, parts, tool_calls: vec![], tool_call_id: None }
 }
 
+fn strip_area_marker(text: &str) -> String {
+    if let Some(idx) = text.find("\n\n[Прикреплена выделенная область экрана ") {
+        text[..idx].to_string()
+    } else if text.starts_with("[Прикреплена выделенная область экрана ") {
+        "Выделенная область экрана".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -414,7 +424,8 @@ impl Agent {
                 let text = m.message.joined_text();
                 match m.message.role {
                     Role::User if !text.starts_with("[tool-image]") => {
-                        Some(HistoryItem { role: "user", text, tool_title: None, tool_ok: None, card: None, created_at: m.created_at })
+                        let clean = strip_area_marker(&text);
+                        Some(HistoryItem { role: "user", text: clean, tool_title: None, tool_ok: None, card: None, created_at: m.created_at })
                     }
                     Role::Assistant if !text.trim().is_empty() => {
                         Some(HistoryItem { role: "assistant", text, tool_title: None, tool_ok: None, card: None, created_at: m.created_at })
@@ -521,7 +532,7 @@ impl Agent {
     /// (used by the voice session for multi-step work).
     pub async fn delegate(self: &Arc<Self>, task: String) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(task, Vec::new(), Some(tx), true, None, None, Heard::Addressed)?;
+        self.start_turn(task, Vec::new(), Some(tx), true, None, None, Heard::Addressed, true)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -532,7 +543,7 @@ impl Agent {
     /// unsure, the reply may be `SILENT`.
     pub async fn voice_turn(self: &Arc<Self>, text: String, deltas: mpsc::UnboundedSender<String>, heard: Heard) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(text, Vec::new(), Some(tx), true, Some(deltas), None, heard)?;
+        self.start_turn(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -541,7 +552,7 @@ impl Agent {
     /// something waits for a confirmation on this computer.
     pub async fn remote_turn(self: &Arc<Self>, text: String) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(text, Vec::new(), Some(tx), false, None, Some(false), Heard::Addressed)?;
+        self.start_turn(text, Vec::new(), Some(tx), false, None, Some(false), Heard::Addressed, false)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -571,7 +582,7 @@ impl Agent {
         };
         let scope = ApprovalScope::prepare(name, &mut args);
         let risk = match self.registry.describe(name, &args) {
-            Some(t) => self.effective_risk(&turn, &scope, &t.name, t.risk, &args),
+            Some(t) => self.effective_risk(&turn, &scope, &t.name, t.risk, &args).await,
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
         match self.execute_one(&turn, &call, args, scope, risk).await {
@@ -606,22 +617,23 @@ impl Agent {
     }
 
     pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>) -> AppResult<SendResult> {
-        self.start_turn(text, attachments, None, false, None, None, Heard::Addressed)
+        self.start_turn(text, attachments, None, false, None, None, Heard::Addressed, true)
     }
 
     /// A request from another program (`jarvis.exe --ask`). Anyone on this
     /// computer can start one, so full control does not apply: every action
     /// that changes something is confirmed as if it were off.
     pub fn send_external(self: &Arc<Self>, text: String) -> AppResult<SendResult> {
-        self.start_turn(text, Vec::new(), None, false, None, Some(false), Heard::Addressed)
+        self.start_turn(text, Vec::new(), None, false, None, Some(false), Heard::Addressed, false)
     }
 
     /// Launch an autonomous playbook/routine explicitly chosen by the user in JARVIS.
     /// Irreversible / external actions remain guarded by `still_confirmed`.
     pub fn send_routine(self: &Arc<Self>, text: String, autonomy: bool) -> AppResult<SendResult> {
-        self.start_turn(text, Vec::new(), None, false, None, if autonomy { Some(true) } else { None }, Heard::Addressed)
+        self.start_turn(text, Vec::new(), None, false, None, if autonomy { Some(true) } else { None }, Heard::Addressed, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_turn(
         self: &Arc<Self>,
         text: String,
@@ -631,25 +643,23 @@ impl Agent {
         deltas: Option<mpsc::UnboundedSender<String>>,
         autonomy_override: Option<bool>,
         heard: Heard,
+        consume_area: bool,
     ) -> AppResult<SendResult> {
-        let text = text.trim().to_string();
+        let mut text = text.trim().to_string();
+        let area_mgr = self.app.try_state::<Arc<crate::area::AreaManager>>();
+        let has_pending_area = consume_area && !heard.may_be_silent() && area_mgr.as_ref().is_some_and(|m| m.has_pending());
         if text.is_empty() {
-            return Err(AppError::invalid("Пустое сообщение"));
+            if has_pending_area {
+                text = "Посмотри на выделенную область экрана и помоги.".to_string();
+            } else {
+                return Err(AppError::invalid("Пустое сообщение"));
+            }
         }
         let mut settings = self.state().store.settings();
         if let Some(full) = autonomy_override {
             settings.agent.full_control = full;
         }
-        // Consume any pending screen area (from the area picker or cursor
-        // circling) for normal user chat or voice requests.
-        let area = if autonomy_override.is_none() && !heard.may_be_silent() {
-            self.app
-                .try_state::<Arc<crate::area::AreaManager>>()
-                .and_then(|m| m.take_pending())
-        } else {
-            None
-        };
-        if area.is_some() && !settings.privacy.allow_screen {
+        if has_pending_area && !settings.privacy.allow_screen {
             return Err(AppError::PermissionDenied(
                 "Снимки экрана выключены в настройках приватности".into(),
             ));
@@ -657,12 +667,19 @@ impl Agent {
         let client = ai::client_from_settings(&settings, &self.state().store)?;
         self.ensure_loaded();
 
+        // Consume pending area only after permission and client checks succeed.
+        let area = if has_pending_area {
+            area_mgr.as_ref().and_then(|m| m.take_pending())
+        } else {
+            None
+        };
+
         let turn = {
             let mut i = self.inner.lock();
             if i.active.is_some() {
                 // Put the area back if the agent was busy so the user does not lose it.
                 if let Some(a) = area {
-                    if let Some(m) = self.app.try_state::<Arc<crate::area::AreaManager>>() {
+                    if let Some(m) = area_mgr.as_ref() {
                         m.set_pending(a);
                     }
                 }
@@ -713,10 +730,16 @@ impl Agent {
         while start < h.len() && h[start].role != Role::User {
             start += 1;
         }
-        let last_image = h.iter().rposition(ChatMessage::has_images);
+        let keep_imgs: Vec<usize> = h
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.has_images())
+            .map(|(idx, _)| idx)
+            .collect();
+        let keep_tail: Vec<usize> = keep_imgs.into_iter().rev().take(2).collect();
         let mut out = vec![ChatMessage::text(Role::System, system)];
         for (idx, m) in h.iter().enumerate().skip(start) {
-            if m.has_images() && Some(idx) != last_image {
+            if m.has_images() && !keep_tail.contains(&idx) {
                 let mut m = m.clone();
                 m.parts.retain(|p| matches!(p, Part::Text { .. }));
                 m.parts.push(Part::Text { text: " [изображение опущено]".into() });
@@ -751,10 +774,11 @@ impl Agent {
             }
         }
         let mut i = self.inner.lock();
-        // Only the newest image ever reaches the model (see `context`), so
-        // older ones are dropped here too instead of being held all day.
+        // Keep up to the two newest images (e.g. a circled area + follow-up screen).
         if msg.has_images() {
-            for m in i.history.iter_mut().filter(|m| m.has_images()) {
+            let img_idxs: Vec<usize> = i.history.iter().enumerate().filter(|(_, m)| m.has_images()).map(|(idx, _)| idx).collect();
+            for idx in img_idxs.into_iter().rev().skip(1) {
+                let m = &mut i.history[idx];
                 m.parts.retain(|p| matches!(p, Part::Text { .. }));
                 m.parts.push(Part::Text { text: " [изображение опущено]".into() });
             }
@@ -804,6 +828,8 @@ impl Agent {
         let outcome = outcome.map(|_| ());
         if matches!(outcome, Err(AppError::Cancelled)) || crate::overlay::is_guide_active() {
             let _ = crate::overlay::clear(&self.app);
+        } else {
+            crate::overlay::cursor_hide(&self.app);
         }
 
         let (status, error) = match &outcome {
@@ -907,9 +933,6 @@ impl Agent {
         if let Some(line) = home.as_ref().and_then(|h| crate::mcp::home::now_block(h, chrono::Utc::now())) {
             extra.push_str(&line);
         }
-        if let Some(line) = self.app.try_state::<Arc<crate::games::GamesHub>>().and_then(|g| g.context_line()) {
-            extra.push_str(&line);
-        }
         let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
         let vision_model = turn.settings.provider.vision_model.trim().to_string();
@@ -970,32 +993,44 @@ impl Agent {
                 }
             }
         }
+        let max_steps = turn.settings.agent.max_steps.max(1);
+        let build_system = || {
+            let st = self.state();
+            let memories = st.store.memories().unwrap_or_default();
+            let lessons = if turn.settings.agent.self_learning { crate::learn::cached() } else { Vec::new() };
+            prompt::system_prompt(&prompt::PromptInputs {
+                settings: &turn.settings,
+                memories: &memories,
+                lessons: &lessons,
+                skills: &skills_index,
+                tools: &names,
+                home: home.as_ref(),
+                voice: turn.voice,
+            })
+        };
+        let mut system = build_system();
+        let mut call_counts: HashMap<(String, String), u32> = HashMap::new();
+        let mut last_failed: Option<(String, String)> = None;
+
         loop {
-            if *steps >= turn.settings.agent.max_steps.max(1) {
+            if *steps >= max_steps + 1 {
                 return Err(AppError::internal(format!(
                     "Остановился после {} шагов, чтобы не зациклиться. Уточните задачу или разбейте её на части.",
                     steps
                 )));
             }
+            let wrapping_up = *steps >= max_steps;
             *steps += 1;
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "thinking" });
 
-            let system = {
-                let st = self.state();
-                let memories = st.store.memories().unwrap_or_default();
-                let lessons = if turn.settings.agent.self_learning { crate::learn::cached() } else { Vec::new() };
-                prompt::system_prompt(&prompt::PromptInputs {
-                    settings: &turn.settings,
-                    memories: &memories,
-                    lessons: &lessons,
-                    skills: &skills_index,
-                    tools: &names,
-                    home: home.as_ref(),
-                    voice: turn.voice,
-                })
-            };
-            let messages = self.context(system, &turn_context);
-            let has_images = messages.last().is_some_and(ChatMessage::has_images);
+            let mut messages = self.context(system.clone(), &turn_context);
+            if wrapping_up {
+                messages.push(ChatMessage::text(
+                    Role::User,
+                    "[Служебное завершение] Достигнут лимит шагов. Не вызывай инструменты: коротко подведи итог — что уже выполнено, а что осталось сделать.",
+                ));
+            }
+            let has_images = messages.iter().any(ChatMessage::has_images);
             let use_vision = !vision_model.is_empty() && has_images;
             if has_images && !use_vision && local_probe.as_ref().is_some_and(|p| p.vision == ai::probe::Capability::No) {
                 let hint = format!(
@@ -1017,7 +1052,7 @@ impl Agent {
             } else {
                 false
             };
-            let active_specs: &[crate::ai::types::ToolSpec] = if vision_no_tools { &[] } else { &specs };
+            let active_specs: &[crate::ai::types::ToolSpec] = if wrapping_up || vision_no_tools { &[] } else { &specs };
 
             let turn_id = turn.id.clone();
             let app = self.app.clone();
@@ -1080,20 +1115,48 @@ impl Agent {
 
             let results = self.execute_calls(turn, &calls).await?;
             self.learn_from(turn, &request, &mut failed, &results);
+            let mut rebuild_prompt = false;
             let mut images = Vec::new();
             for (call, res) in &results {
+                if matches!(call.name.as_str(), "memory_save" | "memory_forget" | "learn" | "persona_set" | "skill_save" | "skill_delete") {
+                    rebuild_prompt = true;
+                }
+                let key = (call.name.clone(), call.arguments.clone());
+                let repeat_count = {
+                    let entry = call_counts.entry(key.clone()).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                let is_fail = matches!(res, Ok(out) if !out.ok) || res.is_err();
+                let same_fail = is_fail && last_failed.as_ref().is_some_and(|prev| prev == &key);
+                if is_fail {
+                    last_failed = Some(key);
+                } else {
+                    last_failed = None;
+                }
+                let loop_note = (repeat_count >= 3 || same_fail)
+                    .then_some("Повторный одинаковый вызов: смени подход, параметры или инструмент.");
                 let (content, title, ok) = match res {
                     Ok(out) => {
                         images.extend(out.images.iter().cloned().map(|u| (call.name.clone(), u)));
-                        let body = json!({ "ok": out.ok, "summary": out.summary, "data": out.data });
+                        let mut body = json!({ "ok": out.ok, "summary": out.summary, "data": out.data });
+                        if let Some(note) = loop_note {
+                            body["loop_warning"] = json!(note);
+                        }
                         (truncate_chars(&body.to_string(), MAX_TOOL_RESULT), self.title_for(call), out.ok)
                     }
                     Err(e) => {
-                        let body = json!({ "ok": false, "error": e.to_string(), "code": e.code() });
+                        let mut body = json!({ "ok": false, "error": e.to_string(), "code": e.code() });
+                        if let Some(note) = loop_note {
+                            body["loop_warning"] = json!(note);
+                        }
                         (body.to_string(), self.title_for(call), false)
                     }
                 };
                 self.push_history(conversation_id, ChatMessage::tool_result(&call.id, content), Some(&title), Some(ok), persist);
+            }
+            if rebuild_prompt {
+                system = build_system();
             }
 
             if !images.is_empty() {
@@ -1156,7 +1219,7 @@ impl Agent {
     }
 
     /// Policy adjustments on top of a tool's own risk assessment.
-    fn effective_risk(&self, turn: &Turn, scope: &AppResult<ApprovalScope>, name: &str, base: Risk, args: &Value) -> Risk {
+    async fn effective_risk(&self, turn: &Turn, scope: &AppResult<ApprovalScope>, name: &str, base: Risk, args: &Value) -> Risk {
         match name {
             "file_read" => {
                 // Compare resolved paths, so `attached\..\other` and junctions
@@ -1199,7 +1262,11 @@ impl Agent {
                 if base == Risk::High {
                     return base;
                 }
-                let names = crate::tools::screen::click_point(args).and_then(|(x, y)| crate::platform::uia::names_at_point(x, y));
+                let pt = crate::tools::screen::click_point(args);
+                let names = match pt {
+                    Some((x, y)) => crate::platform::blocking(move || Ok(crate::platform::uia::names_at_point(x, y))).await.ok().flatten(),
+                    None => None,
+                };
                 match names {
                     Some(n) if n.iter().any(|n| crate::tools::sensitive_text(n)) => Risk::High,
                     Some(n) if !n.is_empty() => base,
@@ -1257,36 +1324,53 @@ impl Agent {
                 });
             let tool = args.as_ref().ok().and_then(|(a, _)| self.registry.describe(&call.name, a));
             let (risk, parallel) = match (&tool, &args) {
-                (Some(t), Ok((a, scope))) => (self.effective_risk(turn, scope, &t.name, t.risk, a), t.parallel_safe),
+                (Some(t), Ok((a, scope))) => (self.effective_risk(turn, scope, &t.name, t.risk, a).await, t.parallel_safe),
                 _ => (Risk::Low, false),
             };
             prepared.push((call, args, risk, parallel));
         }
 
-        let all_parallel = prepared.len() > 1 && prepared.iter().all(|(_, a, r, p)| a.is_ok() && *p && *r == Risk::Low);
-        if all_parallel {
-            let futs = prepared.into_iter().map(|(call, args, risk, _)| async move {
-                let (args, scope) = args.unwrap();
-                let res = self.execute_one(turn, &call, args, scope, risk).await;
-                (call, res)
-            });
-            let out = futures_util::future::join_all(futs).await;
-            if turn.cancel.is_cancelled() {
-                return Err(AppError::Cancelled);
+        // Execute in ordered waves: consecutive Low-risk parallel_safe calls run concurrently.
+        let mut out = Vec::with_capacity(prepared.len());
+        let mut iter = prepared.into_iter().peekable();
+        while iter.peek().is_some() {
+            let can_parallel = iter.peek().is_some_and(|(_, a, r, p)| a.is_ok() && *p && *r == Risk::Low);
+            if can_parallel {
+                let mut wave = Vec::new();
+                while iter.peek().is_some_and(|(_, a, r, p)| a.is_ok() && *p && *r == Risk::Low) {
+                    wave.push(iter.next().unwrap());
+                }
+                if wave.len() == 1 {
+                    let (call, args, risk, _) = wave.pop().unwrap();
+                    let (a, scope) = args.unwrap();
+                    let res = self.execute_one(turn, &call, a, scope, risk).await;
+                    if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
+                        return Err(AppError::Cancelled);
+                    }
+                    out.push((call, res));
+                } else {
+                    let futs = wave.into_iter().map(|(call, args, risk, _)| async move {
+                        let (a, scope) = args.unwrap();
+                        let res = self.execute_one(turn, &call, a, scope, risk).await;
+                        (call, res)
+                    });
+                    let wave_out = futures_util::future::join_all(futs).await;
+                    if turn.cancel.is_cancelled() || wave_out.iter().any(|(_, r)| matches!(r, Err(AppError::Cancelled))) {
+                        return Err(AppError::Cancelled);
+                    }
+                    out.extend(wave_out);
+                }
+            } else {
+                let (call, args, risk, _) = iter.next().unwrap();
+                let res = match args {
+                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk).await,
+                    Err(e) => Err(e),
+                };
+                if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
+                    return Err(AppError::Cancelled);
+                }
+                out.push((call, res));
             }
-            return Ok(out);
-        }
-
-        let mut out = Vec::new();
-        for (call, args, risk, _) in prepared {
-            let res = match args {
-                Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk).await,
-                Err(e) => Err(e),
-            };
-            if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
-                return Err(AppError::Cancelled);
-            }
-            out.push((call, res));
         }
         Ok(out)
     }
@@ -1301,13 +1385,12 @@ impl Agent {
         // messenger its title is the chat — the recipient).
         if call.name.starts_with("input_") {
             if let Some(w) = crate::platform::winmgr::foreground_window() {
-                let sends = crate::tools::screen::is_messaging_window(&w) && call.name == "input_key";
+                let sends = crate::tools::screen::is_messaging_window(&w) && (call.name == "input_key" || call.name == "input_sequence");
                 if sends {
                     title = format!("Отправить сообщение — {}", w.process.trim_end_matches(".exe"));
                 }
                 let what = if sends { "Отправит сообщение в окне" } else { "Окно" };
-                details = format!("{what}: «{}» ({})
-{details}", w.title.trim_start_matches('‎'), w.process);
+                details = format!("{what}: «{}» ({})\n{details}", w.title.trim_start_matches('‎'), w.process);
             }
         }
         if call.name == "connect_service" {
@@ -1552,6 +1635,7 @@ mod tests {
             screen_rect: crate::platform::display::Rect { x: 10, y: 20, width: 640, height: 320 },
             source: crate::area::AreaSource::Picker,
             window_title: Some("VS Code".into()),
+            created_at: std::time::Instant::now(),
         };
         let msg = super::build_user_message("что это за ошибка?", &[], Some(&area));
         assert_eq!(msg.role, Role::User);

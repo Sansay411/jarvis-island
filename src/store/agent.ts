@@ -134,11 +134,14 @@ export const useAgent = create<AgentStore>((set, get) => ({
   send: async (text, attachments) => {
     if (get().activeTurn) return;
     const area = useArea.getState().pending;
-    if (area) useArea.setState({ pending: null });
-    set((s) => ({ items: [...s.items, { kind: "user", id: uid(), text, attachments, area }] }));
     if (!hasTauri()) {
+      if (area) useArea.setState({ pending: null });
       const turnId = uid();
-      set({ activeTurn: turnId, phase: "thinking" });
+      set((s) => ({
+        activeTurn: turnId,
+        phase: "thinking",
+        items: [...s.items, { kind: "user", id: uid(), text, attachments, area }],
+      }));
       window.setTimeout(() => {
         set((s) => ({
           activeTurn: null,
@@ -160,11 +163,25 @@ export const useAgent = create<AgentStore>((set, get) => ({
       }, 450);
       return;
     }
+    const optimisticId = uid();
+    if (area) useArea.setState({ pending: null });
+    set((s) => ({ items: [...s.items, { kind: "user", id: optimisticId, text, attachments, area }] }));
     try {
       const res = await invoke<SendResult>("agent_send", { text, attachments });
-      if (res && !finishedTurns.includes(res.turnId)) set({ activeTurn: res.turnId, phase: "thinking" });
+      if (res && !finishedTurns.includes(res.turnId)) {
+        sentTurnIds.add(res.turnId);
+        set({ activeTurn: res.turnId, phase: "thinking" });
+      }
     } catch (e) {
-      set((s) => ({ items: [...s.items, { kind: "notice", id: uid(), tone: "error", text: errorMessage(e) }] }));
+      if (area && !useArea.getState().pending) {
+        useArea.setState({ pending: area });
+      }
+      set((s) => ({
+        items: [
+          ...s.items.filter((it) => it.id !== optimisticId),
+          { kind: "notice", id: uid(), tone: "error", text: errorMessage(e) },
+        ],
+      }));
     }
   },
 
@@ -214,6 +231,7 @@ export const useAgent = create<AgentStore>((set, get) => ({
 
 /** Turns the voice pipeline speaks itself (never read aloud a second time). */
 const voiceTurns = new Set<string>();
+const sentTurnIds = new Set<string>();
 /** Unnamed voice phrases waiting for the model's verdict: their words join
  * the chat only once it answers them. */
 const ambientTurns = new Map<string, string>();
@@ -238,8 +256,7 @@ export function applyAgentEvent(ev: AgentEvent) {
       }
       set((s) => {
         // Requests started outside the composer (CLI, voice) still appear in the chat.
-        const last = [...s.items].reverse().find((it) => it.kind === "user");
-        const known = last && last.kind === "user" && last.text === ev.userText;
+        const known = sentTurnIds.delete(ev.turnId);
         return {
           activeTurn: ev.turnId,
           phase: "thinking",

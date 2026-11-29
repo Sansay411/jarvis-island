@@ -214,6 +214,9 @@ pub struct Intervention {
     /// Open straight on this screen (feed, games, workout, breath, step).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
+    /// Optional specific game inside `screen: "games"` (chess, checkers, battleship, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -562,8 +565,9 @@ impl Mentor {
         } else {
             let w = WebviewWindowBuilder::new(app, RESET_LABEL, WebviewUrl::App("index.html".into()))
                 .title("Джарвис — перезагрузка")
-                .inner_size(920.0, 640.0)
-                .resizable(false)
+                .inner_size(1000.0, 700.0)
+                .min_inner_size(900.0, 620.0)
+                .resizable(true)
                 .maximizable(false)
                 .center()
                 .theme(Some(tauri::Theme::Light))
@@ -584,8 +588,22 @@ impl Mentor {
     }
 
     pub fn voluntary(&self, screen: Option<String>) -> AppResult<()> {
+        self.voluntary_game(screen, None)
+    }
+
+    pub fn voluntary_game(&self, screen: Option<String>, game: Option<String>) -> AppResult<()> {
         let s = self.store.settings().mentor;
-        let screen = screen.filter(|x| matches!(x.as_str(), "feed" | "games" | "workout" | "breath" | "step"));
+        let game = game.filter(|g| {
+            matches!(
+                g.as_str(),
+                "chess" | "checkers" | "battleship" | "sudoku" | "schulte" | "memory" | "sprint" | "words"
+            )
+        });
+        let screen = if game.is_some() {
+            Some("games".to_string())
+        } else {
+            screen.filter(|x| matches!(x.as_str(), "feed" | "games" | "workout" | "breath" | "step"))
+        };
         self.open_reset(Intervention {
             id: uuid::Uuid::new_v4().to_string(),
             reason: "voluntary".into(),
@@ -593,6 +611,7 @@ impl Mentor {
             if_then: s.if_then,
             at: Utc::now().to_rfc3339(),
             screen,
+            game,
             ..Default::default()
         })
     }

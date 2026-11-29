@@ -295,17 +295,25 @@ pub struct AgentSettings {
     /// Learn from use: lessons the agent infers, habits, the daily review of
     /// conversations (`learn::reflect`).
     pub self_learning: bool,
+    /// Show JARVIS's own non-disruptive virtual cursor while automating UI.
+    #[serde(default = "default_true")]
+    pub virtual_cursor: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AgentSettings {
     fn default() -> Self {
         AgentSettings {
-            max_steps: 24,
+            max_steps: 32,
             confirm_moderate: true,
             full_control: false,
             project_roots: Vec::new(),
             learn_skills: true,
             self_learning: true,
+            virtual_cursor: true,
         }
     }
 }

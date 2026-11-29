@@ -69,17 +69,17 @@ function Composer({ visible }: { visible: boolean }) {
   const stopInvitedVoice = () => {
     if (areaVoiceInvited) {
       setIsland({ areaVoiceInvited: false });
-      if (hasTauri() && listeningInChat) {
-        void invoke("voice_stop");
+      if (hasTauri()) {
+        void invoke("voice_stop").catch(() => {});
       }
     }
   };
 
   const submit = () => {
     const t = text.trim();
-    if (!t || active) return;
+    if ((!t && !pendingArea) || active) return;
     stopInvitedVoice();
-    void send(t, attachments.map((a) => a.path));
+    void send(t || "Посмотри на выделенную область экрана.", attachments.map((a) => a.path));
     setText("");
     setIsland({ pendingAttachments: [] });
   };
@@ -111,7 +111,10 @@ function Composer({ visible }: { visible: boolean }) {
               <button
                 type="button"
                 aria-label="Убрать область"
-                onClick={() => void clearArea()}
+                onClick={() => {
+                  stopInvitedVoice();
+                  void clearArea();
+                }}
               >
                 <Icon name="close" size={11} />
               </button>
@@ -147,6 +150,18 @@ function Composer({ visible }: { visible: boolean }) {
         />
         <button
           type="button"
+          className="mic-btn"
+          onClick={() => {
+            stopInvitedVoice();
+            void useArea.getState().openPicker();
+          }}
+          aria-label="Выделить область экрана"
+          title="Выделить область экрана (Ctrl+Alt+A)"
+        >
+          <Icon name="area" size={16} />
+        </button>
+        <button
+          type="button"
           className={`mic-btn${listeningInChat ? " is-listening" : ""}`}
           onClick={() => {
             setIsland({ areaVoiceInvited: false });
@@ -162,7 +177,7 @@ function Composer({ visible }: { visible: boolean }) {
             <Icon name="stop" size={14} />
           </button>
         ) : (
-          <button type="button" className="send-btn" onClick={submit} disabled={!text.trim()} aria-label="Отправить" title="Отправить (Enter)">
+          <button type="button" className="send-btn" onClick={submit} disabled={!text.trim() && !pendingArea} aria-label="Отправить" title="Отправить (Enter)">
             <Icon name="send" size={16} />
           </button>
         )}

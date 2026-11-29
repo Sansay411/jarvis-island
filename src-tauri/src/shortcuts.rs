@@ -144,20 +144,27 @@ pub fn apply(app: &AppHandle, cfg: &ShortcutSettings) -> Vec<String> {
         let _ = gs.unregister(sc);
     }
     let mut problems = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut register = |label: &str, text: &str| -> Option<Shortcut> {
-        let sc = match parse(text) {
+        let trimmed = text.trim();
+        let sc = match parse(trimmed) {
             Some(sc) => sc,
-            None if text.trim().is_empty() => return None,
+            None if trimmed.is_empty() => return None,
             None => {
-                problems.push(format!("{label}: не удалось разобрать «{text}»"));
+                problems.push(format!("{label}: не удалось разобрать «{trimmed}»"));
                 return None;
             }
         };
+        let norm = trimmed.to_lowercase().replace(' ', "");
+        if !seen.insert(norm) {
+            problems.push(format!("{label}: «{trimmed}» уже назначено другому действию Джарвиса"));
+            return None;
+        }
         match gs.register(sc) {
             Ok(()) => Some(sc),
             Err(e) => {
-                tracing::warn!("shortcut {text} unavailable: {e}");
-                problems.push(format!("{label}: «{text}» уже занято другой программой"));
+                tracing::warn!("shortcut {trimmed} unavailable: {e}");
+                problems.push(format!("{label}: «{trimmed}» уже занято другой программой"));
                 None
             }
         }

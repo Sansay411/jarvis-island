@@ -66,6 +66,8 @@ export interface Intervention {
   at: string;
   /** Open straight on one activity (the island's quick actions). */
   screen?: "feed" | "games" | "workout" | "breath" | "step";
+  /** Optional specific game inside `screen: "games"`. */
+  game?: string | null;
 }
 
 export type ResetScreen = NonNullable<Intervention["screen"]>;
@@ -210,7 +212,8 @@ export function watchMoments(onMoment?: (m: Moment) => void) {
 
 export const mentorIpc = {
   pending: () => (isTauri() ? invoke<Intervention | null>("mentor_pending") : Promise.resolve(null)),
-  openReset: (screen?: ResetScreen) => (isTauri() ? invoke<void>("mentor_open_reset", { screen: screen ?? null }) : Promise.resolve()),
+  openReset: (screen?: ResetScreen, game?: string) =>
+    isTauri() ? invoke<void>("mentor_open_reset", { screen: screen ?? null, game: game ?? null }) : Promise.resolve(),
   feed: (count = 7) => (isTauri() ? invoke<FeedCard[]>("mentor_feed", { count }) : Promise.resolve(SAMPLE_FEED)),
   answer: (id: string, correct: boolean, quick: boolean, xp: number) =>
     isTauri() ? invoke<void>("mentor_answer", { id, correct, quick, xp }) : Promise.resolve(),

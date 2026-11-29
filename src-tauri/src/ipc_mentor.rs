@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::AppResult;
 use crate::hub::Hub;
@@ -22,8 +22,8 @@ pub fn mentor_pending(mentor: State<'_, Arc<Mentor>>) -> Option<Intervention> {
 /// «Перезагрузка» on request (island, planner, Telegram), optionally
 /// straight on one activity.
 #[tauri::command]
-pub async fn mentor_open_reset(mentor: State<'_, Arc<Mentor>>, screen: Option<String>) -> AppResult<()> {
-    mentor.voluntary(screen)
+pub async fn mentor_open_reset(mentor: State<'_, Arc<Mentor>>, screen: Option<String>, game: Option<String>) -> AppResult<()> {
+    mentor.voluntary_game(screen, game)
 }
 
 #[tauri::command]
@@ -126,16 +126,32 @@ pub fn telegram_status(app: AppHandle, bot: State<'_, Arc<Bot>>) -> BotStatus {
 
 /// Save (or, with an empty string, remove) the bot token from @BotFather.
 #[tauri::command]
-pub fn telegram_set_token(app: AppHandle, bot: State<'_, Arc<Bot>>, token: String) -> AppResult<BotStatus> {
-    let token = token.trim();
+pub async fn telegram_set_token(
+    app: AppHandle,
+    bot: State<'_, Arc<Bot>>,
+    state: State<'_, crate::state::AppState>,
+    token: String,
+) -> AppResult<BotStatus> {
+    let token = token.trim().to_string();
     if token.is_empty() {
         crate::store::secrets::delete(crate::store::secrets::TELEGRAM_BOT_TOKEN)?;
+        bot.clear_state();
+        let mut s = state.store.settings();
+        s.telegram.bot_username.clear();
+        s.telegram.chat_id = 0;
+        state.store.save_settings(&s)?;
+        let _ = app.emit("settings:changed", ());
     } else {
         let looks_right = token.split_once(':').is_some_and(|(id, key)| id.chars().all(|c| c.is_ascii_digit()) && key.len() >= 30);
         if !looks_right {
             return Err(crate::error::AppError::invalid("Токен выглядит как «123456789:AA…» — скопируйте его из @BotFather целиком"));
         }
-        crate::store::secrets::set(crate::store::secrets::TELEGRAM_BOT_TOKEN, token)?;
+        crate::store::secrets::set(crate::store::secrets::TELEGRAM_BOT_TOKEN, &token)?;
+        // Probe getMe immediately so `username` is ready for «Получить ссылку».
+        if let Err(e) = bot.probe_me(&app, &token).await {
+            tracing::warn!("telegram probe_me failed: {e}");
+            return Err(e);
+        }
     }
     Ok(bot.status(&app))
 }
@@ -152,5 +168,6 @@ pub fn telegram_unbind(app: AppHandle, bot: State<'_, Arc<Bot>>, state: State<'_
     let mut s = state.store.settings();
     s.telegram.chat_id = 0;
     state.store.save_settings(&s)?;
+    let _ = app.emit("settings:changed", ());
     Ok(bot.status(&app))
 }

@@ -51,10 +51,15 @@ fn client(timeout: Duration) -> AppResult<reqwest::blocking::Client> {
         .map_err(|e| AppError::internal(e.to_string()))
 }
 
+static VOICES_CACHE: Mutex<Option<Vec<(String, String)>>> = Mutex::new(None);
+
+pub fn invalidate_cache() {
+    *VOICES_CACHE.lock() = None;
+}
+
 /// The account's voices (id, name), fetched once per run.
 pub fn voices() -> Vec<(String, String)> {
-    static CACHE: Mutex<Option<Vec<(String, String)>>> = Mutex::new(None);
-    if let Some(v) = CACHE.lock().clone() {
+    if let Some(v) = VOICES_CACHE.lock().clone() {
         return v;
     }
     let Some(key) = key() else { return vec![] };
@@ -79,7 +84,7 @@ pub fn voices() -> Vec<(String, String)> {
     })();
     match fetched {
         Some(v) => {
-            *CACHE.lock() = Some(v.clone());
+            *VOICES_CACHE.lock() = Some(v.clone());
             v
         }
         None => vec![(DEFAULT_VOICE.to_string(), "Artem Lebedev".to_string())],

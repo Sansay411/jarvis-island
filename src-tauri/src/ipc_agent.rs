@@ -66,8 +66,10 @@ pub struct SettingsView {
     pub settings: Settings,
     pub presets: &'static [ProviderPreset],
     pub has_llm_key: bool,
+    pub llm_key_matches_origin: bool,
     pub has_voice_key: bool,
     pub has_azure_key: bool,
+    pub azure_region: String,
     pub has_elevenlabs_key: bool,
     pub has_yandex_key: bool,
     pub log_path: Option<String>,
@@ -76,16 +78,24 @@ pub struct SettingsView {
 
 #[tauri::command]
 pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView {
-    let log_dir = dirs::data_local_dir().map(|d| d.join("dev.jarvis.desktop").join("logs").display().to_string());
+    let settings = state.store.settings();
+    let has_llm_key = secrets::exists(secrets::LLM_API_KEY);
+    let active_origin = ai::origin_of(&settings.provider.effective_base_url());
+    let key_origin = state.store.kv_get(ai::KEY_ORIGIN).unwrap_or_default();
+    let llm_key_matches_origin = has_llm_key && (key_origin.is_empty() || key_origin == active_origin);
+    let azure_region = secrets::get(secrets::AZURE_SPEECH_REGION).ok().flatten().unwrap_or_default();
+    let log_file = dirs::data_local_dir().map(|d| d.join("dev.jarvis.desktop").join("logs").join("jarvis.log").display().to_string());
     SettingsView {
-        settings: state.store.settings(),
+        settings,
         presets: PRESETS,
-        has_llm_key: secrets::exists(secrets::LLM_API_KEY),
+        has_llm_key,
+        llm_key_matches_origin,
         has_voice_key: secrets::exists(secrets::VOICE_API_KEY),
         has_azure_key: crate::voice::azure::configured(),
+        azure_region,
         has_elevenlabs_key: crate::voice::elevenlabs::configured(),
         has_yandex_key: crate::voice::yandex::key().is_some(),
-        log_path: log_dir,
+        log_path: log_file,
         data_path: app.path().app_local_data_dir().ok().map(|p| p.display().to_string()),
     }
 }
@@ -93,21 +103,28 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView 
 #[tauri::command]
 pub fn settings_save(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> AppResult<()> {
     let old = state.store.settings();
-    state.store.save_settings(&settings)?;
     if old.launch_at_startup != settings.launch_at_startup {
         crate::sync_autostart(&app, settings.launch_at_startup)
             .map_err(|e| AppError::platform(format!("Автозапуск: {e}")))?;
     }
+    state.store.save_settings(&settings)?;
     if old.shortcuts.workspace != settings.shortcuts.workspace
         || old.shortcuts.voice != settings.shortcuts.voice
         || old.shortcuts.clipboard != settings.shortcuts.clipboard
         || old.shortcuts.area != settings.shortcuts.area
+        || !crate::shortcuts::problems().is_empty()
     {
         crate::shortcuts::apply(&app, &settings.shortcuts);
     }
     crate::learn::set_enabled(settings.agent.self_learning);
+    app.state::<Arc<crate::area::AreaManager>>().sync_settings(&settings);
+    if settings.clipboard.max_items < old.clipboard.max_items || settings.clipboard.keep_days < old.clipboard.keep_days {
+        app.state::<Arc<crate::clips::Clips>>().prune_now();
+    }
+    let voice_changed = serde_json::to_value(&old.voice).ok() != serde_json::to_value(&settings.voice).ok()
+        || old.persona.address != settings.persona.address;
     let _ = app.emit("settings:changed", ());
-    if old.voice.wake_word != settings.voice.wake_word || old.voice.enabled != settings.voice.enabled || old.voice.engine != settings.voice.engine {
+    if voice_changed {
         app.state::<Arc<crate::voice::VoiceManager>>().apply_settings();
     }
     Ok(())
@@ -160,6 +177,9 @@ pub fn secret_set(app: AppHandle, state: State<'_, AppState>, kind: SecretKind, 
     if matches!(kind, SecretKind::Yandex) {
         crate::voice::yandex::forget_refusal();
     }
+    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
+        app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
+    }
     let _ = app.emit("settings:changed", ());
     Ok(())
 }
@@ -172,6 +192,9 @@ pub fn secret_clear(app: AppHandle, state: State<'_, AppState>, kind: SecretKind
     }
     if matches!(kind, SecretKind::Llm) {
         state.store.kv_set(ai::KEY_ORIGIN, "")?;
+    }
+    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
+        app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
     }
     let _ = app.emit("settings:changed", ());
     Ok(())
@@ -310,6 +333,16 @@ pub fn history_clear(state: State<'_, AppState>, agent: State<'_, Arc<Agent>>) -
 #[tauri::command]
 pub fn tasks_recent(state: State<'_, AppState>) -> AppResult<Vec<TaskRecord>> {
     state.store.recent_tasks(50)
+}
+
+#[tauri::command]
+pub async fn open_url(url: String) -> AppResult<()> {
+    let u = url.trim().to_string();
+    let parsed = url::Url::parse(&u).map_err(|_| AppError::invalid("Некорректный адрес ссылки"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::PermissionDenied("Разрешены только http/https ссылки".into()));
+    }
+    crate::platform::blocking(move || crate::platform::apps::shell_open(&u, None, None)).await
 }
 
 // ---------- windows ----------

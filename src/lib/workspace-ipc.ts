@@ -170,19 +170,20 @@ export const useWorkspaceTts = create<WorkspaceTtsStore>((set) => ({
     set({ speaking: true, text: cleaned, voice, latencyMs: null });
 
     if (hasTauri()) {
-      try {
-        const res = await invoke<TtsSpeakOutcome | null>("tts_speak", {
-          text: cleaned,
-          voice: opts?.voice ?? null,
-          rate: opts?.rate ?? null,
-          interrupt: opts?.interrupt ?? true,
-        });
-        if (res && typeof res === "object" && "started" in res) {
-          return res;
+      const res = await invoke<TtsSpeakOutcome | null>("tts_speak", {
+        text: cleaned,
+        voice: opts?.voice ?? null,
+        rate: opts?.rate ?? null,
+        interrupt: opts?.interrupt ?? true,
+      });
+      if (res && typeof res === "object" && "started" in res) {
+        if (!res.started) {
+          set({ speaking: false, text: "", level: 0 });
         }
-      } catch {
-        // Fall through to simulated preview if backend command is mocked/absent in QA
+        return res;
       }
+      set({ speaking: false, text: "", level: 0 });
+      return { started: false, voice };
     }
 
     // Browser preview simulation when running outside native Tauri runtime
@@ -248,17 +249,20 @@ export const useWorkspaceRoutines = create<WorkspaceRoutinesStore>((set) => ({
   routines: FALLBACK_ROUTINES,
   loaded: false,
 
-  load: async () => {
+  load: async (): Promise<RoutineItem[]> => {
     if (hasTauri()) {
       try {
         const list = await invoke<RoutineItem[] | null>("hub_routines_list");
-        if (Array.isArray(list) && list.length > 0) {
+        if (Array.isArray(list)) {
           set({ routines: list, loaded: true });
           return list;
         }
       } catch {
-        /* fallback below */
+        set({ loaded: true });
+        return useWorkspaceRoutines.getState().routines;
       }
+      set({ routines: [], loaded: true });
+      return [];
     }
     set({ routines: [...browserRoutines], loaded: true });
     return browserRoutines;
@@ -266,22 +270,16 @@ export const useWorkspaceRoutines = create<WorkspaceRoutinesStore>((set) => ({
 
   save: async (input) => {
     if (hasTauri()) {
-      try {
-        const saved = await invoke<RoutineItem | null>("hub_routine_save", {
-          id: input.id ?? null,
-          title: input.title,
-          subtitle: input.subtitle,
-          icon: input.icon || "bolt",
-          prompt: input.prompt,
-          autonomy: input.autonomy,
-        });
-        if (saved && typeof saved === "object" && "id" in saved) {
-          await useWorkspaceRoutines.getState().load();
-          return saved;
-        }
-      } catch {
-        /* fallback below */
-      }
+      const saved = await invoke<RoutineItem>("hub_routine_save", {
+        id: input.id ?? null,
+        title: input.title,
+        subtitle: input.subtitle,
+        icon: input.icon || "bolt",
+        prompt: input.prompt,
+        autonomy: input.autonomy,
+      });
+      await useWorkspaceRoutines.getState().load();
+      return saved;
     }
     const item: RoutineItem = {
       id: input.id || `routine-${Date.now().toString(36)}`,
@@ -300,13 +298,9 @@ export const useWorkspaceRoutines = create<WorkspaceRoutinesStore>((set) => ({
 
   remove: async (id) => {
     if (hasTauri()) {
-      try {
-        await invoke("hub_routine_remove", { id });
-        await useWorkspaceRoutines.getState().load();
-        return;
-      } catch {
-        /* fallback below */
-      }
+      await invoke("hub_routine_remove", { id });
+      await useWorkspaceRoutines.getState().load();
+      return;
     }
     browserRoutines = browserRoutines.filter((r) => r.id !== id);
     set({ routines: [...browserRoutines] });
@@ -314,14 +308,8 @@ export const useWorkspaceRoutines = create<WorkspaceRoutinesStore>((set) => ({
 
   run: async (id) => {
     if (hasTauri()) {
-      try {
-        const res = await invoke<SendResult | null>("hub_routine_run", { id });
-        if (res && typeof res === "object" && "turnId" in res) {
-          return res;
-        }
-      } catch {
-        /* fallback to null so caller can send prompt directly */
-      }
+      const res = await invoke<SendResult | null>("hub_routine_run", { id });
+      return res && typeof res === "object" && "turnId" in res ? res : null;
     }
     return null;
   },
@@ -364,12 +352,8 @@ export const workspaceIpc = {
   agent: {
     setFullControl: async (enabled: boolean): Promise<boolean> => {
       if (hasTauri()) {
-        try {
-          const res = await invoke<boolean>("agent_set_full_control", { enabled });
-          if (typeof res === "boolean") return res;
-        } catch {
-          /* fallback below */
-        }
+        const res = await invoke<boolean>("agent_set_full_control", { enabled });
+        return typeof res === "boolean" ? res : enabled;
       }
       return enabled;
     },

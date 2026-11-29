@@ -36,6 +36,7 @@ pub const LABEL: &str = "overlay";
 pub const EVT_DRAW: &str = "overlay:draw";
 pub const EVT_CLEAR: &str = "overlay:clear";
 pub const EVT_PULSE: &str = "overlay:pulse";
+pub const EVT_CURSOR: &str = "overlay:cursor";
 
 /// Lifetime of rings, arrows and captions without `seconds`.
 pub const DEFAULT_ITEM_SECONDS: f64 = 8.0;
@@ -98,12 +99,25 @@ impl HitRect {
     }
 }
 
+/// Virtual cursor shown on the click-through overlay while Jarvis works.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualCursorState {
+    pub visible: bool,
+    pub x: i32,
+    pub y: i32,
+    pub label: Option<String>,
+    pub state: String,
+    pub click_seq: u64,
+}
+
 /// Snapshot returned to the overlay frontend once it finishes mounting.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlaySnapshot {
     pub items: Vec<Value>,
     pub monitor: OverlayMonitor,
+    pub cursor: Option<VirtualCursorState>,
 }
 
 /// True when `(px, py)` falls inside any interactive rect (+ margin).
@@ -255,6 +269,8 @@ struct OverlayInner {
     items: Vec<StoredItem>,
     monitor: OverlayMonitor,
     visible: bool,
+    cursor: Option<VirtualCursorState>,
+    cursor_seq: u64,
 }
 
 struct TrackerShared {
@@ -280,7 +296,13 @@ static STATE: OnceLock<Arc<OverlayState>> = OnceLock::new();
 fn state() -> &'static Arc<OverlayState> {
     STATE.get_or_init(|| {
         Arc::new(OverlayState {
-            inner: Mutex::new(OverlayInner { items: Vec::new(), monitor: OverlayMonitor::default(), visible: false }),
+            inner: Mutex::new(OverlayInner {
+                items: Vec::new(),
+                monitor: OverlayMonitor::default(),
+                visible: false,
+                cursor: None,
+                cursor_seq: 0,
+            }),
             tracker_lock: StdMutex::new(TrackerShared { rects: Vec::new(), scale: 1.0, visible: false, app: None }),
             tracker_cv: Condvar::new(),
             tracker_started: AtomicBool::new(false),
@@ -582,14 +604,93 @@ pub fn clear(app: &tauri::AppHandle) -> crate::error::AppResult<()> {
         let mut inner = state().inner.lock();
         inner.items.clear();
         inner.visible = false;
+        inner.cursor = None;
     }
     state().guide_active.store(false, Ordering::SeqCst);
     update_tracker(Some(app), false, 1.0, Some(Vec::new()));
     if had_window {
         let _ = app.emit_to(LABEL, EVT_CLEAR, json!({}));
+        let _ = app.emit_to(LABEL, EVT_CURSOR, json!({ "cursor": Value::Null }));
         hide(app);
     }
     Ok(())
+}
+
+fn update_cursor_state(
+    inner: &mut OverlayInner,
+    monitors: &[MonitorInfo],
+    x: i32,
+    y: i32,
+    label: Option<&str>,
+    mode: &str,
+    click: bool,
+) -> (VirtualCursorState, OverlayMonitor) {
+    let now = Instant::now();
+    inner.items.retain(|it| it.alive(now));
+    if click {
+        inner.cursor_seq = inner.cursor_seq.saturating_add(1);
+    }
+    let clean_label = label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let cursor = VirtualCursorState {
+        visible: true,
+        x,
+        y,
+        label: clean_label,
+        state: mode.to_string(),
+        click_seq: inner.cursor_seq,
+    };
+    inner.cursor = Some(cursor.clone());
+    let picked = choose_monitor(monitors, Some((x, y)), None, None);
+    if inner.items.is_empty() {
+        inner.monitor = picked;
+    }
+    (cursor, inner.monitor)
+}
+
+fn clear_cursor_state(inner: &mut OverlayInner) -> bool {
+    inner.cursor = None;
+    let now = Instant::now();
+    inner.items.retain(|it| it.alive(now));
+    inner.visible = !inner.items.is_empty();
+    inner.items.is_empty()
+}
+
+fn emit_cursor(app: &AppHandle, x: i32, y: i32, label: Option<&str>, mode: &str, click: bool) -> AppResult<()> {
+    let monitors = display::list_monitors();
+    let (cursor, mon) = {
+        let mut inner = state().inner.lock();
+        update_cursor_state(&mut inner, &monitors, x, y, label, mode, click)
+    };
+    ensure_window(app)?;
+    show_on(app, mon);
+    app.emit_to(LABEL, EVT_CURSOR, json!({ "cursor": cursor, "monitor": mon }))
+        .map_err(|e| AppError::internal(format!("Не удалось показать курсор на экране: {e}")))?;
+    Ok(())
+}
+
+/// Show or move Jarvis's click-through virtual cursor at physical `(x, y)`.
+pub fn cursor_show(app: &AppHandle, x: i32, y: i32, label: Option<&str>, mode: &str) -> AppResult<()> {
+    emit_cursor(app, x, y, label, mode, false)
+}
+
+/// Animate a click ripple on Jarvis's virtual cursor at physical `(x, y)`.
+pub fn cursor_click(app: &AppHandle, x: i32, y: i32, label: Option<&str>) -> AppResult<()> {
+    emit_cursor(app, x, y, label, "click", true)
+}
+
+/// Hide Jarvis's virtual cursor and hide the overlay if no other items remain.
+pub fn cursor_hide(app: &AppHandle) {
+    let had_window = app.get_webview_window(LABEL).is_some();
+    let empty = {
+        let mut inner = state().inner.lock();
+        clear_cursor_state(&mut inner)
+    };
+    if had_window {
+        let _ = app.emit_to(LABEL, EVT_CURSOR, json!({ "cursor": Value::Null }));
+        if empty {
+            hide(app);
+        }
+    }
 }
 
 /// A short ripple on the rings (a teach-step click landed elsewhere).
@@ -637,7 +738,11 @@ pub fn overlay_ready() -> OverlaySnapshot {
     let now = Instant::now();
     let mut inner = state().inner.lock();
     inner.items.retain(|it| it.alive(now));
-    OverlaySnapshot { items: inner.items.iter().map(|it| it.value.clone()).collect(), monitor: inner.monitor }
+    OverlaySnapshot {
+        items: inner.items.iter().map(|it| it.value.clone()).collect(),
+        monitor: inner.monitor,
+        cursor: inner.cursor.clone(),
+    }
 }
 
 /// Physical screen rectangles of the `[data-overlay-interactive]` elements.
@@ -657,7 +762,7 @@ pub fn overlay_set_interactive_rects(app: AppHandle, rects: Vec<HitRect>) {
 pub fn overlay_dismiss_item(app: AppHandle, id: Option<String>, empty: bool) {
     // The frontend starts its timers on receipt, a little after ours.
     let at = Instant::now() + Duration::from_millis(150);
-    let now_empty = {
+    let (items_empty, now_empty) = {
         let mut inner = state().inner.lock();
         if let Some(target) = id.as_deref() {
             inner.items.retain(|it| it.id() != Some(target));
@@ -665,8 +770,12 @@ pub fn overlay_dismiss_item(app: AppHandle, id: Option<String>, empty: bool) {
         if empty {
             inner.items.retain(|it| it.alive(at));
         }
-        inner.items.is_empty()
+        inner.visible = !inner.items.is_empty();
+        (inner.items.is_empty(), inner.items.is_empty() && inner.cursor.is_none())
     };
+    if items_empty {
+        update_tracker(Some(&app), false, 1.0, Some(Vec::new()));
+    }
     if now_empty {
         let _ = clear(&app);
     }
@@ -790,5 +899,27 @@ mod tests {
         assert!(t.step(&rects, 150, 150, true, 1.0));
         assert!(!t.step(&rects, 400, 400, true, 1.0));
         assert!(!t.step(&[], 150, 150, false, 1.0));
+    }
+
+    #[test]
+    fn virtual_cursor_state_tracks_clicks_and_monitors() {
+        let displays = vec![mon(1, 0, 0, 1920, 1080, 1.0, true), mon(2, 1920, 0, 2560, 1440, 1.25, false)];
+        let mut inner = OverlayInner {
+            items: Vec::new(),
+            monitor: OverlayMonitor::default(),
+            visible: false,
+            cursor: None,
+            cursor_seq: 0,
+        };
+        let (c1, m1) = update_cursor_state(&mut inner, &displays, 2200, 300, Some("Кнопка «Файл»"), "moving", false);
+        assert_eq!(m1.origin_x, 1920);
+        assert_eq!(c1.click_seq, 0);
+        assert_eq!(c1.label.as_deref(), Some("Кнопка «Файл»"));
+
+        let (c2, _) = update_cursor_state(&mut inner, &displays, 2200, 300, Some("Кнопка «Файл»"), "click", true);
+        assert_eq!(c2.click_seq, 1);
+        assert_eq!(c2.state, "click");
+        assert!(clear_cursor_state(&mut inner));
+        assert!(inner.cursor.is_none());
     }
 }

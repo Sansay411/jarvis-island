@@ -6,6 +6,7 @@
 //! A snapshot keeps the element references so a later action can target
 //! "[12]" from the list the model saw. Elements are re-validated before use.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -35,8 +36,9 @@ struct Stored {
     infos: Vec<ElementInfo>,
 }
 
-static LAST: Mutex<Option<Stored>> = Mutex::new(None);
+static LAST: Mutex<VecDeque<Stored>> = Mutex::new(VecDeque::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+const MAX_SNAPSHOTS: usize = 6;
 
 fn automation() -> AppResult<IUIAutomation> {
     unsafe {
@@ -210,7 +212,13 @@ pub fn snapshot(hwnd: HWND, budget: usize) -> AppResult<Snapshot> {
             infos.push(info);
         }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        *LAST.lock() = Some(Stored { id, elements, infos: infos.clone() });
+        {
+            let mut last = LAST.lock();
+            last.push_front(Stored { id, elements, infos: infos.clone() });
+            while last.len() > MAX_SNAPSHOTS {
+                last.pop_back();
+            }
+        }
         Ok(Snapshot {
             snapshot_id: id,
             hwnd: hwnd.0 as isize as i64,
@@ -275,11 +283,11 @@ pub fn names_at_point(x: i32, y: i32) -> Option<Vec<String>> {
     }
 }
 
-/// Name of an element in the latest snapshot (for risk assessment).
+/// Name of an element in a recent snapshot (for risk assessment).
 pub fn element_name(snapshot_id: u64, id: usize) -> Option<String> {
     let last = LAST.lock();
-    let s = last.as_ref()?;
-    (s.id == snapshot_id).then(|| s.infos.get(id).map(|i| i.name.clone())).flatten()
+    let s = last.iter().find(|s| s.id == snapshot_id)?;
+    s.infos.get(id).map(|i| i.name.clone())
 }
 
 pub use super::data_uia::{ActOutcome, ElementMatch, ElementQuery};
@@ -390,14 +398,14 @@ pub fn score_element_match(
     Some(score)
 }
 
-/// Re-read the live bounding rectangle of an element from the latest `ui_inspect` snapshot.
+/// Re-read the live bounding rectangle of an element from a recent `ui_inspect` snapshot.
 pub fn element_rect(snapshot_id: u64, id: usize) -> AppResult<ElementMatch> {
     let (el, info) = {
         let last = LAST.lock();
-        let s = last.as_ref().ok_or_else(|| AppError::invalid("Сначала нужен снимок интерфейса (ui_inspect)"))?;
-        if s.id != snapshot_id {
-            return Err(AppError::invalid("Снимок интерфейса устарел — сделайте новый ui_inspect"));
-        }
+        let s = last
+            .iter()
+            .find(|s| s.id == snapshot_id)
+            .ok_or_else(|| AppError::invalid("Снимок интерфейса устарел — сделайте новый ui_inspect"))?;
         let el = s.elements.get(id).ok_or_else(|| AppError::invalid(format!("Элемента [{id}] нет в снимке")))?;
         (el.0.clone(), s.infos[id].clone())
     };
@@ -464,10 +472,10 @@ pub fn find_element(hwnd: HWND, query: &ElementQuery) -> AppResult<ElementMatch>
 pub fn act(snapshot_id: u64, id: usize, action: &str, value: Option<&str>) -> AppResult<ActOutcome> {
     let (el, info) = {
         let last = LAST.lock();
-        let s = last.as_ref().ok_or_else(|| AppError::invalid("Сначала нужен снимок интерфейса (ui_inspect)"))?;
-        if s.id != snapshot_id {
-            return Err(AppError::invalid("Снимок интерфейса устарел — сделайте новый ui_inspect"));
-        }
+        let s = last
+            .iter()
+            .find(|s| s.id == snapshot_id)
+            .ok_or_else(|| AppError::invalid("Снимок интерфейса устарел — сделайте новый ui_inspect"))?;
         let el = s.elements.get(id).ok_or_else(|| AppError::invalid(format!("Элемента [{id}] нет в снимке")))?;
         (el.0.clone(), s.infos[id].clone())
     };
@@ -513,14 +521,39 @@ pub fn act(snapshot_id: u64, id: usize, action: &str, value: Option<&str>) -> Ap
                 el.SetFocus()?;
                 None
             }
-            "click" | "double_click" | "right_click" => {
+            "click" => {
+                // Try pattern-based background activation first so we don't steal focus or pull the cursor.
+                if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                    if p.Invoke().is_ok() {
+                        return Ok(ActOutcome { action: action.to_string(), element: label, after: Some("invoked".into()) });
+                    }
+                }
+                if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                    if p.Select().is_ok() {
+                        return Ok(ActOutcome { action: action.to_string(), element: label, after: Some("selected".into()) });
+                    }
+                }
+                if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                    if p.Toggle().is_ok() {
+                        return Ok(ActOutcome { action: action.to_string(), element: label, after: Some("toggled".into()) });
+                    }
+                }
+                let r: Rect = current.into();
+                if r.width <= 0 || r.height <= 0 {
+                    return Err(AppError::invalid(format!("{label} не видно на экране")));
+                }
+                let (cx, cy) = (r.x + r.width / 2, r.y + r.height / 2);
+                input::click_preserving_cursor(cx, cy, input::Button::Left, 1)?;
+                None
+            }
+            "double_click" | "right_click" => {
                 let r: Rect = current.into();
                 if r.width <= 0 || r.height <= 0 {
                     return Err(AppError::invalid(format!("{label} не видно на экране")));
                 }
                 let (cx, cy) = (r.x + r.width / 2, r.y + r.height / 2);
                 let button = if action == "right_click" { input::Button::Right } else { input::Button::Left };
-                input::click(cx, cy, button, if action == "double_click" { 2 } else { 1 })?;
+                input::click_preserving_cursor(cx, cy, button, if action == "double_click" { 2 } else { 1 })?;
                 None
             }
             other => return Err(AppError::invalid(format!("Неизвестное действие «{other}»"))),

@@ -57,23 +57,55 @@ async fn version_of(program: PathBuf, args: Vec<String>, cancel: tokio_util::syn
 
 async fn dev_tools_status(ctx: ToolCtx, _: Value) -> AppResult<ToolOutput> {
     let c = ctx.cancel.clone();
-    let code = match vscode_exe() {
-        Some(p) => json!({ "path": p, "version": version_of(p.clone(), vec!["--version".into()], c.clone()).await }),
-        None => Value::Null,
-    };
-    let claude = match claude_exe() {
-        Some(p) => json!({ "path": p, "version": version_of(p.clone(), vec!["--version".into()], c.clone()).await }),
-        None => Value::Null,
-    };
-    let codex = match codex_entry() {
-        Some((node, script)) => json!({ "path": script, "version": version_of(node, vec![script.display().to_string(), "--version".into()], c.clone()).await }),
-        None => Value::Null,
-    };
-    let git = match supervisor::which("git") {
-        Some(p) => json!({ "path": p, "version": version_of(p.clone(), vec!["--version".into()], c.clone()).await }),
-        None => Value::Null,
-    };
+    let code_p = vscode_exe();
+    let claude_p = claude_exe();
+    let codex_p = codex_entry();
+    let git_p = supervisor::which("git");
     let terminal = supervisor::which("wt").is_some();
+
+    let (code_v, claude_v, codex_v, git_v) = tokio::join!(
+        async {
+            match &code_p {
+                Some(p) => version_of(p.clone(), vec!["--version".into()], c.clone()).await,
+                None => None,
+            }
+        },
+        async {
+            match &claude_p {
+                Some(p) => version_of(p.clone(), vec!["--version".into()], c.clone()).await,
+                None => None,
+            }
+        },
+        async {
+            match &codex_p {
+                Some((node, script)) => version_of(node.clone(), vec![script.display().to_string(), "--version".into()], c.clone()).await,
+                None => None,
+            }
+        },
+        async {
+            match &git_p {
+                Some(p) => version_of(p.clone(), vec!["--version".into()], c.clone()).await,
+                None => None,
+            }
+        },
+    );
+
+    let code = match code_p {
+        Some(p) => json!({ "path": p, "version": code_v }),
+        None => Value::Null,
+    };
+    let claude = match claude_p {
+        Some(p) => json!({ "path": p, "version": claude_v }),
+        None => Value::Null,
+    };
+    let codex = match codex_p {
+        Some((_, script)) => json!({ "path": script, "version": codex_v }),
+        None => Value::Null,
+    };
+    let git = match git_p {
+        Some(p) => json!({ "path": p, "version": git_v }),
+        None => Value::Null,
+    };
     Ok(ToolOutput::ok(
         format!(
             "VS Code: {}, Claude Code: {}, Codex: {}, git: {}",

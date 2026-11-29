@@ -37,11 +37,18 @@ export default function AreaPickApp({ qaState, onQaConfirmRect, onQaConfirmWindo
       return;
     }
     if (!isTauri()) return;
+    let cancelled = false;
     void invoke<PickerState | null>("area_picker_state")
       .then((s) => {
-        if (s) setState(s);
+        if (!cancelled && s) setState(s);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) void invoke("area_picker_ready").catch(() => {});
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [qaState]);
 
   const scale = state?.scale ?? window.devicePixelRatio ?? 1;
@@ -139,10 +146,29 @@ export default function AreaPickApp({ qaState, onQaConfirmRect, onQaConfirmWindo
 
   const localPoint = (e: ReactPointerEvent<HTMLDivElement>) => {
     const box = rootRef.current?.getBoundingClientRect();
-    return {
-      x: e.clientX - (box?.left ?? 0),
-      y: e.clientY - (box?.top ?? 0),
-    };
+    const rawX = e.clientX - (box?.left ?? 0);
+    const rawY = e.clientY - (box?.top ?? 0);
+    const w = box && box.width > 0 ? box.width : viewW;
+    const h = box && box.height > 0 ? box.height : viewH;
+    // Map DOM CSS coordinates into PickerState logical space cleanly even if
+    // DPR or window resize hasn't settled identically.
+    const x = Math.max(0, Math.min(viewW, (rawX / w) * viewW));
+    const y = Math.max(0, Math.min(viewH, (rawY / h) * viewH));
+    return { x, y };
+  };
+
+  const resetPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current === e.pointerId) {
+      pointerIdRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+      }
+      setDrag(null);
+    }
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -212,6 +238,8 @@ export default function AreaPickApp({ qaState, onQaConfirmRect, onQaConfirmWindo
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={resetPointer}
+      onLostPointerCapture={resetPointer}
       onContextMenu={(e) => {
         e.preventDefault();
         cancel();

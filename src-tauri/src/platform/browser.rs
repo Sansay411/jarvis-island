@@ -90,12 +90,33 @@ fn tab_elements(u: &IUIAutomation, root: &IUIAutomationElement) -> AppResult<Vec
     find_all(u, root, UIA_TabItemControlTypeId.0)
 }
 
-fn is_selected(e: &IUIAutomationElement) -> bool {
+fn is_selected_cached(e: &IUIAutomationElement) -> bool {
     unsafe {
-        e.GetCurrentPropertyValue(UIA_SelectionItemIsSelectedPropertyId)
+        e.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId)
             .ok()
             .and_then(|v| bool::try_from(&v).ok())
             .unwrap_or(false)
+    }
+}
+
+fn tabs_cached(u: &IUIAutomation, root: &IUIAutomationElement) -> AppResult<Vec<Tab>> {
+    unsafe {
+        let cache = u.CreateCacheRequest()?;
+        cache.AddProperty(UIA_NamePropertyId)?;
+        cache.AddProperty(UIA_SelectionItemIsSelectedPropertyId)?;
+        let cond = u.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0))?;
+        let arr = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache)?;
+        let total = arr.Length()?;
+        let mut tabs = Vec::with_capacity(total.max(0) as usize);
+        for i in 0..total {
+            let Ok(e) = arr.GetElement(i) else { continue };
+            tabs.push(Tab {
+                index: tabs.len(),
+                title: e.CachedName().map(|b| b.to_string()).unwrap_or_default(),
+                selected: is_selected_cached(&e),
+            });
+        }
+        Ok(tabs)
     }
 }
 
@@ -132,11 +153,7 @@ pub fn state(hwnd: i64) -> AppResult<BrowserState> {
     let u = uia()?;
     unsafe {
         let root = u.ElementFromHandle(HWND(hwnd as isize as *mut _))?;
-        let tabs = tab_elements(&u, &root)?
-            .iter()
-            .enumerate()
-            .map(|(i, e)| Tab { index: i, title: e.CurrentName().map(|b| b.to_string()).unwrap_or_default(), selected: is_selected(e) })
-            .collect::<Vec<_>>();
+        let tabs = tabs_cached(&u, &root)?;
         Ok(BrowserState {
             minimized: w.state == "minimized",
             browser: browser_label(&w.process).unwrap_or("Браузер").to_string(),
@@ -176,7 +193,7 @@ fn find_tab(u: &IUIAutomation, hwnd: i64, query: Option<&str>, index: Option<usi
 pub fn switch_tab(hwnd: i64, query: Option<&str>, index: Option<usize>) -> AppResult<BrowserState> {
     // A minimised Chromium window hides its tab strip from UI Automation.
     let _ = winmgr::focus(hwnd);
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    std::thread::sleep(std::time::Duration::from_millis(80));
     let u = uia()?;
     let (tab, _) = find_tab(&u, hwnd, query, index)?;
     unsafe {
@@ -188,7 +205,7 @@ pub fn switch_tab(hwnd: i64, query: Option<&str>, index: Option<usize>) -> AppRe
             return Err(AppError::unsupported("Вкладку нельзя выбрать через UI Automation"));
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    std::thread::sleep(std::time::Duration::from_millis(80));
     state(hwnd)
 }
 
@@ -226,7 +243,7 @@ pub fn close_tab(hwnd: i64, query: Option<&str>, index: Option<usize>) -> AppRes
     // A minimised Chromium window hides its tab strip from UI Automation.
     if winmgr::describe(winmgr::to_hwnd(hwnd)).is_some_and(|w| w.state == "minimized") {
         let _ = winmgr::focus(hwnd);
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(std::time::Duration::from_millis(80));
     }
     let u = uia()?;
     let (tab, name) = find_tab(&u, hwnd, query, index)?;
@@ -235,9 +252,9 @@ pub fn close_tab(hwnd: i64, query: Option<&str>, index: Option<usize>) -> AppRes
     // Chromium animates the tab away: the strip still lists it for a moment.
     // Reading it once after 300 ms reported a closed tab as open (2026-11-18),
     // and the model then pressed Ctrl+W blindly.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
     let closed = loop {
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(60));
         if count_titled(hwnd, &name).is_some_and(|n| n < before) {
             break true;
         }

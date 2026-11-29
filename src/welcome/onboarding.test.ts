@@ -40,7 +40,7 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     shortcuts: { workspace: "Ctrl+Alt+J", voice: "Ctrl+Alt+K", clipboard: "Ctrl+Alt+V", area: "Ctrl+Alt+A" },
     privacy: { storeHistory: true, allowScreen: true, allowClipboardRead: false },
     clipboard: { enabled: true, maxItems: 100, keepDays: 7, skipSecrets: true, ignoredApps: [] },
-    agent: { maxSteps: 24, confirmModerate: true, fullControl: false, projectRoots: [], learnSkills: true, selfLearning: true },
+    agent: { maxSteps: 24, confirmModerate: true, fullControl: false, virtualCursor: true, projectRoots: [], learnSkills: true, selfLearning: true },
     launchAtStartup: false,
     reduceMotion: false,
     updates: { autoCheck: true },

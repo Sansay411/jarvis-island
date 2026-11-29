@@ -99,9 +99,16 @@ export function MicCheck({ value, onChange }: { value: MicSettings; onChange: (p
     };
   }, [tauri]);
 
-  // New settings reach the meter at once, not on the next ping.
+  // New settings reach the meter at once, not on the next ping (skipping first mount).
+  const firstParams = useRef(true);
   useEffect(() => {
-    if (tauri) void invoke("voice_mic_monitor", { on: true, mic: params }).catch(() => {});
+    if (firstParams.current) {
+      firstParams.current = false;
+      return;
+    }
+    if (tauri && document.visibilityState === "visible") {
+      void invoke("voice_mic_monitor", { on: true, mic: params }).catch(() => {});
+    }
   }, [tauri, params]);
 
   useEffect(() => {

@@ -11,9 +11,9 @@ import "@fontsource-variable/jetbrains-mono";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import OverlayApp from "./overlay/OverlayApp";
-import type { OverlayItem, OverlayMonitor } from "./overlay/types";
+import type { OverlayCursorState, OverlayItem, OverlayMonitor } from "./overlay/types";
 
-type SceneId = "ring" | "guide" | "arrow" | "card" | "done";
+type SceneId = "ring" | "guide" | "arrow" | "card" | "cursor" | "done";
 
 interface Box {
   x: number;
@@ -24,7 +24,7 @@ interface Box {
 
 function parseScene(): SceneId {
   const s = new URLSearchParams(location.search).get("scene");
-  if (s === "ring" || s === "guide" || s === "arrow" || s === "card" || s === "done") return s;
+  if (s === "ring" || s === "guide" || s === "arrow" || s === "card" || s === "cursor" || s === "done") return s;
   return "guide";
 }
 
@@ -169,6 +169,10 @@ function QaOverlayHarness() {
       ];
     }
 
+    if (scene === "cursor") {
+      return [];
+    }
+
     if (scene === "done") {
       return [
         {
@@ -215,6 +219,19 @@ function QaOverlayHarness() {
       },
     ];
   }, [scene, boxes, dpi, guideIdx, cardClosed]);
+
+  const cursor: OverlayCursorState | null = useMemo(() => {
+    if (scene !== "cursor") return null;
+    const r = toPhys(boxes.export);
+    return {
+      visible: true,
+      x: r.x + Math.round(r.w * 0.52),
+      y: r.y + Math.round(r.h * 0.56),
+      label: "Экспорт PDF",
+      state: pulseSeq > 0 ? "click" : "moving",
+      clickSeq: pulseSeq + 1,
+    };
+  }, [scene, boxes.export, dpi, pulseSeq]);
 
   const handleTargetClick = (which: "settings" | "sync" | "export") => {
     if (scene !== "guide") return;
@@ -450,6 +467,7 @@ function QaOverlayHarness() {
         qa={{
           items,
           monitor,
+          cursor,
           pulseSeq,
           reducedMotion,
           onDismissCard: () => setCardClosed(true),
@@ -475,7 +493,7 @@ function QaOverlayHarness() {
           zIndex: 100,
         }}
       >
-        {(["ring", "guide", "arrow", "card", "done"] as SceneId[]).map((s) => (
+        {(["ring", "guide", "arrow", "card", "cursor", "done"] as SceneId[]).map((s) => (
           <button
             key={s}
             type="button"

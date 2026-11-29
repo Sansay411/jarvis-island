@@ -306,6 +306,35 @@ struct ActArgs {
     steps: Vec<ActStep>,
 }
 
+fn show_vcursor(app: &tauri::AppHandle, enabled: bool, x: i32, y: i32, label: Option<&str>, clicking: bool) {
+    if !enabled {
+        return;
+    }
+    if crate::overlay::cursor_show(app, x, y, label, "moving").is_ok() {
+        std::thread::sleep(Duration::from_millis(85));
+        if clicking {
+            let _ = crate::overlay::cursor_click(app, x, y, label);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+fn ensure_target_window(hwnd: Option<i64>, query: Option<&str>) -> AppResult<()> {
+    let target = match (hwnd, query.map(str::trim).filter(|q| !q.is_empty())) {
+        (Some(h), _) => h,
+        (None, Some(q)) => winmgr::find_windows(q)
+            .first()
+            .map(|w| w.hwnd)
+            .ok_or_else(|| AppError::not_found(format!("Окно «{q}» не найдено")))?,
+        (None, None) => return Ok(()),
+    };
+    if winmgr::foreground_window().is_none_or(|w| w.hwnd != target) {
+        let _ = winmgr::focus(target)?;
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    Ok(())
+}
+
 async fn ui_act(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let a: ActArgs = parse(args)?;
     let mut steps = a.steps.clone();
@@ -315,6 +344,8 @@ async fn ui_act(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     if steps.is_empty() {
         return Err(AppError::invalid("Нужны element_id + action или steps"));
     }
+    let use_vcursor = ctx.state().store.settings().agent.virtual_cursor;
+    let app = ctx.app.clone();
     let island = ctx.state().island.clone();
     island.suppress_pointer(true);
     let snapshot = a.snapshot_id;
@@ -322,6 +353,15 @@ async fn ui_act(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
         let mut done = Vec::new();
         let mut failure = None;
         for s in &steps {
+            if use_vcursor {
+                if let Ok(m) = uia::element_rect(snapshot, s.element_id) {
+                    let cx = m.rect.x + m.rect.width / 2;
+                    let cy = m.rect.y + m.rect.height / 2;
+                    let clicking = matches!(s.action.as_str(), "invoke" | "click" | "double_click" | "right_click" | "toggle" | "select");
+                    let label = (!m.name.is_empty()).then_some(m.name.as_str());
+                    show_vcursor(&app, true, cx, cy, label, clicking);
+                }
+            }
             match uia::act(snapshot, s.element_id, &s.action, s.value.as_deref()) {
                 Ok(o) => done.push(o),
                 Err(e) => {
@@ -329,9 +369,9 @@ async fn ui_act(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
                     break;
                 }
             }
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(160));
         Ok((done, failure, winmgr::foreground_window(), steps.len()))
     })
     .await;
@@ -368,6 +408,8 @@ struct ClickArgs {
     count: u32,
     #[serde(default)]
     target_description: String,
+    #[serde(default)]
+    background: bool,
 }
 
 fn image_space() -> String {
@@ -383,34 +425,72 @@ fn one() -> u32 {
 async fn input_click(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let a: ClickArgs = parse(args)?;
     let (sx, sy) = to_screen(a.x, a.y, &a.space, a.capture_id)?;
+    let use_vcursor = ctx.state().store.settings().agent.virtual_cursor;
+    let app = ctx.app.clone();
+    let desc = a.target_description.clone();
     let island = ctx.state().island.clone();
     island.suppress_pointer(true);
     let res = platform::blocking(move || {
-        input::click(sx, sy, a.button, a.count)?;
-        std::thread::sleep(Duration::from_millis(300));
-        Ok(winmgr::foreground_window())
+        let label = (!desc.trim().is_empty()).then_some(desc.as_str());
+        show_vcursor(&app, use_vcursor, sx, sy, label, true);
+        let posted_bg = if a.background {
+            input::background_click(sx, sy, a.button, a.count).unwrap_or(false)
+        } else {
+            false
+        };
+        if !posted_bg {
+            if use_vcursor || a.background {
+                input::click_preserving_cursor(sx, sy, a.button, a.count)?;
+            } else {
+                input::click(sx, sy, a.button, a.count)?;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(220));
+        Ok((posted_bg, winmgr::foreground_window()))
     })
     .await;
     island.suppress_pointer(false);
-    let fg = res?;
+    let (posted_bg, fg) = res?;
     Ok(ToolOutput::ok(
         format!("Клик в ({sx}, {sy}){}", if a.target_description.is_empty() { String::new() } else { format!(": {}", a.target_description) }),
-        json!({ "screen": { "x": sx, "y": sy }, "foreground": fg.map(|w| json!({ "title": w.title, "process": w.process })),
+        json!({ "screen": { "x": sx, "y": sy }, "backgroundPosted": posted_bg, "foreground": fg.map(|w| json!({ "title": w.title, "process": w.process })),
                 "hint": "Take a new screenshot to verify the result." }),
     ))
 }
 
+#[derive(Deserialize)]
+struct TypeArgs {
+    text: String,
+    hwnd: Option<i64>,
+    window_query: Option<String>,
+}
+
 async fn input_type(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
-    let text = str_arg(&args, "text").to_string();
-    let n = text.chars().count();
-    platform::blocking(move || input::type_text(&text)).await?;
+    let a: TypeArgs = parse(args)?;
+    let n = a.text.chars().count();
+    platform::blocking(move || {
+        ensure_target_window(a.hwnd, a.window_query.as_deref())?;
+        input::type_text(&a.text)
+    })
+    .await?;
     Ok(ToolOutput::ok(format!("Набрано {n} символов"), json!({ "typed": n })))
 }
 
+#[derive(Deserialize)]
+struct KeyArgs {
+    keys: String,
+    hwnd: Option<i64>,
+    window_query: Option<String>,
+}
+
 async fn input_key(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
-    let keys = str_arg(&args, "keys").to_string();
-    let k = keys.clone();
-    platform::blocking(move || input::key_chord(&k)).await?;
+    let a: KeyArgs = parse(args)?;
+    let keys = a.keys.clone();
+    platform::blocking(move || {
+        ensure_target_window(a.hwnd, a.window_query.as_deref())?;
+        input::key_chord(&a.keys)
+    })
+    .await?;
     Ok(ToolOutput::ok(format!("Нажато {keys}"), json!({ "keys": keys })))
 }
 
@@ -430,12 +510,181 @@ struct ScrollArgs {
 async fn input_scroll(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let a: ScrollArgs = parse(args)?;
     let (sx, sy) = to_screen(a.x, a.y, &a.space, a.capture_id)?;
+    let use_vcursor = ctx.state().store.settings().agent.virtual_cursor;
+    let app = ctx.app.clone();
     let island = ctx.state().island.clone();
     island.suppress_pointer(true);
-    let res = platform::blocking(move || input::scroll(sx, sy, a.down.clamp(-30, 30), a.right.clamp(-30, 30))).await;
+    let res = platform::blocking(move || {
+        show_vcursor(&app, use_vcursor, sx, sy, Some("Прокрутка"), false);
+        if use_vcursor {
+            input::scroll_preserving_cursor(sx, sy, a.down.clamp(-30, 30), a.right.clamp(-30, 30))
+        } else {
+            input::scroll(sx, sy, a.down.clamp(-30, 30), a.right.clamp(-30, 30))
+        }
+    })
+    .await;
     island.suppress_pointer(false);
     res?;
     Ok(ToolOutput::ok("Прокручено", json!({ "screen": { "x": sx, "y": sy } })))
+}
+
+#[derive(Deserialize)]
+struct SequenceStep {
+    kind: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    to_x: Option<f64>,
+    to_y: Option<f64>,
+    text: Option<String>,
+    keys: Option<String>,
+    down: Option<i32>,
+    right: Option<i32>,
+    ms: Option<u64>,
+    label: Option<String>,
+    button: Option<input::Button>,
+}
+
+#[derive(Deserialize)]
+struct SequenceArgs {
+    steps: Vec<SequenceStep>,
+    #[serde(default = "image_space")]
+    space: String,
+    capture_id: Option<u64>,
+    hwnd: Option<i64>,
+    window_query: Option<String>,
+    #[serde(default)]
+    background: bool,
+}
+
+async fn input_sequence(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
+    let a: SequenceArgs = parse(args)?;
+    if a.steps.is_empty() || a.steps.len() > 20 {
+        return Err(AppError::invalid("В input_sequence нужно от 1 до 20 шагов"));
+    }
+    let mapping = if a.space == "screen" { None } else { Some(capture_mapping(a.capture_id)?) };
+    let resolve_pt = |x: Option<f64>, y: Option<f64>| -> AppResult<(i32, i32)> {
+        let (px, py) = (
+            x.ok_or_else(|| AppError::invalid("Для шага нужна координата x"))?,
+            y.ok_or_else(|| AppError::invalid("Для шага нужна координата y"))?,
+        );
+        Ok(match mapping {
+            Some(m) => m.map_point(px, py),
+            None => (px.round() as i32, py.round() as i32),
+        })
+    };
+    let use_vcursor = ctx.state().store.settings().agent.virtual_cursor;
+    let app = ctx.app.clone();
+    let cancel = ctx.cancel.clone();
+    let island = ctx.state().island.clone();
+    island.suppress_pointer(true);
+    enum Action {
+        Click { x: i32, y: i32, button: input::Button, count: u32, label: Option<String> },
+        Drag { fx: i32, fy: i32, tx: i32, ty: i32, button: input::Button, label: Option<String> },
+        Scroll { x: i32, y: i32, down: i32, right: i32 },
+        Type(String),
+        Key(String),
+        Wait(u64),
+    }
+    let mut compiled = Vec::with_capacity(a.steps.len());
+    for s in &a.steps {
+        compiled.push(match s.kind.as_str() {
+            "click" | "double_click" | "right_click" => {
+                let (x, y) = resolve_pt(s.x, s.y)?;
+                let button = if s.kind == "right_click" { input::Button::Right } else { s.button.unwrap_or(input::Button::Left) };
+                let count = if s.kind == "double_click" { 2 } else { 1 };
+                Action::Click { x, y, button, count, label: s.label.clone() }
+            }
+            "drag" => {
+                let (fx, fy) = resolve_pt(s.x, s.y)?;
+                let (tx, ty) = resolve_pt(s.to_x, s.to_y)?;
+                Action::Drag { fx, fy, tx, ty, button: s.button.unwrap_or(input::Button::Left), label: s.label.clone() }
+            }
+            "scroll" => {
+                let (x, y) = resolve_pt(s.x, s.y)?;
+                Action::Scroll { x, y, down: s.down.unwrap_or(0).clamp(-30, 30), right: s.right.unwrap_or(0).clamp(-30, 30) }
+            }
+            "type" => Action::Type(s.text.clone().ok_or_else(|| AppError::invalid("Для type нужен text"))?),
+            "key" => Action::Key(s.keys.clone().ok_or_else(|| AppError::invalid("Для key нужен keys"))?),
+            "wait" => Action::Wait(s.ms.unwrap_or(200).clamp(20, 3000)),
+            other => {
+                island.suppress_pointer(false);
+                return Err(AppError::invalid(format!("Неизвестный шаг в input_sequence: {other}")));
+            }
+        });
+    }
+    let bg = a.background;
+    let hwnd = a.hwnd;
+    let wq = a.window_query.clone();
+    let res = platform::blocking(move || {
+        ensure_target_window(hwnd, wq.as_deref())?;
+        let mut done = 0usize;
+        for step in compiled {
+            if cancel.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            match step {
+                Action::Click { x, y, button, count, label } => {
+                    show_vcursor(&app, use_vcursor, x, y, label.as_deref(), true);
+                    let posted = if bg { input::background_click(x, y, button, count).unwrap_or(false) } else { false };
+                    if !posted {
+                        if use_vcursor || bg {
+                            input::click_preserving_cursor(x, y, button, count)?;
+                        } else {
+                            input::click(x, y, button, count)?;
+                        }
+                    }
+                }
+                Action::Drag { fx, fy, tx, ty, button, label } => {
+                    show_vcursor(&app, use_vcursor, fx, fy, label.as_deref(), false);
+                    input::drag(fx, fy, tx, ty, button)?;
+                    show_vcursor(&app, use_vcursor, tx, ty, label.as_deref(), false);
+                }
+                Action::Scroll { x, y, down, right } => {
+                    show_vcursor(&app, use_vcursor, x, y, Some("Прокрутка"), false);
+                    if use_vcursor {
+                        input::scroll_preserving_cursor(x, y, down, right)?;
+                    } else {
+                        input::scroll(x, y, down, right)?;
+                    }
+                }
+                Action::Type(text) => input::type_text(&text)?,
+                Action::Key(keys) => input::key_chord(&keys)?,
+                Action::Wait(ms) => std::thread::sleep(Duration::from_millis(ms)),
+            }
+            done += 1;
+            std::thread::sleep(Duration::from_millis(45));
+        }
+        Ok((done, winmgr::foreground_window()))
+    })
+    .await;
+    island.suppress_pointer(false);
+    let (done, fg) = res?;
+    Ok(ToolOutput::ok(
+        format!("Выполнено шагов ввода: {done}"),
+        json!({ "done": done, "foreground": fg.map(|w| json!({ "title": w.title, "process": w.process })) }),
+    ))
+}
+
+fn sequence_risk(a: &Value) -> Risk {
+    let Some(steps) = a.get("steps").and_then(Value::as_array) else { return Risk::Low };
+    let mut max_risk = Risk::Low;
+    for s in steps {
+        if let Some(lbl) = s.get("label").and_then(Value::as_str) {
+            if sensitive_text(lbl) {
+                return Risk::High;
+            }
+        }
+        if s.get("kind").and_then(Value::as_str) == Some("key") {
+            let k = s.get("keys").and_then(Value::as_str).unwrap_or("");
+            if is_submit_key(k) && winmgr::foreground_window().is_some_and(|w| is_messaging_window(&w)) {
+                return Risk::High;
+            }
+            if key_risk(&json!({ "keys": k })) == Risk::Moderate {
+                max_risk = Risk::Moderate;
+            }
+        }
+    }
+    max_risk
 }
 
 fn click_risk(a: &Value) -> Risk {
@@ -546,7 +795,8 @@ pub fn tools() -> Vec<Tool> {
             name: "input_click",
             description: "Click at a point. With space=\"image\" (default), x/y are pixels in a screenshot from \
                 screen_capture (pass its capture_id); with space=\"screen\", physical screen pixels (e.g. from \
-                ui_inspect rects). Always describe the target in target_description. Verify with a new screenshot.",
+                ui_inspect rects). Pass background=true to post the click directly to the target window without \
+                moving the user's cursor or taking focus when possible. Always describe the target in target_description.",
             schema: object(
                 json!({
                     "x": { "type": "number" },
@@ -555,7 +805,8 @@ pub fn tools() -> Vec<Tool> {
                     "capture_id": { "type": "integer" },
                     "button": { "type": "string", "enum": ["left", "right", "middle"] },
                     "count": { "type": "integer", "minimum": 1, "maximum": 3 },
-                    "target_description": { "type": "string" }
+                    "target_description": { "type": "string" },
+                    "background": { "type": "boolean", "default": false }
                 }),
                 &["x", "y", "target_description"],
             ),
@@ -570,9 +821,16 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_type",
-            description: "Type text into the currently focused field (Unicode, layout-independent). Newlines press Enter. \
-                Focus the right field first (ui_act focus/click or input_click).",
-            schema: object(json!({ "text": { "type": "string" } }), &["text"]),
+            description: "Type text into the target or currently focused field (Unicode, layout-independent). Newlines \
+                press Enter. Optionally pass hwnd or window_query to ensure the target window is active first.",
+            schema: object(
+                json!({
+                    "text": { "type": "string" },
+                    "hwnd": { "type": "integer" },
+                    "window_query": { "type": "string" }
+                }),
+                &["text"],
+            ),
             risk: low,
             title: |a| {
                 let t = str_arg(a, "text");
@@ -585,9 +843,16 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_key",
-            description: "Press a key or chord in the foreground app, e.g. \"enter\", \"ctrl+s\", \"ctrl+shift+t\", \
-                \"alt+tab\", \"f5\", \"ctrl+l\".",
-            schema: object(json!({ "keys": { "type": "string" } }), &["keys"]),
+            description: "Press a key or chord in the target or foreground app, e.g. \"enter\", \"ctrl+s\", \
+                \"ctrl+shift+t\", \"alt+tab\", \"f5\", \"ctrl+l\".",
+            schema: object(
+                json!({
+                    "keys": { "type": "string" },
+                    "hwnd": { "type": "integer" },
+                    "window_query": { "type": "string" }
+                }),
+                &["keys"],
+            ),
             risk: key_risk,
             title: |a| format!("Клавиши {}", str_arg(a, "keys")),
             timeout: Duration::from_secs(5),
@@ -612,6 +877,44 @@ pub fn tools() -> Vec<Tool> {
             timeout: Duration::from_secs(5),
             parallel_safe: false,
             handler: handler(input_scroll),
+        },
+        Tool {
+            name: "input_sequence",
+            description: "Run up to 20 mouse/keyboard steps (click, double_click, right_click, drag, scroll, type, key, wait) \
+                in one call with Jarvis's virtual cursor — avoids slow turn round-trips during multi-step UI work.",
+            schema: object(
+                json!({
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "drag", "scroll", "type", "key", "wait"] },
+                                "x": { "type": "number" }, "y": { "type": "number" },
+                                "to_x": { "type": "number" }, "to_y": { "type": "number" },
+                                "text": { "type": "string" }, "keys": { "type": "string" },
+                                "down": { "type": "integer" }, "right": { "type": "integer" },
+                                "ms": { "type": "integer" }, "label": { "type": "string" }
+                            },
+                            "required": ["kind"]
+                        }
+                    },
+                    "space": { "type": "string", "enum": ["image", "screen"] },
+                    "capture_id": { "type": "integer" },
+                    "hwnd": { "type": "integer" },
+                    "window_query": { "type": "string" },
+                    "background": { "type": "boolean", "default": false }
+                }),
+                &["steps"],
+            ),
+            risk: sequence_risk,
+            title: |a| {
+                let n = a.get("steps").and_then(Value::as_array).map(|s| s.len()).unwrap_or(0);
+                format!("Серия действий ({n})")
+            },
+            timeout: Duration::from_secs(30),
+            parallel_safe: false,
+            handler: handler(input_sequence),
         },
     ]
 }

@@ -75,7 +75,7 @@
 .rail {
   display: flex;
   flex-direction: column;
-  gap: 30px;
+  gap: 18px;
   padding: 0 16px 20px;
   background: linear-gradient(180deg, #0c0c0f 0%, var(--obsidian) 55%);
   border-right: 1px solid var(--line);
@@ -93,6 +93,8 @@
 
 /* The island, hanging from the top edge like on the desktop. */
 .face-notch {
+  position: relative;
+  z-index: 55;
   width: 132px;
   height: 64px;
   display: grid;
@@ -270,9 +272,17 @@
   justify-content: flex-end;
   min-width: 0;
 }
+.row-control-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
 .row-control > input,
 .row-control > select,
-.row-control > textarea {
+.row-control > textarea,
+.row-control-stack > textarea {
   width: 100%;
 }
 
@@ -384,12 +394,14 @@
   opacity: 0.45;
   cursor: default;
 }
-.settings .btn-primary {
+.settings .btn-primary,
+.settings .btn.btn-solid {
   background: var(--text-1);
   border-color: transparent;
   color: var(--obsidian);
 }
-.settings .btn-primary:hover:not(:disabled) {
+.settings .btn-primary:hover:not(:disabled),
+.settings .btn.btn-solid:hover:not(:disabled) {
   background: #ffffff;
   border-color: transparent;
 }
@@ -808,7 +820,7 @@
 
 @media (max-width: 900px) {
   .settings {
-    --rail-w: 214px;
+    --rail-w: 228px;
   }
   .page-scroll {
     padding: 34px 32px 120px;
@@ -820,12 +832,24 @@
   .styles {
     grid-template-columns: minmax(0, 1fr);
   }
-  .row {
+  .row,
+  .row.is-wide {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
   .row-control {
     justify-content: flex-start;
+  }
+  .row:has(> .row-control > .switch) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 18px;
+  }
+  .row:has(> .row-control > .switch) > .row-control {
+    justify-content: flex-end;
+  }
+  .nav-item {
+    padding: 8px 10px 8px 22px;
+    gap: 9px;
   }
 }
 
@@ -1823,8 +1847,8 @@
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 9px 12px 9px 30px;
+  gap: 10px;
+  padding: 8px 12px 8px 26px;
 }
 .nav-icon {
   flex: none;
@@ -1835,7 +1859,7 @@
   color: var(--text-2);
 }
 .nav-item.is-active .nav-icon {
-  color: var(--amber);
+  color: var(--skin-accent, var(--amber));
 }
 .says {
   padding-left: 0;

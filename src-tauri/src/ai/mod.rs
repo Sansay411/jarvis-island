@@ -41,11 +41,12 @@ pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, requi
     }
     let key = secrets::get(secrets::LLM_API_KEY)?.filter(|k| !k.trim().is_empty());
     let origin = origin_of(base_url);
-    match (key, store.kv_get(KEY_ORIGIN).filter(|o| !o.is_empty())) {
-        (None, _) if preset.id == "custom" && is_local_url(base_url) => Ok(None),
+    let stored_origin = store.kv_get(KEY_ORIGIN).filter(|o| !o.is_empty());
+    match (key, stored_origin) {
+        (Some(k), Some(owner)) if owner == origin => Ok(Some(k)),
+        (_, _) if preset.id == "custom" && is_local_url(base_url) => Ok(None),
         (None, _) if !require_for_remote => Ok(None),
         (None, _) => Err(AppError::invalid("Добавьте API-ключ провайдера в настройках")),
-        (Some(k), Some(owner)) if owner == origin => Ok(Some(k)),
         (Some(_), Some(_owner)) if !require_for_remote => Ok(None),
         (Some(_), Some(owner)) => Err(AppError::invalid(format!(
             "Сохранённый ключ относится к {owner}. Добавьте ключ для {origin} в настройках"

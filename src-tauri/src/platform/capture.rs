@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use base64::Engine;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, SRCCOPY,
@@ -51,7 +51,16 @@ impl MemDc {
                 return Err(AppError::platform("Не удалось получить контекст экрана"));
             }
             let mem = CreateCompatibleDC(Some(screen));
+            if mem.is_invalid() {
+                ReleaseDC(None, screen);
+                return Err(AppError::platform("Не удалось создать буфер контекста экрана"));
+            }
             let bitmap = CreateCompatibleBitmap(screen, w, h);
+            if bitmap.is_invalid() {
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, screen);
+                return Err(AppError::platform("Не удалось выделить растр для снимка экрана"));
+            }
             let old = SelectObject(mem, bitmap.into());
             Ok(MemDc { screen, mem, bitmap, old, w, h })
         }
@@ -108,11 +117,18 @@ pub fn set_excluded_from_capture(hwnd: isize, excluded: bool) {
 
 /// Hide a set of windows from captures while `f` runs.
 fn without_windows<T>(hwnds: &[isize], f: impl FnOnce() -> T) -> T {
+    let mut any = false;
     for &h in hwnds {
         if h != 0 {
+            any = true;
             unsafe {
                 let _ = SetWindowDisplayAffinity(HWND(h as *mut _), WDA_EXCLUDEFROMCAPTURE);
             }
+        }
+    }
+    if any {
+        unsafe {
+            let _ = DwmFlush();
         }
     }
     let out = f();

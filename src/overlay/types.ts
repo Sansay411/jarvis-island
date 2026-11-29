@@ -90,6 +90,22 @@ export type OverlayItem =
   | OverlayCaptionItem
   | OverlayCardItem;
 
+export type OverlayCursorMode = "moving" | "click" | "typing" | "busy";
+
+export interface OverlayCursorState {
+  visible: boolean;
+  x: number;
+  y: number;
+  label?: string | null;
+  state: OverlayCursorMode;
+  clickSeq: number;
+}
+
+export interface OverlayCursorPayload {
+  cursor: OverlayCursorState | null;
+  monitor?: OverlayMonitor;
+}
+
 export interface OverlayDrawPayload {
   items: OverlayItem[];
   replace: boolean;
@@ -99,4 +115,5 @@ export interface OverlayDrawPayload {
 export interface OverlaySnapshot {
   items: OverlayItem[];
   monitor: OverlayMonitor;
+  cursor?: OverlayCursorState | null;
 }

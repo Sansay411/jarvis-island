@@ -114,7 +114,10 @@ function useIslandController(nativeGeometry: NotchGeometry | null) {
         .catch(() => {});
     }
     unsubs.push(
-      on("island:blur", () =>
+      on("island:blur", () => {
+        if (useIsland.getState().areaVoiceInvited && isTauri()) {
+          void invoke("voice_stop").catch(() => {});
+        }
         set({
           workspaceOpen: false,
           areaVoiceInvited: false,
@@ -123,8 +126,8 @@ function useIslandController(nativeGeometry: NotchGeometry | null) {
           clipsKeyboard: false,
           inputFocused: false,
           focusBannerDismissed: false,
-        }),
-      ),
+        });
+      }),
     );
     unsubs.push(
       on("island:command", (cmd) => {
@@ -133,7 +136,9 @@ function useIslandController(nativeGeometry: NotchGeometry | null) {
         else if (cmd === "open-workspace") set({ workspaceOpen: true, areaVoiceInvited: false });
         else if (cmd === "area-picked") {
           set({ workspaceOpen: true, areaVoiceInvited: true });
-          void ipc.island.beginInput().then(() => window.dispatchEvent(new Event("jarvis:input-ready")));
+          if (s.workspaceOpen) {
+            void ipc.island.beginInput().then(() => window.dispatchEvent(new Event("jarvis:input-ready")));
+          }
         } else if (cmd === "toggle-voice") {
           set({ areaVoiceInvited: false });
           void toggleVoice();

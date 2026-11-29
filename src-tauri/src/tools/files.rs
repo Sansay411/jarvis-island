@@ -202,9 +202,125 @@ async fn file_read(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     .await
 }
 
+#[derive(Deserialize)]
+struct WriteArgs {
+    path: String,
+    content: String,
+    #[serde(default = "default_write_mode")]
+    mode: String,
+    old_text: Option<String>,
+    #[serde(default = "default_write_create_dirs")]
+    create_dirs: bool,
+}
+
+fn default_write_mode() -> String {
+    "write".into()
+}
+
+fn default_write_create_dirs() -> bool {
+    true
+}
+
+fn is_protected_path(p: &Path) -> bool {
+    let s = p.to_string_lossy().to_lowercase().replace('/', "\\");
+    s.contains(":\\windows\\")
+        || s.ends_with(":\\windows")
+        || s.contains(":\\program files\\")
+        || s.contains(":\\program files (x86)\\")
+        || s.contains("\\appdata\\local\\microsoft\\")
+        || s.starts_with("/system/")
+        || s.starts_with("/usr/bin/")
+        || s.starts_with("/bin/")
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    let parent = path.parent().ok_or_else(|| AppError::invalid("Некорректный путь файла"))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = parent.join(format!(".{name}.{}.jarvis-tmp", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        // Cross-volume or locked fallback overwrite if rename failed on an existing file.
+        if path.exists() {
+            std::fs::write(path, bytes)?;
+            return Ok(());
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn write_file_impl(a: WriteArgs) -> AppResult<ToolOutput> {
+    let raw = a.path.trim();
+    if raw.is_empty() {
+        return Err(AppError::invalid("Укажите путь файла"));
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(AppError::invalid("Нужен полный (абсолютный) путь к файлу"));
+    }
+    if is_protected_path(&path) {
+        return Err(AppError::PermissionDenied("Запись в системные папки Windows запрещена".into()));
+    }
+    if a.content.len() > 2 * 1024 * 1024 {
+        return Err(AppError::invalid("Содержимое превышает ограничение 2 МБ"));
+    }
+    if a.create_dirs {
+        if let Some(parent) = path.parent() {
+            if !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+    }
+    match a.mode.as_str() {
+        "write" => {
+            let existed = path.exists();
+            atomic_write(&path, a.content.as_bytes())?;
+            Ok(ToolOutput::ok(
+                format!("{} ({} байт)", if existed { "Файл перезаписан" } else { "Файл создан" }, a.content.len()),
+                json!({ "path": path, "mode": "write", "bytes": a.content.len(), "created": !existed, "verified": true }),
+            ))
+        }
+        "append" => {
+            let mut next = if path.exists() { std::fs::read_to_string(&path)? } else { String::new() };
+            if !next.is_empty() && !next.ends_with('\n') && !a.content.starts_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(&a.content);
+            atomic_write(&path, next.as_bytes())?;
+            Ok(ToolOutput::ok(
+                format!("Дописано {} байт (всего {} байт)", a.content.len(), next.len()),
+                json!({ "path": path, "mode": "append", "addedBytes": a.content.len(), "totalBytes": next.len(), "verified": true }),
+            ))
+        }
+        "replace" => {
+            let old = a.old_text.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| AppError::invalid("Для mode=\"replace\" нужен непустой old_text"))?;
+            if !path.is_file() {
+                return Ok(ToolOutput::fail(format!("Файл не найден: {}", path.display()), json!({ "exists": false })));
+            }
+            let text = std::fs::read_to_string(&path)?;
+            if !text.contains(old) {
+                return Ok(ToolOutput::fail("Фрагмент old_text не найден в файле — перечитай файл перед заменой", json!({ "found": false })));
+            }
+            let updated = text.replacen(old, &a.content, 1);
+            atomic_write(&path, updated.as_bytes())?;
+            Ok(ToolOutput::ok(
+                format!("Фрагмент в файле заменён ({} байт)", updated.len()),
+                json!({ "path": path, "mode": "replace", "replacements": 1, "totalBytes": updated.len(), "verified": true }),
+            ))
+        }
+        other => Err(AppError::invalid(format!("Неизвестный mode для file_write: {other}"))),
+    }
+}
+
+async fn file_write(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
+    let a: WriteArgs = parse(args)?;
+    platform::blocking(move || write_file_impl(a)).await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{file_read_extension, IMAGE_EXTS};
+    use super::{file_read_extension, is_protected_path, write_file_impl, WriteArgs, IMAGE_EXTS};
     use serde_json::json;
     use std::path::Path;
 
@@ -212,6 +328,62 @@ mod tests {
     fn read_classifies_an_extensionless_target_by_the_original_extension() {
         let ext = file_read_extension(Path::new("image"), &json!({ "_requested_extension": "PNG" }));
         assert!(IMAGE_EXTS.contains(&ext.as_str()));
+    }
+
+    #[test]
+    fn file_write_handles_write_append_replace_and_guards_system_paths() {
+        assert!(is_protected_path(Path::new(r"C:\Windows\System32\drivers\etc\hosts")));
+        assert!(is_protected_path(Path::new(r"C:\Program Files\App\config.json")));
+        assert!(!is_protected_path(Path::new(r"E:\Jarvis\notes.md")));
+
+        let dir = std::env::temp_dir().join(format!("jarvis-fwrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("sub").join("draft.txt");
+
+        let w = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "первая строка".into(),
+            mode: "write".into(),
+            old_text: None,
+            create_dirs: true,
+        })
+        .unwrap();
+        assert!(w.ok);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка");
+
+        let a = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "вторая строка".into(),
+            mode: "append".into(),
+            old_text: None,
+            create_dirs: true,
+        })
+        .unwrap();
+        assert!(a.ok);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка\nвторая строка");
+
+        let r = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "обновлённая строка".into(),
+            mode: "replace".into(),
+            old_text: Some("вторая строка".into()),
+            create_dirs: false,
+        })
+        .unwrap();
+        assert!(r.ok);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка\nобновлённая строка");
+
+        let miss = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "x".into(),
+            mode: "replace".into(),
+            old_text: Some("несуществующий фрагмент".into()),
+            create_dirs: false,
+        })
+        .unwrap();
+        assert!(!miss.ok);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -283,6 +455,27 @@ pub fn tools() -> Vec<Tool> {
             timeout: Duration::from_secs(15),
             parallel_safe: true,
             handler: handler(file_read),
+        },
+        Tool {
+            name: "file_write",
+            description: "Create or edit a text file directly by absolute `path` (much faster and cleaner than typing \
+                in an editor). mode=\"write\" overwrites/creates, mode=\"append\" adds text at the end, and \
+                mode=\"replace\" replaces exact `old_text` with `content`.",
+            schema: object(
+                json!({
+                    "path": { "type": "string" },
+                    "content": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["write", "append", "replace"], "default": "write" },
+                    "old_text": { "type": "string" },
+                    "create_dirs": { "type": "boolean", "default": true }
+                }),
+                &["path", "content"],
+            ),
+            risk: |_| Risk::Moderate,
+            title: |a| format!("Записать {}", Path::new(str_arg(a, "path")).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            timeout: Duration::from_secs(15),
+            parallel_safe: false,
+            handler: handler(file_write),
         },
         Tool {
             name: "clipboard_read",

@@ -5,6 +5,9 @@
 
 use std::time::Duration;
 
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
@@ -15,7 +18,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SUBTRACT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SetCursorPos, WindowFromPoint,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
 };
 
 use crate::error::{AppError, AppResult};
@@ -66,6 +72,12 @@ pub fn move_to(x: i32, y: i32) -> AppResult<()> {
     send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny, 0)])
 }
 
+pub fn cursor_pos() -> AppResult<(i32, i32)> {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt)? };
+    Ok((pt.x, pt.y))
+}
+
 pub use super::data_input::Button;
 
 pub fn click(x: i32, y: i32, button: Button, count: u32) -> AppResult<()> {
@@ -85,6 +97,60 @@ pub fn click(x: i32, y: i32, button: Button, count: u32) -> AppResult<()> {
     Ok(())
 }
 
+/// Click at `(x, y)` and immediately return the physical cursor to where the user left it.
+pub fn click_preserving_cursor(x: i32, y: i32, button: Button, count: u32) -> AppResult<()> {
+    let orig = cursor_pos().ok();
+    let res = click(x, y, button, count);
+    if let Some((ox, oy)) = orig {
+        std::thread::sleep(Duration::from_millis(12));
+        unsafe {
+            let _ = SetCursorPos(ox, oy);
+        }
+    }
+    res
+}
+
+/// Try posting a mouse click directly to the window under `(x, y)` via Win32
+/// messages so neither the user's cursor nor active window focus is disturbed.
+/// Returns `Ok(false)` when no suitable external window is under `(x, y)`.
+pub fn background_click(x: i32, y: i32, button: Button, count: u32) -> AppResult<bool> {
+    let _ = normalise(x, y)?;
+    unsafe {
+        let hwnd: HWND = WindowFromPoint(POINT { x, y });
+        if hwnd.0.is_null() {
+            return Ok(false);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return Ok(false);
+        }
+        let mut client = POINT { x, y };
+        if !ScreenToClient(hwnd, &mut client).as_bool() {
+            return Ok(false);
+        }
+        let lparam = LPARAM((((client.y as i16 as u16) as isize) << 16) | ((client.x as i16 as u16) as isize));
+        let _ = PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), lparam);
+        let (down_msg, up_msg, dbl_msg, mk_flag) = match button {
+            Button::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WPARAM(0x0001)),
+            Button::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, WPARAM(0x0002)),
+            Button::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, WPARAM(0x0010)),
+        };
+        for i in 0..count.clamp(1, 3) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let press = if i == 1 && count >= 2 { dbl_msg } else { down_msg };
+            if PostMessageW(Some(hwnd), press, mk_flag, lparam).is_err() {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(12));
+            let _ = PostMessageW(Some(hwnd), up_msg, WPARAM(0), lparam);
+        }
+        Ok(true)
+    }
+}
+
 pub fn scroll(x: i32, y: i32, dy_notches: i32, dx_notches: i32) -> AppResult<()> {
     move_to(x, y)?;
     let mut inputs = Vec::new();
@@ -96,6 +162,48 @@ pub fn scroll(x: i32, y: i32, dy_notches: i32, dx_notches: i32) -> AppResult<()>
         inputs.push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx_notches * 120));
     }
     send(&inputs)
+}
+
+pub fn scroll_preserving_cursor(x: i32, y: i32, dy_notches: i32, dx_notches: i32) -> AppResult<()> {
+    let orig = cursor_pos().ok();
+    let res = scroll(x, y, dy_notches, dx_notches);
+    if let Some((ox, oy)) = orig {
+        std::thread::sleep(Duration::from_millis(12));
+        unsafe {
+            let _ = SetCursorPos(ox, oy);
+        }
+    }
+    res
+}
+
+pub fn drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32, button: Button) -> AppResult<()> {
+    let orig = cursor_pos().ok();
+    let res = (|| {
+        move_to(from_x, from_y)?;
+        std::thread::sleep(Duration::from_millis(25));
+        let (down, up) = match button {
+            Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        };
+        send(&[mouse(down, 0, 0, 0)])?;
+        const STEPS: i32 = 8;
+        for step in 1..=STEPS {
+            std::thread::sleep(Duration::from_millis(14));
+            let ix = from_x + (to_x - from_x) * step / STEPS;
+            let iy = from_y + (to_y - from_y) * step / STEPS;
+            move_to(ix, iy)?;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        send(&[mouse(up, 0, 0, 0)])
+    })();
+    if let Some((ox, oy)) = orig {
+        std::thread::sleep(Duration::from_millis(12));
+        unsafe {
+            let _ = SetCursorPos(ox, oy);
+        }
+    }
+    res
 }
 
 /// Type arbitrary Unicode text (independent of keyboard layout).
