@@ -557,11 +557,11 @@ mod tests {
         assert_eq!(cfg.provider.model, "deepseek-flash");
         assert_eq!(cfg.appearance.skin, "amber");
         cfg.provider.model = "qwen3.8-max".into();
-        cfg.appearance.skin = "orb".into();
+        cfg.appearance.skin = "silk".into();
         s.save_settings(&cfg).unwrap();
         let loaded = s.settings();
         assert_eq!(loaded.provider.model, "qwen3.8-max");
-        assert_eq!(loaded.appearance.skin, "orb");
+        assert_eq!(loaded.appearance.skin, "silk");
     }
 
     #[test]
@@ -595,6 +595,9 @@ mod tests {
         assert_eq!(s.settings().appearance.skin, "amber");
         s.kv_set("settings", r#"{"appearance":{"skin":"pixel"}}"#).unwrap();
         assert_eq!(s.settings().appearance.skin, "pixel");
+        // Removed looks (orb, ice, minimal) go back to the default.
+        s.kv_set("settings", r#"{"appearance":{"skin":"orb"}}"#).unwrap();
+        assert_eq!(s.settings().appearance.skin, "amber");
     }
 
     /// The looks the UI offers (`src/island/skins/types.ts`) and the ones the

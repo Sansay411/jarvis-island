@@ -249,7 +249,12 @@ with a sample week) and `/qa/reset.html?reason=budget|strict|voluntary&screen=fe
 * Welcome: `welcome` window, `src/welcome/*`; shown on first start only when
   no persona name, no memories, not done and < 3 dismissals. QA `/qa/welcome.html?step=0..5`.
 * Looks: `src/island/skins/*`, setting `appearance.skin`
-  (`amber|orb|ice|pixel|minimal`). A new built-in tool must be added to
+  (`amber|pixel|silk|mochi|synapse|eclipse|mercury|plasma`; removed ids fall
+  back to amber). Canvas looks (silk, synapse, eclipse, mercury, plasma) draw
+  through `CanvasFace.tsx` (HiDPI sizing, idle 24 fps, full rate when busy,
+  redraw-only under reduced motion); mochi and the classic two are SVG. QA
+  `/qa/skins.html?skin=<id>&mood=<mood>&emote=<emote>&big=10&grid=0`.
+  A new built-in tool must be added to
   `src/store/toolNames.json` and `TOOL_ACTIVITY` in `src/store/emote.ts`
   (`tools::tests` and `emote.test.ts` fail otherwise). QA
   `/qa/notch-showcase.html?preset=skin-<id>` or `?skin=<id>&activity=<kind>`.

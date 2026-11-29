@@ -102,10 +102,13 @@ type PresetId =
   | "focus-cal"
   | "secret"
   | "skin-amber"
-  | "skin-orb"
-  | "skin-ice"
   | "skin-pixel"
-  | "skin-minimal";
+  | "skin-silk"
+  | "skin-mochi"
+  | "skin-synapse"
+  | "skin-eclipse"
+  | "skin-mercury"
+  | "skin-plasma";
 
 const SAMPLE_TOOL_FOR_ACTIVITY: Record<Activity, { tool: string; title: string }> = {
   search: { tool: "web_search", title: "Ищу в интернете" },
@@ -467,10 +470,13 @@ const PRESETS: Array<{ id: PresetId; label: string }> = [
   { id: "focus-cal", label: "23. Фокус: блок из календаря" },
   { id: "secret", label: "24. Подключение: ввод ключа" },
   { id: "skin-amber", label: "Облик: Янтарь" },
-  { id: "skin-orb", label: "Облик: Сфера" },
-  { id: "skin-ice", label: "Облик: Лёд" },
   { id: "skin-pixel", label: "Облик: Пиксель" },
-  { id: "skin-minimal", label: "Облик: Минимал" },
+  { id: "skin-silk", label: "Облик: Шёлк" },
+  { id: "skin-mochi", label: "Облик: Моти" },
+  { id: "skin-synapse", label: "Облик: Синапс" },
+  { id: "skin-eclipse", label: "Облик: Затмение" },
+  { id: "skin-mercury", label: "Облик: Ртуть" },
+  { id: "skin-plasma", label: "Облик: Плазма" },
 ];
 
 const SOURCES: Array<{ id: string; label: string; app: string; track: string; artist: string; hue: "ocean" | "crimson" | "gold" }> = [
@@ -763,10 +769,13 @@ function QaHarness() {
 
       case "compact":
       case "skin-amber":
-      case "skin-orb":
-      case "skin-ice":
       case "skin-pixel":
-      case "skin-minimal":
+      case "skin-silk":
+      case "skin-mochi":
+      case "skin-synapse":
+      case "skin-eclipse":
+      case "skin-mercury":
+      case "skin-plasma":
         if (id.startsWith("skin-")) {
           selectSkin(normalizeSkin(id.slice("skin-".length)));
         }

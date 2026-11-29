@@ -365,7 +365,7 @@ impl PersonaSettings {
 }
 
 /// Looks of JARVIS's eyes the UI knows; the first one is the default.
-pub const SKINS: [&str; 5] = ["amber", "orb", "ice", "pixel", "minimal"];
+pub const SKINS: [&str; 8] = ["amber", "pixel", "silk", "mochi", "synapse", "eclipse", "mercury", "plasma"];
 
 /// Visual look of JARVIS's eyes and matching island accent (Settings → Характер).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

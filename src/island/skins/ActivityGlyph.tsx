@@ -8,7 +8,7 @@ import type { Activity } from "../../store/emote";
 export interface ActivityGlyphProps {
   activity: Activity | null;
   color: string;
-  variant?: "soft" | "pixel" | "minimal";
+  variant?: "soft" | "pixel";
   reduced?: boolean;
   /** Hide on tiny scaled lip mode so it never clutters. */
   scale?: number;
@@ -282,7 +282,7 @@ function SmoothGlyph({ activity, color, strokeW }: { activity: Activity; color: 
 
 export function ActivityGlyph({ activity, color, variant = "soft", reduced = false, scale = 1 }: ActivityGlyphProps) {
   if (!activity || scale < 0.6) return null;
-  const strokeW = variant === "minimal" ? 0.85 : 1.05;
+  const strokeW = 1.05;
   // The placement lives on a plain group: motion writes its own transform on
   // the animated one, which would drop an SVG `transform` attribute.
   return (

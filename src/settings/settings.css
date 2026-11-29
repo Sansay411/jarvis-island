@@ -961,7 +961,7 @@
 }
 .skin-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 .skin-card {
@@ -990,7 +990,7 @@
   box-shadow: inset 0 1px 0 rgba(var(--card-rgb), 0.2);
 }
 .skin-stage {
-  height: 54px;
+  height: 64px;
   border-radius: 10px;
   background: radial-gradient(110% 100% at 50% 0%, #15151a 0%, #070709 78%);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);

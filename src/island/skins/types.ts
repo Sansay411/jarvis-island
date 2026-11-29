@@ -6,7 +6,7 @@ import type { Activity, Emote } from "../../store/emote";
 
 export type EyeMood = "idle" | "attentive" | "thinking" | "listening" | "speaking" | "happy" | "error" | "sleep";
 
-export type SkinId = "amber" | "orb" | "ice" | "pixel" | "minimal";
+export type SkinId = "amber" | "pixel" | "silk" | "mochi" | "synapse" | "eclipse" | "mercury" | "plasma";
 
 export const DEFAULT_SKIN: SkinId = "amber";
 
@@ -33,26 +33,6 @@ export const SKINS: SkinMeta[] = [
     rgb: "255, 178, 63",
   },
   {
-    id: "orb",
-    label: "Сфера",
-    desc: "Объёмная 3D-сфера из частиц света",
-    accent: "#f3e4c6",
-    accentHi: "#fffdf6",
-    accentLo: "#c8a978",
-    glow: "rgba(243, 228, 198, 0.48)",
-    rgb: "243, 228, 198",
-  },
-  {
-    id: "ice",
-    label: "Лёд",
-    desc: "Холодное стекло и спокойный взгляд",
-    accent: "#7ce8ff",
-    accentHi: "#e8fbff",
-    accentLo: "#29b4d8",
-    glow: "rgba(124, 232, 255, 0.48)",
-    rgb: "124, 232, 255",
-  },
-  {
     id: "pixel",
     label: "Пиксель",
     desc: "Чёткий ретро-экран и шаговая мимика",
@@ -63,14 +43,64 @@ export const SKINS: SkinMeta[] = [
     rgb: "111, 240, 166",
   },
   {
-    id: "minimal",
-    label: "Минимал",
-    desc: "Два тонких штриха без лишнего",
-    accent: "#ecebe6",
+    id: "silk",
+    label: "Шёлк",
+    desc: "Фиолетовые волны из тысяч частиц, дышат голосом",
+    accent: "#a77bff",
+    accentHi: "#e6d8ff",
+    accentLo: "#6a3df0",
+    glow: "rgba(167, 123, 255, 0.5)",
+    rgb: "167, 123, 255",
+  },
+  {
+    id: "mochi",
+    label: "Моти",
+    desc: "Мягкий белый комочек с живыми глазками",
+    accent: "#f4f1ea",
     accentHi: "#ffffff",
-    accentLo: "#a8a8b0",
-    glow: "rgba(236, 235, 230, 0.34)",
-    rgb: "236, 235, 230",
+    accentLo: "#c9c4ba",
+    glow: "rgba(244, 241, 234, 0.4)",
+    rgb: "244, 241, 234",
+  },
+  {
+    id: "synapse",
+    label: "Синапс",
+    desc: "Сфера-нейросеть из светящихся нитей",
+    accent: "#dfe8ff",
+    accentHi: "#ffffff",
+    accentLo: "#8f9cb8",
+    glow: "rgba(223, 232, 255, 0.42)",
+    rgb: "223, 232, 255",
+  },
+  {
+    id: "eclipse",
+    label: "Затмение",
+    desc: "Два чёрных солнца с живой короной",
+    accent: "#ff9cbc",
+    accentHi: "#fff1f5",
+    accentLo: "#d9507e",
+    glow: "rgba(255, 156, 188, 0.46)",
+    rgb: "255, 156, 188",
+  },
+  {
+    id: "mercury",
+    label: "Ртуть",
+    desc: "Капли жидкого металла, сливаются в мысль",
+    accent: "#c3d2e4",
+    accentHi: "#f6f9ff",
+    accentLo: "#6f7f94",
+    glow: "rgba(195, 210, 228, 0.42)",
+    rgb: "195, 210, 228",
+  },
+  {
+    id: "plasma",
+    label: "Плазма",
+    desc: "Шаровые молнии, тянутся к голосу",
+    accent: "#56e4ff",
+    accentHi: "#e2fbff",
+    accentLo: "#7b5cff",
+    glow: "rgba(86, 228, 255, 0.48)",
+    rgb: "86, 228, 255",
   },
 ];
 

@@ -1,4 +1,4 @@
-// Settings → Характер → Облик: live animated preview cards for all five skins
+// Settings → Характер → Облик: live animated preview cards for every skin
 // with a «Показать эмоции» mood-cycle button.
 
 import { useMotionValue, useReducedMotion } from "motion/react";

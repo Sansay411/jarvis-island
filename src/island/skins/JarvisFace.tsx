@@ -4,10 +4,13 @@
 
 import { usePrefs } from "../../store/prefs";
 import { AmberSkin } from "./AmberSkin";
-import { IceSkin } from "./IceSkin";
-import { MinimalSkin } from "./MinimalSkin";
-import { OrbSkin } from "./OrbSkin";
+import { EclipseSkin } from "./EclipseSkin";
+import { MercurySkin } from "./MercurySkin";
+import { MochiSkin } from "./MochiSkin";
 import { PixelSkin } from "./PixelSkin";
+import { PlasmaSkin } from "./PlasmaSkin";
+import { SilkSkin } from "./SilkSkin";
+import { SynapseSkin } from "./SynapseSkin";
 import { normalizeSkin, type EyesProps } from "./types";
 import { useSteadyActivity } from "./useSteadyActivity";
 
@@ -17,14 +20,20 @@ export function JarvisFace(input: EyesProps) {
   const activity = useSteadyActivity(input.activity);
   const props: EyesProps = { ...input, activity };
   switch (skin) {
-    case "orb":
-      return <OrbSkin {...props} />;
-    case "ice":
-      return <IceSkin {...props} />;
     case "pixel":
       return <PixelSkin {...props} />;
-    case "minimal":
-      return <MinimalSkin {...props} />;
+    case "silk":
+      return <SilkSkin {...props} />;
+    case "mochi":
+      return <MochiSkin {...props} />;
+    case "synapse":
+      return <SynapseSkin {...props} />;
+    case "eclipse":
+      return <EclipseSkin {...props} />;
+    case "mercury":
+      return <MercurySkin {...props} />;
+    case "plasma":
+      return <PlasmaSkin {...props} />;
     case "amber":
     default:
       return <AmberSkin {...props} />;

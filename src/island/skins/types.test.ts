@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SKIN, SKINS, normalizeSkin, skinCssVars, skinMeta } from "./types";
 
 describe("skins", () => {
-  it("defaults to amber and exposes all five skins with Russian labels", () => {
+  it("defaults to amber and exposes every skin with Russian labels", () => {
     expect(DEFAULT_SKIN).toBe("amber");
-    expect(SKINS.map((s) => s.id)).toEqual(["amber", "orb", "ice", "pixel", "minimal"]);
-    expect(SKINS.map((s) => s.label)).toEqual(["Янтарь", "Сфера", "Лёд", "Пиксель", "Минимал"]);
+    expect(SKINS.map((s) => s.id)).toEqual(["amber", "pixel", "silk", "mochi", "synapse", "eclipse", "mercury", "plasma"]);
+    expect(SKINS.map((s) => s.label)).toEqual(["Янтарь", "Пиксель", "Шёлк", "Моти", "Синапс", "Затмение", "Ртуть", "Плазма"]);
     expect(SKINS.every((s) => s.desc.trim().length > 0)).toBe(true);
   });
 
@@ -14,6 +14,10 @@ describe("skins", () => {
     expect(normalizeSkin(null)).toBe("amber");
     expect(normalizeSkin("")).toBe("amber");
     expect(normalizeSkin("neon-purple")).toBe("amber");
+    // Looks that were removed fall back to the default.
+    expect(normalizeSkin("orb")).toBe("amber");
+    expect(normalizeSkin("ice")).toBe("amber");
+    expect(normalizeSkin("minimal")).toBe("amber");
     for (const s of SKINS) {
       expect(normalizeSkin(s.id)).toBe(s.id);
     }
