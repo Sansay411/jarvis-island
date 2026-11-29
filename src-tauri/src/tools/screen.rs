@@ -708,10 +708,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "screen_capture",
-            description: "Take a screenshot and look at it. target: active_window (default), window (by hwnd or query), \
-                screen (primary monitor), cursor_screen (monitor under the mouse), region ({x,y,width,height} in \
-                physical px — use it to zoom into small text). The image is attached for you to see. Only capture \
-                when the task needs visual information.",
+            description: "Capture screenshot (default active_window; or window/screen/cursor_screen/region). Use only when visual info is needed.",
             schema: object(
                 json!({
                     "target": { "type": "string", "enum": ["active_window", "window", "screen", "cursor_screen", "region"] },
@@ -733,15 +730,12 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "ui_inspect",
-            description: "List the accessible UI elements of a window (default: foreground) via Windows UI Automation: \
-                role, name, value, supported actions and screen rect, each with an [id]. Prefer this over pixel \
-                clicking: then call ui_act with snapshotId and the element id. Some apps (games, custom-drawn UIs) \
-                expose little — fall back to screen_capture + input_click.",
+            description: "List UIA elements of window with [id], role, name, value, rect.",
             schema: object(
                 json!({
                     "hwnd": { "type": "integer" },
-                    "query": { "type": "string", "description": "Window title/process words (not element names)" },
-                    "filter": { "type": "string", "description": "Only return elements whose name or value contains any of these words" },
+                    "query": { "type": "string", "description": "Window title/process" },
+                    "filter": { "type": "string", "description": "Match element name/value" },
                     "max_elements": { "type": "integer" }
                 }),
                 &[],
@@ -757,10 +751,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "ui_act",
-            description: "Perform actions on elements from the latest ui_inspect: invoke (press), set_value (text \
-                fields), toggle, select, expand, collapse, scroll_into_view, focus, click, double_click, right_click. \
-                Use `steps` to run a whole sequence in one call (e.g. pressing several buttons) — it saves steps. \
-                Returns the state read back when available and stops at the first failing step.",
+            description: "Act on ui_inspect elements (invoke, set_value, toggle, select, click, etc.). Use `steps` for multi-step batches.",
             schema: object(
                 json!({
                     "snapshot_id": { "type": "integer" },
@@ -793,10 +784,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_click",
-            description: "Click at a point. With space=\"image\" (default), x/y are pixels in a screenshot from \
-                screen_capture (pass its capture_id); with space=\"screen\", physical screen pixels (e.g. from \
-                ui_inspect rects). Pass background=true to post the click directly to the target window without \
-                moving the user's cursor or taking focus when possible. Always describe the target in target_description.",
+            description: "Click at (x,y): space='image' (with capture_id) or 'screen'. Pass background=true to avoid moving cursor; always set target_description.",
             schema: object(
                 json!({
                     "x": { "type": "number" },
@@ -821,8 +809,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_type",
-            description: "Type text into the target or currently focused field (Unicode, layout-independent). Newlines \
-                press Enter. Optionally pass hwnd or window_query to ensure the target window is active first.",
+            description: "Type Unicode text into target or focused field (newlines=Enter).",
             schema: object(
                 json!({
                     "text": { "type": "string" },
@@ -843,8 +830,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_key",
-            description: "Press a key or chord in the target or foreground app, e.g. \"enter\", \"ctrl+s\", \
-                \"ctrl+shift+t\", \"alt+tab\", \"f5\", \"ctrl+l\".",
+            description: "Press key/chord in target or active window (e.g. \"enter\", \"ctrl+s\", \"alt+tab\").",
             schema: object(
                 json!({
                     "keys": { "type": "string" },
@@ -861,8 +847,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_scroll",
-            description: "Scroll with the mouse wheel at a point (same coordinate rules as input_click). down>0 scrolls \
-                down by notches, right>0 scrolls right.",
+            description: "Scroll wheel at (x,y); down>0 scrolls down, right>0 scrolls right.",
             schema: object(
                 json!({
                     "x": { "type": "number" }, "y": { "type": "number" },
@@ -880,8 +865,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "input_sequence",
-            description: "Run up to 20 mouse/keyboard steps (click, double_click, right_click, drag, scroll, type, key, wait) \
-                in one call with Jarvis's virtual cursor — avoids slow turn round-trips during multi-step UI work.",
+            description: "Run <=20 mouse/keyboard steps (click, drag, scroll, type, key, wait) in one call.",
             schema: object(
                 json!({
                     "steps": {

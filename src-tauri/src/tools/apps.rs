@@ -270,9 +270,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "apps_find",
-            description: "Search installed applications (Start menu: desktop and Store apps). Names are often \
-                localized on this Russian Windows (e.g. \"Проводник\", \"Терминал\", \"Блокнот\", \"Калькулятор\"). \
-                Returns ids usable with app_launch.",
+            description: "Search installed apps (Start menu + Store, RU/EN names). Returns ids for app_launch.",
             schema: object(json!({ "query": { "type": "string" } }), &["query"]),
             risk: low,
             title: |a| format!("Найти приложение «{}»", str_arg(a, "query")),
@@ -282,10 +280,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_launch",
-            description: "Open an installed application by name (`query`) or exact `id` from apps_find, and wait until \
-                its window appears (verified). If the app is already running, its window is focused instead unless \
-                reuse_existing=false. Pass background=true to keep the user's current window focused. Returns \
-                candidates instead of launching when the name is ambiguous.",
+            description: "Launch/focus app by `query` or `id`, waiting for its window. Set background=true to keep focus.",
             schema: object(
                 json!({
                     "query": { "type": "string" },
@@ -306,8 +301,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "windows_list",
-            description: "List open application windows (title, process, state, hwnd), optionally filtered by words \
-                in the title or process name.",
+            description: "List open windows (title, process, state, hwnd), optional title/process `query`.",
             schema: object(json!({ "query": { "type": "string" } }), &[]),
             risk: low,
             title: |_| "Список окон".into(),
@@ -317,10 +311,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "window_action",
-            description: "Act on a window chosen by `hwnd` or by `query` (words in title/process): focus, minimize, \
-                maximize, restore, close (polite WM_CLOSE — the app may ask to save), snap to a region \
-                (left/right/top/bottom/top-left/top-right/bottom-left/bottom-right/center/maximize), move to `rect` \
-                (physical pixels). action=previous switches back to the previously used window.",
+            description: "Control window by `hwnd` or `query`: focus, minimize, maximize, restore, close, snap (`region`), move (`rect`), previous.",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["focus", "minimize", "maximize", "restore", "close", "snap", "move", "previous"] },
@@ -351,10 +342,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "open_target",
-            description: "Open a URL in the default browser, a folder in Explorer, a document with its default app, \
-                or a Windows Settings page (ms-settings:display, ms-settings:sound, ms-settings:bluetooth, \
-                ms-settings:network, ms-settings:apps …). Pass background=true to keep focus on the user's \
-                current window. Running programs/scripts this way requires confirmation.",
+            description: "Open URL, folder, document, or ms-settings:* page. Set background=true to keep current focus.",
             schema: object(
                 json!({
                     "target": { "type": "string" },

@@ -118,12 +118,12 @@ fn card_title(args: &Value) -> String {
 fn card_schema() -> Value {
     object(
         json!({
-            "title": { "type": "string", "description": "Short clear card heading (max 120 chars)" },
-            "subtitle": { "type": "string", "description": "Optional one-line context below the title" },
-            "keep": { "type": "boolean", "description": "Set true to keep existing cards on screen; default false replaces them" },
+            "title": { "type": "string", "description": "Heading <=120 chars" },
+            "subtitle": { "type": "string", "description": "Optional subtitle" },
+            "keep": { "type": "boolean", "description": "Keep existing cards" },
             "anchor": {
                 "type": "object",
-                "description": "Optional region the card is placed beside: {snapshot_id, element_id} of a ui_inspect element, {x, y, w?, h?, space: 'image', capture_id?} in screenshot pixels from screen_capture, or physical screen pixels {x, y, w?, h?, space: 'screen'}. Without it the card goes to the default corner.",
+                "description": "{snapshot_id,element_id} or {x,y,w?,h?,space,capture_id?}",
                 "properties": {
                     "x": { "type": "number" },
                     "y": { "type": "number" },
@@ -139,20 +139,7 @@ fn card_schema() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 8,
-                "description": "1 to 8 visual blocks, best 1 to 4. Write all texts in the user's language, short. Each object has `kind`:\n\
-                    - text: {kind:'text', text} (short markdown: **bold**, *italic*, `code`, lists)\n\
-                    - steps: {kind:'steps', items:[{title, note?}]}\n\
-                    - table: {kind:'table', headers:[...], rows:[[...]] (<=12 rows, <=6 columns), highlightCol?: 0-based column to stress}\n\
-                    - bars: {kind:'bars', title?, unit?, items:[{label, value: number, highlight?}]} (<=10 bars)\n\
-                    - line: {kind:'line', title?, unit?, xLabels:[...], series:[{name?, values:[...]}]}\n\
-                    - timeline: {kind:'timeline', items:[{date, label, note?}]}\n\
-                    - flow: {kind:'flow', direction?:'lr'|'td', nodes:[{id, label, note?, tone?:'default'|'accent'|'muted'}], edges:[{from: node id, to: node id, label?}]} (<=12 nodes, laid out automatically)\n\
-                    - compare: {kind:'compare', columns:[{title, subtitle?, accent?, items:[{text, kind?:'pro'|'con'|'neutral'}]}]}\n\
-                    - math: {kind:'math', lines:[{expr, note?}], result?} (plain text maths: x^2, sqrt(x), <=, *; one transformation per line)\n\
-                    - definition: {kind:'definition', term, meaning, example?}\n\
-                    - quiz: {kind:'quiz', question, options:[2-6 strings], correct: 0-based index of the right option, explanation?} (the user clicks an option and sees right/wrong locally)\n\
-                    - callout: {kind:'callout', tone?:'idea'|'tip'|'warning', title?, text}\n\
-                    - kv: {kind:'kv', items:[{key, value}]}",
+                "description": "1-4 blocks (max 8): text{text}, steps{items:[{title,note?}]}, table{headers,rows,highlightCol?}, bars{title?,unit?,items:[{label,value,highlight?}]}, line{title?,unit?,xLabels,series:[{name?,values}]}, timeline{items:[{date,label,note?}]}, flow{direction?:'lr'|'td',nodes:[{id,label,note?,tone?}],edges:[{from,to,label?}]}, compare{columns:[{title,subtitle?,items:[{text,kind?}]}]}, math{lines:[{expr,note?}],result?}, definition{term,meaning,example?}, quiz{question,options,correct,explanation?}, callout{tone?,title?,text}, kv{items:[{key,value}]}",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -173,10 +160,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "explain_card",
-            description: "Show a compact visual explanation card beside what the user is reading (also shown in the chat). \
-                Use when a picture explains faster than prose: a diagram of a process, a table, a chart, a timeline, a comparison, \
-                numbered steps, a worked formula, a definition or a one-question quiz. Pass `anchor` to place it next to the thing \
-                being explained. Keep the spoken/text reply to one or two sentences when a card is shown.",
+            description: "Show a compact visual explanation card (diagram, table, chart, timeline, steps, math, quiz) on screen and in chat. Keep text reply to 1-2 sentences.",
             schema: card_schema(),
             risk: low,
             title: card_title,

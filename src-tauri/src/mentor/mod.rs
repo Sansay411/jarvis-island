@@ -570,8 +570,8 @@ impl Mentor {
                 .resizable(true)
                 .maximizable(false)
                 .center()
-                .theme(Some(tauri::Theme::Light))
-                .background_color(tauri::webview::Color(243, 244, 246, 255))
+                .theme(Some(tauri::Theme::Dark))
+                .background_color(tauri::webview::Color(11, 12, 16, 255))
                 .decorations(false)
                 .shadow(true)
                 .always_on_top(true)
@@ -932,23 +932,23 @@ async fn generate_for(app: &AppHandle, mentor: &Arc<Mentor>, track: &str) -> usi
             })
             .unwrap_or_default()
     };
-    let known = heads("SELECT payload FROM mentor_cards WHERE track = ?1 ORDER BY created_at DESC LIMIT 60");
+    let known: Vec<String> = heads("SELECT payload FROM mentor_cards WHERE track = ?1 ORDER BY created_at DESC LIMIT 20")
+        .into_iter()
+        .map(|s| if s.chars().count() > 45 { format!("{}…", s.chars().take(44).collect::<String>()) } else { s })
+        .collect();
     // Seen and answered wrong last time (SM-2 reset): the weak spots.
-    let missed = heads("SELECT payload FROM mentor_cards WHERE track = ?1 AND seen > 0 AND reps = 0 ORDER BY due DESC LIMIT 8");
-    let focus = if missed.is_empty() { String::new() } else { format!("\nЧеловек недавно ошибся здесь, сделай половину карточек на эти же темы, но с другими примерами: {}.", missed.join("; ")) };
+    let missed = heads("SELECT payload FROM mentor_cards WHERE track = ?1 AND seen > 0 AND reps = 0 ORDER BY due DESC LIMIT 6");
+    let focus = if missed.is_empty() { String::new() } else { format!("\nПоловину карточек сделай на темы недавних ошибок (другие примеры): {}.", missed.join("; ")) };
     let prompt = format!(
-        "Придумай 12 новых карточек для короткой обучающей ленты. Тема: {topic}. Каждая цепляет с первой строки, коротко, без воды, \
-         по-русски (английские слова и код как есть), факты точные, ответ однозначный, неверные варианты правдоподобные. \
-         Разнообразь форматы и сложность, добавь пару неожиданных.{focus}\nНе повторяй: {known}.\n\
-         Ответ только JSON: {{\"cards\":[{{\"kind\":\"quiz\", ...поля...}}]}}",
+        "Придумай 6 новых карточек для ленты. Тема: {topic}. Коротко, без воды, по-русски (код/английские слова как есть), один точный ответ.{focus}\nНе повторяй: {known}.\nJSON: {{\"cards\":[{{\"kind\":\"quiz\",...}}]}}",
         known = known.join("; ")
     );
     let msgs = [
-        crate::ai::types::ChatMessage::text(crate::ai::types::Role::System, "Ты автор коротких обучающих карточек, азартных как лента. Отвечаешь строго JSON."),
+        crate::ai::types::ChatMessage::text(crate::ai::types::Role::System, "Автор коротких обучающих карточек. Отвечай строго JSON."),
         crate::ai::types::ChatMessage::text(crate::ai::types::Role::User, prompt),
     ];
     let cancel = tokio_util::sync::CancellationToken::new();
-    let Ok(Ok(done)) = tokio::time::timeout(std::time::Duration::from_secs(90), client.complete(&msgs, &[], &cancel, Some(3500), |_| {})).await else { return 0 };
+    let Ok(Ok(done)) = tokio::time::timeout(std::time::Duration::from_secs(90), client.complete(&msgs, &[], &cancel, Some(1400), |_| {})).await else { return 0 };
     let text = done.message.joined_text();
     let (Some(a), Some(b)) = (text.find('{'), text.rfind('}')) else { return 0 };
     let Ok(v) = serde_json::from_str::<Value>(&text[a..=b]) else { return 0 };
@@ -984,17 +984,17 @@ fn ai_tracks(mentor: &Mentor) -> Vec<String> {
     mentor.store.settings().mentor.tracks.into_iter().filter(|t| track_brief(t).is_some()).collect()
 }
 
-/// Ask the model for fresh cards when a track runs low (at most every three
-/// hours per track): the built-in base stays for offline, the model keeps it new.
+/// Ask the model for fresh cards when a track runs low (at most once a day per
+/// track): the built-in base stays for offline, the model keeps it fresh.
 pub async fn refill(app: AppHandle, mentor: Arc<Mentor>) {
     for track in ai_tracks(&mentor) {
         let key = format!("mentor_refill_{track}");
-        let recent = mentor.store.kv_get(&key).and_then(|v| DateTime::parse_from_rfc3339(&v).ok()).is_some_and(|t| Utc::now() - t.with_timezone(&Utc) < Duration::hours(3));
+        let recent = mentor.store.kv_get(&key).and_then(|v| DateTime::parse_from_rfc3339(&v).ok()).is_some_and(|t| Utc::now() - t.with_timezone(&Utc) < Duration::hours(24));
         let unseen_ai: i64 = mentor
             .store
             .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM mentor_cards WHERE track = ?1 AND seen = 0 AND source = 'ai'", params![track], |r| r.get(0))?))
             .unwrap_or(0);
-        if recent || unseen_ai >= 20 {
+        if recent || unseen_ai >= 8 {
             continue;
         }
         let _ = mentor.store.kv_set(&key, &Utc::now().to_rfc3339());
@@ -1003,7 +1003,8 @@ pub async fn refill(app: AppHandle, mentor: Arc<Mentor>) {
 }
 
 /// Fresh cards now (the feed asks when it opens): one batch for `track`, or
-/// for every track of the user, at most once in ten minutes each.
+/// for every track of the user, at most once in 60 minutes each and only when
+/// unseen AI cards are running low.
 pub async fn refill_now(app: AppHandle, mentor: Arc<Mentor>, track: Option<String>) -> usize {
     let tracks = match track {
         Some(t) => vec![t],
@@ -1011,8 +1012,15 @@ pub async fn refill_now(app: AppHandle, mentor: Arc<Mentor>, track: Option<Strin
     };
     let mut added = 0;
     for t in tracks {
+        let unseen_ai: i64 = mentor
+            .store
+            .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM mentor_cards WHERE track = ?1 AND seen = 0 AND source = 'ai'", params![t], |r| r.get(0))?))
+            .unwrap_or(0);
+        if unseen_ai >= 4 {
+            continue;
+        }
         let key = format!("mentor_refill_now_{t}");
-        if mentor.store.kv_get(&key).and_then(|v| DateTime::parse_from_rfc3339(&v).ok()).is_some_and(|at| Utc::now() - at.with_timezone(&Utc) < Duration::minutes(10)) {
+        if mentor.store.kv_get(&key).and_then(|v| DateTime::parse_from_rfc3339(&v).ok()).is_some_and(|at| Utc::now() - at.with_timezone(&Utc) < Duration::minutes(60)) {
             continue;
         }
         let _ = mentor.store.kv_set(&key, &Utc::now().to_rfc3339());

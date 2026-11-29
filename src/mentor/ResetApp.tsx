@@ -22,6 +22,22 @@ import { Icon, type IconName } from "../ui/Icon";
 import "./reset.css";
 
 type Mood = "bored" | "tired" | "avoid" | "rest" | null;
+type ResetTheme = "dark" | "light";
+const THEME_KEY = "jarvis.reset.theme";
+
+function initialTheme(): ResetTheme {
+  if (!isTauri()) {
+    const q = new URLSearchParams(location.search).get("theme");
+    if (q === "light" || q === "dark") return q;
+  }
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return "dark";
+}
 type Screen =
   | { id: "intro" }
   | { id: "feed" }
@@ -61,7 +77,18 @@ export default function ResetApp() {
   const [iv, setIv] = useState<Intervention | null>(null);
   const [screen, setScreen] = useState<Screen>({ id: "intro" });
   const [mood, setMood] = useState<Mood>(null);
+  const [theme, setTheme] = useState<ResetTheme>(initialTheme);
   const state = useMentor((s) => s.state);
+
+  useEffect(() => {
+    document.body.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+    if (isTauri()) void getCurrentWindow().setTheme(theme).catch(() => {});
+  }, [theme]);
 
   useEffect(() => {
     void startMentorFeed();
@@ -140,7 +167,7 @@ export default function ResetApp() {
   ];
 
   return (
-    <div className="reset">
+    <div className="reset" data-theme={theme}>
       <header className="bar" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>
           <span className="brand-mark" aria-hidden="true">
@@ -155,6 +182,15 @@ export default function ResetApp() {
           </span>
         </div>
         <div className="win">
+          <button
+            type="button"
+            className="win-btn rs-theme-btn"
+            aria-label={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+            title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          >
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
+          </button>
           <button type="button" className="win-btn" aria-label="Свернуть" onClick={() => isTauri() && void getCurrentWindow().minimize()}>
             <svg viewBox="0 0 12 12">
               <path d="M2 6.5h8" />

@@ -20,9 +20,9 @@ use crate::store::{Memory, Store};
 
 const KV_AT: &str = "learn.reflected_at";
 /// Fewer requests than this since the last review: nothing worth reading.
-const MIN_USER_MESSAGES: usize = 6;
-const MAX_LINES: usize = 140;
-const EVERY: chrono::Duration = chrono::Duration::hours(20);
+const MIN_USER_MESSAGES: usize = 10;
+const MAX_LINES: usize = 70;
+const EVERY: chrono::Duration = chrono::Duration::hours(36);
 /// At most this many lessons and facts from one review.
 const MAX_ITEMS: usize = 8;
 
@@ -119,25 +119,20 @@ pub(crate) fn transcript(msgs: &[ChatMessage]) -> (Vec<String>, usize) {
 fn prompt(lines: &[String], lessons: &[Lesson], memories: &[Memory]) -> String {
     let known: Vec<String> = lessons
         .iter()
-        .take(120)
+        .take(40)
         .map(|l| match l.kind.as_str() {
             "hearing" | "alias" => format!("[{}] {}: «{}» → «{}»", l.id, l.kind, l.key, l.value),
             _ => format!("[{}] {}: {}", l.id, l.kind, l.value),
         })
         .collect();
-    let facts: Vec<String> = memories.iter().take(80).map(|m| m.text.clone()).collect();
+    let facts: Vec<String> = memories.iter().take(30).map(|m| m.text.clone()).collect();
     format!(
-        "Уже известно (не повторяй; если разговор что-то опроверг — верни его id в forget):\n{known}\n\n\
-         Факты о пользователе в памяти: {facts}\n\n\
-         Разговоры за последнее время:\n{lines}\n\n\
-         Выпиши только то, что подтверждено разговором и пригодится снова:\n\
-         - preference — как пользователь хочет, чтобы Джарвис делал или отвечал (его поправки, недовольство, похвала за конкретное). Формулируй правилом: «Отвечать короче, без вопроса в конце», «Свет вечером — тёплый, 30–40 %».\n\
-         - humor — какие шутки зашли (засмеялся, подхватил) или раздражали.\n\
-         - hearing — слово, которое распознавание речи явно исказило (пользователь повторил или поправил): heard — как записано, meant — что сказано. Только уверенные случаи.\n\
-         - alias — слово пользователя для конкретного приложения, сайта, комнаты или устройства, когда видно, какое точное имя сработало: heard — слово пользователя, meant — точное имя, text — что это.\n\
-         - facts — устойчивые факты о самом пользователе, которых нет в памяти.\n\
-         Не больше {MAX_ITEMS} пунктов всего; лучше ни одного, чем выдумка. Пароли, ключи, номера карт, настроение на час и разовые просьбы не записывай.\n\
-         Ответ только JSON: {{\"lessons\":[{{\"kind\":\"preference\",\"text\":\"…\"}},{{\"kind\":\"hearing\",\"heard\":\"…\",\"meant\":\"…\"}},{{\"kind\":\"alias\",\"heard\":\"…\",\"meant\":\"…\",\"text\":\"…\"}},{{\"kind\":\"humor\",\"text\":\"…\"}}],\"facts\":[\"…\"],\"forget\":[]}}",
+        "Известно (не повторяй; опровергнутое → id в forget):\n{known}\n\n\
+         Факты в памяти: {facts}\n\n\
+         Разговоры:\n{lines}\n\n\
+         Выпиши до {MAX_ITEMS} подтверждённых пунктов (без секретов, паролей и разовых просьб):\n\
+         - preference (правило: «Отвечать короче»), humor (что зашло/раздражало), hearing (heard→meant), alias (heard→meant, text), facts.\n\
+         JSON: {{\"lessons\":[{{\"kind\":\"preference\",\"text\":\"…\"}},{{\"kind\":\"hearing\",\"heard\":\"…\",\"meant\":\"…\"}},{{\"kind\":\"alias\",\"heard\":\"…\",\"meant\":\"…\",\"text\":\"…\"}},{{\"kind\":\"humor\",\"text\":\"…\"}}],\"facts\":[\"…\"],\"forget\":[]}}",
         known = if known.is_empty() { "ничего".to_string() } else { known.join("\n") },
         facts = if facts.is_empty() { "нет".to_string() } else { facts.join("; ") },
         lines = lines.join("\n"),
@@ -223,7 +218,7 @@ pub async fn run(app: &AppHandle, since: &str) -> AppResult<usize> {
         ChatMessage::text(Role::User, prompt(&lines, &lessons, &memories)),
     ];
     let cancel = tokio_util::sync::CancellationToken::new();
-    let done = tokio::time::timeout(Duration::from_secs(90), client.complete(&msgs, &[], &cancel, Some(1200), |_| {}))
+    let done = tokio::time::timeout(Duration::from_secs(90), client.complete(&msgs, &[], &cancel, Some(650), |_| {}))
         .await
         .map_err(|_| AppError::Timeout("модель не ответила за 90 с".into()))??;
     let (saved, facts, forgotten) = apply(&store, &done.message.joined_text());

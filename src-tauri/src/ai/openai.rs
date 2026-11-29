@@ -48,6 +48,7 @@ pub fn http_client() -> reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_nodelay(true)
         .user_agent(concat!("JARVIS/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client"));
@@ -194,10 +195,63 @@ fn retryable(e: &AppError) -> bool {
     }
 }
 
+fn compact_text(s: &str, max_chars: usize) -> String {
+    let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        flat
+    } else {
+        let mut head: String = flat.chars().take(max_chars.saturating_sub(1)).collect();
+        head.push('…');
+        head
+    }
+}
+
+fn compact_schema(v: &Value, is_explain_card: bool) -> Value {
+    match v {
+        Value::Object(map) => {
+            let has_enum = map.contains_key("enum");
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, val) in map {
+                if matches!(
+                    k.as_str(),
+                    "additionalProperties" | "$schema" | "title" | "minimum" | "maximum" | "maxLength" | "default"
+                ) {
+                    continue;
+                }
+                if k == "required" && val.as_array().is_some_and(Vec::is_empty) {
+                    continue;
+                }
+                if k == "description" {
+                    if has_enum && !is_explain_card {
+                        continue;
+                    }
+                    if let Some(s) = val.as_str() {
+                        let cap = if is_explain_card && s.len() > 120 { 560 } else { 60 };
+                        let trimmed = compact_text(s, cap);
+                        if !trimmed.is_empty() {
+                            out.insert(k.clone(), Value::String(trimmed));
+                        }
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), compact_schema(val, is_explain_card));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(|x| compact_schema(x, is_explain_card)).collect()),
+        _ => v.clone(),
+    }
+}
+
 pub(crate) fn tool_wire_json(tools: &[ToolSpec]) -> Vec<Value> {
     tools
         .iter()
-        .map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.parameters } }))
+        .map(|t| {
+            let is_explain = t.name == "explain_card";
+            let desc = compact_text(&t.description, 96);
+            let params = compact_schema(&t.parameters, is_explain);
+            json!({ "type": "function", "function": { "name": t.name, "description": desc, "parameters": params } })
+        })
         .collect()
 }
 
@@ -560,14 +614,28 @@ impl OpenAiCompatible {
             })
             .collect();
 
-        tracing::debug!(
-            model = %self.model,
-            ms = started.elapsed().as_millis() as u64,
-            first_token_ms,
-            tools = tool_calls.len(),
-            ?usage,
-            "completion finished"
-        );
+        if let Some(u) = &usage {
+            let hit_pct = if u.prompt_tokens > 0 { (u.cached_tokens * 100) / u.prompt_tokens } else { 0 };
+            tracing::info!(
+                model = %self.model,
+                prompt = u.prompt_tokens,
+                cached = u.cached_tokens,
+                hit_pct,
+                completion = u.completion_tokens,
+                first_token_ms,
+                ms = started.elapsed().as_millis() as u64,
+                tools = tool_calls.len(),
+                "llm usage"
+            );
+        } else {
+            tracing::debug!(
+                model = %self.model,
+                ms = started.elapsed().as_millis() as u64,
+                first_token_ms,
+                tools = tool_calls.len(),
+                "completion finished"
+            );
+        }
 
         Ok(Completion {
             message: ChatMessage {
@@ -773,6 +841,54 @@ mod tests {
         );
         assert!(matches!(e, AppError::Unsupported(_)));
         assert!(e.to_string().contains("Модель для изображений"));
+    }
+
+    #[test]
+    fn tool_wire_json_strips_schema_noise_and_keeps_core_fields() {
+        let specs = vec![ToolSpec {
+            name: "sample".into(),
+            description: "  Line one\n   line two  ".into(),
+            parameters: json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "SampleArgs",
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "action": { "type": "string", "enum": ["a", "b"], "title": "Action", "description": "Pick a or b" },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5, "description": "How many items" },
+                    "label": { "type": "string", "maxLength": 40, "description": "Short label" }
+                },
+                "required": []
+            }),
+        }];
+        let wired = tool_wire_json(&specs);
+        let f = &wired[0]["function"];
+        assert_eq!(f["description"], "Line one line two");
+        let p = &f["parameters"];
+        assert!(p.get("additionalProperties").is_none());
+        assert!(p.get("$schema").is_none());
+        assert!(p.get("title").is_none());
+        assert!(p.get("required").is_none());
+        assert_eq!(p["properties"]["action"]["enum"], json!(["a", "b"]));
+        assert!(p["properties"]["action"].get("title").is_none());
+        assert!(p["properties"]["action"].get("description").is_none());
+        assert!(p["properties"]["count"].get("minimum").is_none());
+        assert!(p["properties"]["count"].get("maximum").is_none());
+        assert!(p["properties"]["count"].get("default").is_none());
+        assert_eq!(p["properties"]["count"]["description"], "How many items");
+        assert!(p["properties"]["label"].get("maxLength").is_none());
+        assert_eq!(p["properties"]["label"]["description"], "Short label");
+
+        let blocks_desc = "1-4 blocks: ".to_string() + &"a".repeat(250);
+        let explain = vec![ToolSpec {
+            name: "explain_card".into(),
+            description: "Show card".into(),
+            parameters: json!({ "type": "object", "properties": { "blocks": { "type": "array", "description": blocks_desc } } }),
+        }];
+        let wired_explain = tool_wire_json(&explain);
+        let got_blocks = wired_explain[0]["function"]["parameters"]["properties"]["blocks"]["description"].as_str().unwrap();
+        assert!(got_blocks.len() > 200);
+        assert!(!got_blocks.ends_with('…'));
     }
 }
 

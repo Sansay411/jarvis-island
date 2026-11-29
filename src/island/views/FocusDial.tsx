@@ -7,8 +7,6 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEven
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
 import { FlipNumber } from "./FocusDeck";
 
-const TICKS = 60;
-
 export function FocusDial({
   size = 104,
   fraction,
@@ -72,7 +70,6 @@ export function FocusDial({
   const r = c - 16;
   const len = 2 * Math.PI * r;
   const f = Math.min(1, Math.max(0, fraction));
-  const lit = Math.max(0, Math.min(TICKS, Math.round(minutes)));
 
   // Ripple once each time a session starts.
   const startKey = useRef(0);
@@ -113,23 +110,6 @@ export function FocusDial({
       <span className="focus-dial-glow" aria-hidden="true" />
 
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="focus-dial-svg" aria-hidden="true">
-        {Array.from({ length: TICKS }, (_, i) => {
-          const a = (i / TICKS) * Math.PI * 2;
-          const major = i % 5 === 0;
-          const r1 = c - (major ? 9 : 7);
-          const r2 = c - 3;
-          return (
-            <line
-              key={i}
-              x1={c + Math.cos(a) * r1}
-              y1={c + Math.sin(a) * r1}
-              x2={c + Math.cos(a) * r2}
-              y2={c + Math.sin(a) * r2}
-              className={`focus-tick${i < lit ? " is-lit" : ""}${major ? " is-major" : ""}`}
-              style={{ transitionDelay: reduced || turning ? "0ms" : `${i * 7}ms` }}
-            />
-          );
-        })}
         <circle cx={c} cy={c} r={r} strokeWidth={stroke} className="focus-dial-track" />
         <circle
           cx={c}

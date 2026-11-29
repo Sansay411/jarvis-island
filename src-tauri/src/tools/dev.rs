@@ -646,8 +646,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "dev_tools_status",
-            description: "Check which developer tools are installed and their versions: VS Code, Claude Code CLI, \
-                OpenAI Codex CLI, git, Windows Terminal.",
+            description: "Check installed dev tools & versions (VS Code, Claude Code, Codex, git, Terminal).",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Проверить инструменты разработчика".into(),
@@ -657,9 +656,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "projects_list",
-            description: "List the user's code projects: folders from settings, VS Code's recently opened folders \
-                (most recent first) and git repositories in common locations. Use it to resolve \"my project\" / \
-                \"my last project\". Ask the user if several candidates fit.",
+            description: "List user code projects (settings roots, recent VS Code folders, git repos).",
             schema: object(json!({ "query": { "type": "string" } }), &[]),
             risk: low,
             title: |_| "Найти проекты".into(),
@@ -669,8 +666,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "vscode_open",
-            description: "Open a folder or file in Visual Studio Code (reusing the current window unless new_window) \
-                and verify that a VS Code window for it appears. `line` jumps to a line in a file.",
+            description: "Open folder or file in VS Code (optional `line`, `new_window`).",
             schema: object(
                 json!({ "path": { "type": "string" }, "line": { "type": "integer" }, "new_window": { "type": "boolean" } }),
                 &["path"],
@@ -683,11 +679,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "coding_agent_run",
-            description: "Run Claude Code (agent=claude) or OpenAI Codex (agent=codex) non-interactively in a project \
-                folder with a task written for that agent. mode=review (default) is read-only (analysis, \
-                architecture review, explaining code); mode=edit lets it modify files. Runs as a background job: \
-                returns quickly with a job id while it keeps working; the final result is posted to the chat \
-                automatically. Write the task in the user's language with full context.",
+            description: "Run Claude Code or Codex in a project folder in background (mode='review' read-only or 'edit'). Posts result to chat on finish.",
             schema: object(
                 json!({
                     "agent": { "type": "string", "enum": ["claude", "codex"] },
@@ -730,8 +722,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "terminal_open",
-            description: "Open Windows Terminal (or PowerShell) in a folder, optionally running a command there \
-                visibly for the user. For commands whose output you need, use shell_run instead.",
+            description: "Open visible Windows Terminal/PowerShell in `cwd` (use shell_run if you need output).",
             schema: object(json!({ "cwd": { "type": "string" }, "command": { "type": "string" } }), &[]),
             risk: terminal_risk,
             title: |a| format!("Терминал в {}", Path::new(str_arg(a, "cwd")).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "домашней папке".into())),

@@ -51,6 +51,8 @@ pub fn media_failure(data: &Value) -> String {
 /// What a whole utterance asks for when no model is needed.
 pub enum Fast {
     Call(ToolCall),
+    /// Instant zero-token local answer (e.g. current time/date).
+    Reply(String),
     /// Small talk («спасибо», «привет»): the face reacts at once with this
     /// emote, the model answers in character (a phrasebook sounded canned).
     SmallTalk(&'static str),
@@ -153,6 +155,9 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
     let question = text.trim().ends_with('?');
     let owned = bare(text);
     let s = owned.as_str();
+    if let Some(reply) = local_time_or_date(s, chrono::Local::now().naive_local()) {
+        return Some(Fast::Reply(reply));
+    }
     if let Some(emote) = small_talk(s) {
         return Some(Fast::SmallTalk(emote));
     }
@@ -163,6 +168,23 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
         return Some(Fast::Call(call("media_control", json!({ "action": "status" }))));
     }
     tool_command(s, question).map(Fast::Call)
+}
+
+fn local_time_or_date(s: &str, now: chrono::NaiveDateTime) -> Option<String> {
+    use chrono::{Datelike, Timelike};
+    match s {
+        "сколько времени" | "который час" | "сколько сейчас времени" | "текущее время" => {
+            Some(format!("Сейчас {:02}:{:02}.", now.hour(), now.minute()))
+        }
+        "какое сегодня число" | "какая сегодня дата" | "какой сегодня день" | "какой сегодня день недели" => {
+            const DAYS: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+            const MONTHS: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+            let wd = DAYS[now.weekday().num_days_from_monday() as usize];
+            let m = MONTHS[now.month0() as usize];
+            Some(format!("Сегодня {wd}, {} {m}.", now.day()))
+        }
+        _ => None,
+    }
 }
 
 /// The player action a whole utterance asks for, if that is all it asks
@@ -258,6 +280,9 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
     let read_only = match s {
         "какая громкость" | "какая сейчас громкость" | "покажи громкость" | "проверь громкость" => Some(("system_volume",json!({"action":"get"}))),
         "какая яркость" | "покажи яркость" => Some(("display_brightness",json!({}))),
+        "погода" | "какая погода" | "погода сегодня" | "какая погода сегодня" | "что по погоде" => Some(("weather", json!({}))),
+        "погода завтра" | "какая погода завтра" | "погода на завтра" => Some(("weather", json!({"day":"tomorrow"}))),
+        "загрузка пк" | "состояние пк" | "нагрузка на пк" | "как компьютер" | "как пк" => Some(("system_diagnostics", json!({}))),
         "сколько заряда у наушников" | "сколько заряда в наушниках" | "сколько заряда на наушниках" | "какой заряд у наушников"
         | "какой заряд наушников" | "заряд наушников" | "сколько процентов у наушников" | "сколько процентов на наушниках"
         | "сколько процентов в наушниках" | "батарея наушников" | "сколько зарядки у наушников" | "сколько зарядки в наушниках"
@@ -280,6 +305,9 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
         "сделай чуть громче" | "сделай чуть погромче" | "сделай немного погромче" | "чуть громче" | "чуть погромче" | "немного громче" | "немного погромче" => Some(("system_volume",json!({"action":"change","delta":5}))),
         "открой калькулятор" => Some(("app_launch", json!({"query":"Калькулятор"}))),
         "открой блокнот" => Some(("app_launch", json!({"query":"Блокнот"}))),
+        "яркость на максимум" | "максимальная яркость" => Some(("display_brightness", json!({"percent":100}))),
+        "яркость на минимум" | "минимальная яркость" => Some(("display_brightness", json!({"percent":10}))),
+        "перезагрузка" | "открой перезагрузку" => Some(("growth", json!({"action":"reset"}))),
         _ => None,
     };
     if let Some((name, args)) = exact { return Some(call(name, args)); }
@@ -517,11 +545,24 @@ mod tests {
             ("Стоп фокус", "focus_session", json!({"action":"cancel"})),
             ("Пауза фокуса", "focus_session", json!({"action":"pause"})),
             ("Продолжи фокус", "focus_session", json!({"action":"resume"})),
+            ("Какая погода?", "weather", json!({})),
+            ("Погода на завтра?", "weather", json!({"day":"tomorrow"})),
+            ("Состояние ПК", "system_diagnostics", json!({})),
+            ("Яркость на максимум", "display_brightness", json!({"percent":100})),
+            ("Открой перезагрузку", "growth", json!({"action":"reset"})),
         ] {
             let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
             assert_eq!(call.name, tool);
             assert_eq!(serde_json::from_str::<Value>(&call.arguments).unwrap(), args);
         }
+    }
+
+    #[test]
+    fn time_and_date_answer_locally_without_tokens() {
+        let dt = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap().and_hms_opt(19, 5, 0).unwrap();
+        assert_eq!(local_time_or_date("сколько времени", dt).as_deref(), Some("Сейчас 19:05."));
+        assert_eq!(local_time_or_date("какое сегодня число", dt).as_deref(), Some("Сегодня воскресенье, 29 ноября."));
+        assert!(matches!(command("Который час?"), Some(Fast::Reply(_))));
     }
 
     #[test]

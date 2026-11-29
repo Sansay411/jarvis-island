@@ -133,17 +133,31 @@ export function WeekCalendar() {
   return (
     <div className="week-cal">
       <div className="week-cal-head">
-        <button
-          type="button"
-          className="week-month-btn"
-          title="Вернуться к сегодня"
-          onClick={() => {
-            setWeekOffset(0);
-            setSelectedIso(todayIso);
-          }}
-        >
-          {monthLabel}
-        </button>
+        <div className="week-head-left">
+          <button
+            type="button"
+            className="week-month-btn"
+            title="Вернуться к сегодня"
+            onClick={() => {
+              setWeekOffset(0);
+              setSelectedIso(todayIso);
+            }}
+          >
+            {monthLabel}
+          </button>
+          <button
+            type="button"
+            className="week-planner-btn"
+            aria-label="Открыть планировщик"
+            title="Открыть планировщик"
+            onClick={() => {
+              if (isTauri()) void invoke("planner_open", { date: selectedIso });
+              else window.open("/qa/planner.html?plan=1", "_blank");
+            }}
+          >
+            <Icon name="calendar" size={12} />
+          </button>
+        </div>
 
         <div className="week-strip" role="tablist" aria-label="Дни недели">
           <button

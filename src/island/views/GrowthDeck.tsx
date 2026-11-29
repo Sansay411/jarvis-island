@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "../../ui/Icon";
+import { isTauri } from "../../lib/ipc";
 import { useIsland } from "../../store/island";
 import { emote } from "../../store/emote";
 import { daysRu, mentorIpc, minutesRu, useMentor, type FeedCard, type ResetScreen } from "../../store/mentor";
@@ -13,9 +14,8 @@ const WD = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 
 const QUICK: Array<{ id: "card" | ResetScreen; label: string; icon: IconName }> = [
   { id: "card", label: "Карточка", icon: "cards" },
+  { id: "games", label: "Игры", icon: "gamepad" },
   { id: "workout", label: "Разминка", icon: "dumbbell" },
-  { id: "breath", label: "Дыхание", icon: "wind" },
-  { id: "step", label: "Шаг по проекту", icon: "rocket" },
 ];
 
 const TRACK: Record<string, { label: string; icon: IconName }> = {
@@ -206,7 +206,8 @@ export function GrowthDeck() {
 
   const quick = (id: (typeof QUICK)[number]["id"]) => {
     if (id === "card") setIsland({ growthCard: true });
-    else void mentorIpc.openReset(id);
+    else if (isTauri()) void mentorIpc.openReset(id);
+    else window.open(`/qa/reset.html?screen=${id}`, "_blank");
   };
 
   return (

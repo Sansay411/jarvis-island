@@ -31,8 +31,8 @@ use crate::tools::{Registry, Risk, ToolCtx, ToolOutput};
 use events::{AgentEvent, EVT_AGENT};
 
 /// Messages of history sent to the model (older ones stay in SQLite).
-const HISTORY_WINDOW: usize = 48;
-const HISTORY_BLOCK: usize = 16;
+const HISTORY_WINDOW: usize = 24;
+const HISTORY_BLOCK: usize = 8;
 
 /// Result given to tool calls that never ran (the turn was cancelled or
 /// failed first), so the model does not take them for done — it once told
@@ -63,8 +63,44 @@ fn answer_dangling_calls(msgs: Vec<ChatMessage>) -> Vec<ChatMessage> {
     out
 }
 /// Tool results larger than this are cut before going back to the model.
-const MAX_TOOL_RESULT: usize = 14_000;
+const MAX_TOOL_RESULT: usize = 5_000;
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Shrinks a finished turn in RAM so subsequent turns keep a compact, cache-stable
+/// prefix: strips images from past messages (preventing vision token bleed and
+/// accidental vision-model routing) and collapses large tool JSON payloads into
+/// `{ok, summary}` (SQLite keeps the full history for UI display).
+fn compact_completed_turn(history: &mut [ChatMessage], from: usize) {
+    let start = from.min(history.len());
+    for msg in &mut history[start..] {
+        if msg.has_images() {
+            msg.parts.retain(|p| matches!(p, Part::Text { .. }));
+            let has_text = msg.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.trim().is_empty()));
+            let marker = if has_text { " [изображение опущено]" } else { " [изображение]" };
+            msg.parts.push(Part::Text { text: marker.into() });
+        }
+        if msg.role == Role::Tool {
+            let text = msg.joined_text();
+            if text.len() > 320 {
+                if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                    let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                    let mut compact = json!({
+                        "ok": ok,
+                        "summary": v.get("summary").and_then(Value::as_str).unwrap_or("")
+                    });
+                    if !ok {
+                        if let Some(err) = v.get("error").and_then(Value::as_str) {
+                            compact["error"] = Value::String(truncate_chars(err, 180));
+                        }
+                    }
+                    msg.parts = vec![Part::Text { text: compact.to_string() }];
+                } else {
+                    msg.parts = vec![Part::Text { text: truncate_chars(&text, 240) }];
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -716,7 +752,7 @@ impl Agent {
     }
 
     /// History window for the model: starts at a user message (never at an
-    /// orphaned tool result) and keeps images only in the newest message.
+    /// orphaned tool result) and keeps images only in the current turn.
     /// `turn_context` is attached to the request that started the turn, so
     /// everything before it — system prompt and history — stays the same
     /// prefix from step to step and turn to turn, and the provider's cache
@@ -730,10 +766,14 @@ impl Agent {
         while start < h.len() && h[start].role != Role::User {
             start += 1;
         }
+        let current_turn_start = h
+            .iter()
+            .rposition(|m| m.role == Role::User && !m.joined_text().starts_with("[tool-image]"))
+            .unwrap_or(h.len());
         let keep_imgs: Vec<usize> = h
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.has_images())
+            .filter(|(idx, m)| *idx >= current_turn_start && m.has_images())
             .map(|(idx, _)| idx)
             .collect();
         let keep_tail: Vec<usize> = keep_imgs.into_iter().rev().take(2).collect();
@@ -865,6 +905,14 @@ impl Agent {
         };
         let (pending, pending_msgs, waiter) = {
             let mut i = self.inner.lock();
+            if !ignored {
+                let turn_start = i
+                    .history
+                    .iter()
+                    .rposition(|m| m.role == Role::User && !m.joined_text().starts_with("[tool-image]"))
+                    .unwrap_or(0);
+                compact_completed_turn(&mut i.history, turn_start);
+            }
             i.active = None;
             i.confirms.clear();
             (std::mem::take(&mut i.pending_reports), std::mem::take(&mut i.pending_messages), i.waiters.remove(&turn.id))
@@ -889,10 +937,6 @@ impl Agent {
     async fn turn_loop(&self, turn: &Turn, conversation_id: &str, client: &OpenAiCompatible, steps: &mut u32) -> AppResult<bool> {
         let mut specs = self.registry.specs();
         if !client.supports_web() { specs.retain(|s| !matches!(s.name.as_str(), "web_search" | "web_fetch")); }
-        // A spoken turn is already said aloud by the voice pipeline; a second
-        // speaker (`speak_aloud` plays on its own output) made two voices talk
-        // at once (log 2026-11-18 16:03:55).
-        if turn.voice { specs.retain(|s| s.name != "speak_aloud"); }
         let local_probe = self
             .probe_local_model(&turn.settings.provider.preset, &client.base_url, &client.model)
             .await;
@@ -933,7 +977,7 @@ impl Agent {
         if let Some(line) = home.as_ref().and_then(|h| crate::mcp::home::now_block(h, chrono::Utc::now())) {
             extra.push_str(&line);
         }
-        let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra);
+        let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra, turn.voice);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
         let vision_model = turn.settings.provider.vision_model.trim().to_string();
         let persist = turn.settings.privacy.store_history;
@@ -945,56 +989,67 @@ impl Agent {
         // so cancellation, verification, events and risk policy stay intact.
         if turn.attachments.is_empty() && turn.area.is_none() {
             let text = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
-            // Small talk: the face reacts at once, the model answers in
-            // character (heard without the name, it also decides whether the
-            // words were for JARVIS at all).
-            if let Some(fast::Fast::SmallTalk(emote)) = fast::command(&text).filter(|_| !turn.heard.may_be_silent()) {
-                let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
-            }
-            if let Some(fast::Fast::Call(call)) = fast::command(&text) {
-                *steps += 1;
-                let mut request = ChatMessage::text(Role::Assistant, "");
-                request.tool_calls.push(call.clone());
-                self.push_history(conversation_id, request, None, None, persist);
-                self.emit(AgentEvent::Phase { turn_id:turn.id.clone(), phase:"acting" });
-                let results = self.execute_calls(turn, &[call]).await?;
-                self.learn_from(turn, &text, &mut failed, &results);
-                for (call, result) in results {
-                    let title = self.title_for(&call);
-                    let output = match result {
-                        Ok(out) => out,
-                        Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                        Err(e) => ToolOutput::fail(e.to_string(), json!({})),
-                    };
-                    let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
-                    self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
-                    // A player that is not open or did not react: nothing for
-                    // the model to recover — it would open a music site.
-                    let answer = if output.ok {
-                        Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
-                    } else if call.name == "media_control" {
-                        Some(fast::media_failure(&output.data))
-                    } else {
-                        None
-                    };
-                    if let Some(answer) = answer {
-                        // A player command that worked is its own answer: the music
-                        // stops or goes on. Saying so over it only delayed the next
-                        // command (heard live 2026-11-21: 1–2.5 s of «Играет …»).
-                        // The chat still shows the line.
-                        let action = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.get("action")?.as_str().map(str::to_string));
-                        let quiet = output.ok && call.name == "media_control" && action.as_deref() != Some("status");
-                        if let Some(tx) = turn.deltas.as_ref().filter(|_| !quiet) { let _ = tx.send(answer.clone()); }
-                        self.emit(AgentEvent::TextDelta { turn_id:turn.id.clone(),text:answer.clone() });
-                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant,answer), None,None,persist);
+            if let Some(cmd) = fast::command(&text) {
+                match cmd {
+                    fast::Fast::Reply(answer) if !turn.heard.may_be_silent() => {
+                        if let Some(tx) = &turn.deltas {
+                            let _ = tx.send(answer.clone());
+                        }
+                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
                         return Ok(false);
                     }
-                    // Let the model recover from a failed native action.
+                    fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
+                        let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
+                        return self.run_smalltalk_turn(turn, conversation_id, client, steps).await;
+                    }
+                    fast::Fast::Call(call) => {
+                        *steps += 1;
+                        let mut request = ChatMessage::text(Role::Assistant, "");
+                        request.tool_calls.push(call.clone());
+                        self.push_history(conversation_id, request, None, None, persist);
+                        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
+                        let results = self.execute_calls(turn, &[call]).await?;
+                        self.learn_from(turn, &text, &mut failed, &results);
+                        for (call, result) in results {
+                            let title = self.title_for(&call);
+                            let output = match result {
+                                Ok(out) => out,
+                                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                                Err(e) => ToolOutput::fail(e.to_string(), json!({})),
+                            };
+                            let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
+                            self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
+                            // A player that is not open or did not react: nothing for
+                            // the model to recover — it would open a music site.
+                            let answer = if output.ok {
+                                Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
+                            } else if call.name == "media_control" {
+                                Some(fast::media_failure(&output.data))
+                            } else {
+                                None
+                            };
+                            if let Some(answer) = answer {
+                                // A player command that worked is its own answer: the music
+                                // stops or goes on. Saying so over it only delayed the next
+                                // command (heard live 2026-11-21: 1–2.5 s of «Играет …»).
+                                // The chat still shows the line.
+                                let action = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.get("action")?.as_str().map(str::to_string));
+                                let quiet = output.ok && call.name == "media_control" && action.as_deref() != Some("status");
+                                if let Some(tx) = turn.deltas.as_ref().filter(|_| !quiet) { let _ = tx.send(answer.clone()); }
+                                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                                return Ok(false);
+                            }
+                            // Let the model recover from a failed native action.
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         let max_steps = turn.settings.agent.max_steps.max(1);
-        let build_system = || {
+        let system = {
             let st = self.state();
             let memories = st.store.memories().unwrap_or_default();
             let lessons = if turn.settings.agent.self_learning { crate::learn::cached() } else { Vec::new() };
@@ -1008,7 +1063,6 @@ impl Agent {
                 voice: turn.voice,
             })
         };
-        let mut system = build_system();
         let mut call_counts: HashMap<(String, String), u32> = HashMap::new();
         let mut last_failed: Option<(String, String)> = None;
 
@@ -1059,8 +1113,15 @@ impl Agent {
             let deltas = turn.deltas.clone();
             // Only the first answer of an ambient turn may be silence.
             let mut gate = (turn.heard.may_be_silent() && *steps == 1).then(SilenceGate::default);
+            let max_out = if wrapping_up {
+                Some(600)
+            } else if turn.voice {
+                Some(1024)
+            } else {
+                Some(2560)
+            };
             let completion = match model
-                .complete(&messages, active_specs, &turn.cancel, None, move |d| match d {
+                .complete(&messages, active_specs, &turn.cancel, max_out, move |d| match d {
                     StreamDelta::Text(t) => {
                         let t = match gate.as_mut() {
                             Some(g) => g.push(&t),
@@ -1115,12 +1176,8 @@ impl Agent {
 
             let results = self.execute_calls(turn, &calls).await?;
             self.learn_from(turn, &request, &mut failed, &results);
-            let mut rebuild_prompt = false;
             let mut images = Vec::new();
             for (call, res) in &results {
-                if matches!(call.name.as_str(), "memory_save" | "memory_forget" | "learn" | "persona_set" | "skill_save" | "skill_delete") {
-                    rebuild_prompt = true;
-                }
                 let key = (call.name.clone(), call.arguments.clone());
                 let repeat_count = {
                     let entry = call_counts.entry(key.clone()).or_insert(0);
@@ -1155,9 +1212,6 @@ impl Agent {
                 };
                 self.push_history(conversation_id, ChatMessage::tool_result(&call.id, content), Some(&title), Some(ok), persist);
             }
-            if rebuild_prompt {
-                system = build_system();
-            }
 
             if !images.is_empty() {
                 let mut parts = vec![Part::Text { text: "[tool-image] Изображения, полученные инструментами на этом шаге:".into() }];
@@ -1177,6 +1231,69 @@ impl Agent {
             // whether the request needs more steps ("open X *and* compute Y").
             // The UI already shows each verified result the moment it lands.
         }
+    }
+
+    /// Ultra-fast, low-token path for greetings/thanks/small talk (~300 tokens,
+    /// zero tool schemas, capped output).
+    async fn run_smalltalk_turn(
+        &self,
+        turn: &Turn,
+        conversation_id: &str,
+        client: &OpenAiCompatible,
+        steps: &mut u32,
+    ) -> AppResult<bool> {
+        *steps += 1;
+        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "thinking" });
+
+        let mut tail: Vec<ChatMessage> = {
+            let i = self.inner.lock();
+            i.history
+                .iter()
+                .rev()
+                .filter(|m| match m.role {
+                    Role::User => !m.joined_text().starts_with("[tool-image]") && !m.joined_text().trim().is_empty(),
+                    Role::Assistant => m.tool_calls.is_empty() && !m.joined_text().trim().is_empty(),
+                    _ => false,
+                })
+                .take(6)
+                .cloned()
+                .collect()
+        };
+        tail.reverse();
+        while tail.first().is_some_and(|m| m.role != Role::User) {
+            tail.remove(0);
+        }
+        if let Some(last) = tail.last_mut().filter(|m| m.role == Role::User) {
+            let now = chrono::Local::now().format("%H:%M");
+            last.parts = vec![Part::Text { text: format!("{}\n\n[Время: {now}]", last.joined_text()) }];
+        }
+        let mut messages = Vec::with_capacity(tail.len() + 1);
+        messages.push(ChatMessage::text(Role::System, prompt::smalltalk_system_prompt(&turn.settings, turn.voice)));
+        messages.extend(tail);
+
+        let turn_id = turn.id.clone();
+        let app = self.app.clone();
+        let deltas = turn.deltas.clone();
+        let completion = client
+            .complete(&messages, &[], &turn.cancel, Some(220), move |d| match d {
+                StreamDelta::Text(t) => {
+                    if t.is_empty() {
+                        return;
+                    }
+                    if let Some(tx) = &deltas {
+                        let _ = tx.send(t.clone());
+                    }
+                    let _ = app.emit(EVT_AGENT, AgentEvent::TextDelta { turn_id: turn_id.clone(), text: t });
+                }
+                StreamDelta::Waiting(seconds) => {
+                    let _ = app.emit(EVT_AGENT, AgentEvent::Waiting { turn_id: turn_id.clone(), seconds });
+                }
+                StreamDelta::ToolCallStarted { .. } => {}
+            })
+            .await?;
+
+        self.push_history(conversation_id, completion.message, None, None, turn.settings.privacy.store_history);
+        Ok(false)
     }
 
     fn title_for(&self, call: &ToolCall) -> String {
@@ -1520,9 +1637,14 @@ impl Agent {
             }),
         };
         let started = Instant::now();
-        let res = match resolution {
-            Ok(()) => self.registry.run(&call.name, ctx, args).await,
-            Err(e) => Err(e),
+        // Spoken turns are already read aloud by the voice pipeline; avoid double playback.
+        let res = if turn.voice && call.name == "speak_aloud" {
+            Ok(ToolOutput::ok("Голосовой ответ уже озвучивается — просто напиши текст.", json!({})))
+        } else {
+            match resolution {
+                Ok(()) => self.registry.run(&call.name, ctx, args).await,
+                Err(e) => Err(e),
+            }
         };
         tracing::info!(tool = %call.name, ms = started.elapsed().as_millis() as u64, ok = res.as_ref().map(|o| o.ok).unwrap_or(false), "tool finished");
 
@@ -1643,5 +1765,33 @@ mod tests {
         assert!(msg.joined_text().contains("640×320"));
         assert!(msg.joined_text().contains("VS Code"));
         assert!(msg.parts.iter().any(|p| matches!(p, crate::ai::types::Part::Image { data_url } if data_url == "data:image/jpeg;base64,AAAA")));
+    }
+
+    #[test]
+    fn compact_completed_turn_strips_images_and_shrinks_large_tool_outputs() {
+        let long_data = "x".repeat(600);
+        let mut history = vec![
+            ChatMessage {
+                role: Role::User,
+                parts: vec![
+                    crate::ai::types::Part::Text { text: "что тут?".into() },
+                    crate::ai::types::Part::Image { data_url: "data:image/png;base64,AAAA".into() },
+                ],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ChatMessage::tool_result("c1", serde_json::json!({ "ok": true, "summary": "Найдено 12 файлов", "data": { "blob": long_data } }).to_string()),
+            ChatMessage::tool_result("c2", serde_json::json!({ "ok": true, "summary": "Коротко" }).to_string()),
+            ChatMessage::text(Role::Assistant, "Вот результат."),
+        ];
+        super::compact_completed_turn(&mut history, 0);
+        assert!(!history[0].has_images());
+        assert!(history[0].joined_text().contains("[изображение опущено]"));
+        let c1: serde_json::Value = serde_json::from_str(&history[1].joined_text()).unwrap();
+        assert_eq!(c1["ok"], true);
+        assert_eq!(c1["summary"], "Найдено 12 файлов");
+        assert!(c1.get("data").is_none());
+        assert!(history[2].joined_text().contains("Коротко"));
+        assert_eq!(history[3].joined_text(), "Вот результат.");
     }
 }

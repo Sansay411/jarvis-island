@@ -659,14 +659,14 @@ async fn guide_step(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
 fn element_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Preferred: locate a live control via Windows UI Automation in the foreground window (or named `window`). Pass `name` / `control_type` / `automation_id`, or `snapshot_id` + `element_id` from a recent ui_inspect.",
+        "description": "Locate UIA control in foreground/`window`",
         "properties": {
-            "name": { "type": "string", "description": "Visible control label/name" },
-            "control_type": { "type": "string", "description": "Control role, e.g. button, menuitem, tabitem, edit, link, checkbox" },
-            "automation_id": { "type": "string", "description": "UIA AutomationId if known" },
-            "snapshot_id": { "type": "integer", "description": "Snapshot ID from ui_inspect" },
-            "element_id": { "type": "integer", "description": "Element [id] from ui_inspect" },
-            "window": { "type": "string", "description": "Optional window title/process substring" }
+            "name": { "type": "string", "description": "Control label" },
+            "control_type": { "type": "string", "description": "button, menuitem, edit, link" },
+            "automation_id": { "type": "string" },
+            "snapshot_id": { "type": "integer" },
+            "element_id": { "type": "integer" },
+            "window": { "type": "string" }
         },
         "additionalProperties": false
     })
@@ -676,21 +676,18 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "screen_point",
-            description: "Highlight a control or area on the user's real screen with a glowing amber ring, arrow and optional \
-                label for N seconds (default 8 s). Use for «покажи где…» / «где кнопка…». Prefer `element` (UIA lookup \
-                in the foreground window — exact at any DPI); fall back to `x, y` (and optional `w, h`) in the last \
-                screenshot (`space=\"image\"`, pass `capture_id`) or physical screen pixels (`space=\"screen\"`).",
+            description: "Highlight UI control/area on screen with ring/arrow/label (default 8s).",
             schema: object(
                 json!({
                     "element": element_schema(),
-                    "x": { "type": "number", "description": "Top-left X when w/h given, or center X for a point" },
-                    "y": { "type": "number", "description": "Top-left Y when w/h given, or center Y for a point" },
-                    "w": { "type": "number", "description": "Optional box width" },
-                    "h": { "type": "number", "description": "Optional box height" },
+                    "x": { "type": "number", "description": "X (left if w/h, else center)" },
+                    "y": { "type": "number", "description": "Y (top if w/h, else center)" },
+                    "w": { "type": "number", "description": "Box width" },
+                    "h": { "type": "number", "description": "Box height" },
                     "space": { "type": "string", "enum": ["image", "screen"] },
                     "capture_id": { "type": "integer" },
-                    "label": { "type": "string", "description": "Short Russian tag near the ring" },
-                    "caption": { "type": "string", "description": "Optional explanation pill" },
+                    "label": { "type": "string", "description": "Short Russian tag" },
+                    "caption": { "type": "string", "description": "Explanation pill" },
                     "arrow": { "type": "boolean", "default": true },
                     "tone": { "type": "string", "enum": ["amber", "ok", "warn", "danger"] },
                     "seconds": { "type": "number", "minimum": 1, "maximum": 60 },
@@ -725,12 +722,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "guide_step",
-            description: "Interactive teach mode («научи меня» / «как сделать…»): highlight one control with a ring, arrow \
-                and caption («Шаг N из M · …»), speak the instruction if voice replies are on, and when wait=\"click\" \
-                (default) wait for the user's own left click there (Esc cancels, ~120 s timeout). Never clicks for the \
-                user. Prefer `element` (UIA lookup) over screenshot coords. After `status: \"clicked\"`, re-inspect the \
-                window before calling the next guide_step because menus/dialogs appear after clicks. When step==total \
-                (or done=true), shows «Готово» and clears.",
+            description: "Interactive teach mode: highlight one control («Шаг N из M · …»), wait for user's click (wait='click'), re-inspect UI after clicked, finish on step==total or done=true.",
             schema: object(
                 json!({
                     "text": { "type": "string", "description": "Short Russian instruction for this step" },

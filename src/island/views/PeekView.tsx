@@ -24,7 +24,6 @@ import { ActivityDeck } from "./ActivityDeck";
 import { AgentMissionBar } from "./AgentMissionBar";
 import { HeadsetChip, SoundDeck } from "./SoundDeck";
 import { GrowthDeck } from "./GrowthDeck";
-import { invoke } from "@tauri-apps/api/core";
 import { deg, useWeather } from "../../store/weather";
 import { WeatherGlyph } from "../../ui/WeatherGlyph";
 
@@ -86,10 +85,7 @@ export function PeekView() {
 
   // The cover lights the whole opened island from the left — behind the tabs
   // too — and fades out before the calendar. Only on `Обзор` with music.
-  const art = useSystem((s) =>
-    media && s.artwork && s.artwork.trackKey === media.trackKey ? s.artwork.dataUrl : null,
-  );
-  const ambient = withMedia && art && !showFocusBanner && peekDeck === "nook";
+  const ambient = withMedia && !showFocusBanner && peekDeck === "nook";
 
   return (
     <div className="view view-peek" onWheel={onWheel}>
@@ -102,20 +98,8 @@ export function PeekView() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
           >
-            <AnimatePresence initial={false}>
-              <motion.img
-                key={media?.trackKey}
-                src={art}
-                alt=""
-                draggable={false}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.9 }}
-              />
-            </AnimatePresence>
             <span className="peek-ambient-pool" />
             <span className="peek-ambient-veil" />
           </motion.div>
@@ -172,29 +156,6 @@ export function PeekView() {
           ) : null}
 
           <HeadsetChip />
-
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            aria-label="Игры"
-            title="Игры в «Перезагрузке»"
-            onClick={() => {
-              if (isTauri()) void invoke("mentor_open_reset", { screen: "games", game: null });
-              else window.open("/qa/reset.html?screen=games", "_blank");
-            }}
-          >
-            <Icon name="gamepad" size={14} />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            aria-label="Календарь"
-            title="Планировщик"
-            onClick={() => isTauri() && void invoke("planner_open", { date: null })}
-          >
-            <Icon name="calendar" size={14} />
-          </button>
 
           <button
             type="button"

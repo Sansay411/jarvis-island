@@ -224,13 +224,12 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "system_volume",
-            description: "Read or change the master output volume of the default Windows audio device (Core Audio). \
-                Returns the verified level read back after the change.",
+            description: "Read or change master Windows audio volume.",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["get", "set", "change", "mute", "unmute"] },
-                    "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Target level for action=set" },
-                    "delta": { "type": "integer", "minimum": -100, "maximum": 100, "description": "Relative change for action=change" }
+                    "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Target for set" },
+                    "delta": { "type": "integer", "minimum": -100, "maximum": 100, "description": "Delta for change" }
                 }),
                 &["action"],
             ),
@@ -242,8 +241,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_volume",
-            description: "List per-application audio sessions, or set one application's volume. \
-                `process` is the executable name, e.g. \"spotify.exe\" or \"chrome\". Omit percent to list sessions.",
+            description: "List audio sessions or set volume for `process` (e.g. \"spotify.exe\").",
             schema: object(
                 json!({
                     "process": { "type": "string" },
@@ -262,12 +260,11 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "display_brightness",
-            description: "Read or set display brightness. Internal laptop panels use WMI, external monitors DDC/CI. \
-                Without `display` the level is applied to every supported display. Omit percent to read.",
+            description: "Read or set display brightness (all displays if `display` omitted; read if `percent` omitted).",
             schema: object(
                 json!({
                     "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
-                    "display": { "type": "string", "description": "Display id from a previous read (wmi:... or ddc:...)" }
+                    "display": { "type": "string", "description": "Display id (wmi:... or ddc:...)" }
                 }),
                 &[],
             ),
@@ -282,8 +279,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "media_control",
-            description: "Control the current media session (Spotify, browser video, Media Player, etc.) through \
-                Windows media transport controls, or read what is playing with action=status.",
+            description: "Control Windows media session or read status.",
             schema: object(
                 json!({ "action": { "type": "string", "enum": ["status", "play_pause", "play", "pause", "next", "previous", "stop"] } }),
                 &["action"],
@@ -304,7 +300,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "bluetooth_battery",
-            description: "Battery of the user's Bluetooth devices: headphones (each AirPod and the case when known, charging, in ear, whether sound plays through them, minutes left at today's rate), keyboards, mice. Read-only.",
+            description: "Read battery of Bluetooth headphones/devices (each bud + case).",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Заряд наушников".into(),
@@ -314,9 +310,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "context_snapshot",
-            description: "Observe the desktop without a screenshot: local time, foreground window, recently used \
-                windows, media, volume and the user's standard folders. Use it to resolve references like \
-                \"this\", \"the last window\" or \"what am I doing\".",
+            description: "Read local time, foreground window, recent windows, media, volume and folders.",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Осмотреться".into(),
@@ -326,7 +320,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "wait",
-            description: "Wait (0.2–15 s) before verifying something that takes time. Every second here is a second the user waits: 0.5–1 s is enough after a click or a key; app_launch and open_target already wait for their window.",
+            description: "Pause 0.2–15 s before re-checking (prefer 0.5–1 s).",
             schema: object(json!({ "seconds": { "type": "number", "minimum": 0.2, "maximum": 15 } }), &["seconds"]),
             risk: low,
             title: |a| format!("Подождать {} с", a.get("seconds").and_then(Value::as_f64).unwrap_or(1.0)),

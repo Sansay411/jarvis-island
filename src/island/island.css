@@ -20,7 +20,7 @@
   position: absolute;
   top: 0;
   overflow: visible;
-  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36));
+  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
 }
 
 .island-clip {
@@ -868,17 +868,37 @@
   justify-content: space-between;
   gap: 6px;
 }
+.week-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
 .week-month-btn {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 650;
   letter-spacing: -0.02em;
   color: var(--text-1);
-  padding: 2px 3px;
+  padding: 2px 4px;
   border-radius: 5px;
-  transition: color var(--dur-fast) var(--ease-out);
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 .week-month-btn:hover {
-  color: var(--cobalt-hi);
+  color: var(--bone-hi);
+  background: rgba(255, 255, 255, 0.06);
+}
+.week-planner-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+.week-planner-btn:hover {
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.08);
 }
 .week-strip {
   display: flex;
@@ -2752,11 +2772,11 @@
 @keyframes word-in {
   from {
     opacity: 0;
-    filter: blur(4px);
+    transform: translateY(2px);
   }
   to {
     opacity: 1;
-    filter: blur(0);
+    transform: translateY(0);
   }
 }
 
@@ -3750,8 +3770,7 @@
    Nothing loops forever except the equalizer that was already there. */
 
 .stage.is-music .island-shape {
-  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36))
-    drop-shadow(0 6px 22px rgba(var(--art), 0.3));
+  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
 }
 
 .artwork-wrap .artwork {
@@ -3804,8 +3823,7 @@
 @keyframes art-swap {
   from {
     opacity: 0;
-    transform: scale(1.25);
-    filter: blur(8px);
+    transform: scale(1.08);
   }
 }
 
@@ -3889,8 +3907,7 @@
 @keyframes info-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
-    filter: blur(3px);
+    transform: translateY(5px);
   }
 }
 .nook-media.is-live .eq-bars.is-playing .eq-bar {
@@ -4188,7 +4205,7 @@
 
 /* The cover no longer floods the deck: a faint wash stays as a hint. */
 .stage.is-music .island-shape {
-  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.5)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36));
+  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
 }
 .peek-ambient img,
 .peek-ambient.is-playing img {
@@ -5494,4 +5511,61 @@ button.growth-week:hover .growth-day i {
 }
 .secret-save-btn:disabled {
   opacity: 0.42;
+}
+
+/* ---------- island polish pass: calmer hierarchy & GPU smoothness ---------- */
+.brow-split {
+  padding: 0 11px;
+}
+.deck-tab {
+  height: 25px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+.deck-tab-bg {
+  background: rgba(255, 255, 255, 0.095);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+.brow-right {
+  gap: 2px;
+}
+.brow-live-pill {
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.nook-hairline {
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.085) 25%, rgba(255, 255, 255, 0.085) 75%, transparent);
+}
+.agenda-row {
+  padding: 0 6px;
+}
+.agenda-row:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+.now-strip {
+  color: var(--text-2);
+}
+
+.growth-actions {
+  gap: 6px;
+}
+.growth-quick {
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+.growth-quick:hover {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.shelf-tile {
+  transition: transform 150ms var(--ease-out), box-shadow 150ms var(--ease-out), background 150ms var(--ease-out);
+  will-change: transform;
+}
+.shelf-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 8px 18px rgba(0, 0, 0, 0.42);
 }

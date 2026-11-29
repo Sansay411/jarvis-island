@@ -16,14 +16,13 @@ export function deckDirection(from: PeekDeck, to: PeekDeck): 1 | -1 | 0 {
   return b > a ? 1 : -1;
 }
 
-export const DECK_SPRING: Transition = { type: "spring", stiffness: 420, damping: 38 };
+export const DECK_SPRING: Transition = { type: "spring", stiffness: 480, damping: 38, mass: 0.7 };
 
-/** The new deck slides in from the side of the tab that was pressed and the
- *  old one leaves the other way, both through a light blur. */
+/** Pure GPU-composited slide + fade between decks (no expensive blur filter). */
 export const deckVariants: Variants = {
-  enter: (dir: number) => ({ x: 24 * dir, opacity: 0, filter: "blur(6px)" }),
-  center: { x: 0, opacity: 1, filter: "blur(0px)" },
-  exit: (dir: number) => ({ x: -24 * dir, opacity: 0, filter: "blur(6px)" }),
+  enter: (dir: number) => ({ x: 18 * dir, opacity: 0 }),
+  center: { x: 0, opacity: 1 },
+  exit: (dir: number) => ({ x: -18 * dir, opacity: 0 }),
 };
 
 /** Reduced-motion variant: a plain cross-fade. */

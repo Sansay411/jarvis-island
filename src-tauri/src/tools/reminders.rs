@@ -160,43 +160,30 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "reminder_create",
-            description: "Set a one-shot or repeating timer, reminder or scheduled action that fires on this PC (island alert, spoken if voice is on); survives restarts. \
-                kind=timer for countdowns («таймер на 10 минут», text optional), kind=reminder with text for «напомни …». \
-                kind=action when the user wants something DONE later or on a schedule («через полчаса закрой ТикТок», «каждый день в 8 утра собери новости тех и пришли сводку»): \
-                text is the instruction in the user's words, and at each occurrence you will carry it out yourself with your tools. \
-                Never do the action now when it was asked for later or on a schedule. \
-                Give in_seconds (relative), at_local («YYYY-MM-DD HH:MM» or «HH:MM»), and/or repeat. If only repeat is given, the first occurrence is computed automatically. \
-                Examples for repeat: \
-                «каждый день в 8» → {kind:'daily', at:'08:00'}; \
-                «по будням в 9» → {kind:'weekdays', at:'09:00'}; \
-                «по выходным в 11» → {kind:'weekly', days:['sat','sun'], at:'11:00'}; \
-                «каждый понедельник в 10» → {kind:'weekly', days:['mon'], at:'10:00'}; \
-                «каждые полчаса с 9 до 18» → {kind:'interval', every_minutes:30, from:'09:00', to:'18:00'}; \
-                «первого числа каждого месяца в 12» → {kind:'monthly', day:1, at:'12:00'}. \
-                Ask the user when the time is ambiguous («после обеда»).",
+            description: "Set one-shot or repeating timer/reminder/scheduled action. Give in_seconds, at_local ('HH:MM'/'YYYY-MM-DD HH:MM') or repeat.",
             schema: object(
                 json!({
                     "kind": { "type": "string", "enum": ["timer", "reminder", "action"] },
                     "text": { "type": "string" },
                     "in_seconds": { "type": "integer", "minimum": 1 },
-                    "at_local": { "type": "string", "description": "Optional first occurrence in local time: 'YYYY-MM-DD HH:MM' or 'HH:MM'." },
+                    "at_local": { "type": "string", "description": "'YYYY-MM-DD HH:MM' or 'HH:MM'" },
                     "repeat": {
                         "type": "object",
-                        "description": "Optional recurrence rule in local wall time.",
+                        "description": "Local recurrence rule",
                         "properties": {
                             "kind": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "interval"] },
-                            "at": { "type": "string", "description": "Local wall time 'HH:MM' (for daily, weekdays, weekly, monthly)." },
+                            "at": { "type": "string", "description": "'HH:MM' (daily/weekdays/weekly/monthly)" },
                             "days": {
                                 "type": "array",
                                 "items": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] },
-                                "description": "Weekdays (required for weekly; optional filter for interval)."
+                                "description": "Weekdays (for weekly or interval)"
                             },
-                            "day": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Day of month 1..31 for monthly (shorter months fire on their last day)." },
-                            "every_minutes": { "type": "integer", "minimum": 5, "description": "Interval in minutes (minimum 5, required for interval)." },
-                            "from": { "type": "string", "description": "Optional daily window start 'HH:MM' for interval." },
-                            "to": { "type": "string", "description": "Optional daily window end 'HH:MM' for interval (may be earlier than from to cross midnight)." },
-                            "until": { "type": "string", "description": "Optional inclusive end date 'YYYY-MM-DD'." },
-                            "count": { "type": "integer", "minimum": 1, "description": "Optional total number of occurrences." }
+                            "day": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Day of month 1..31" },
+                            "every_minutes": { "type": "integer", "minimum": 5, "description": "Interval minutes (min 5)" },
+                            "from": { "type": "string", "description": "Start 'HH:MM'" },
+                            "to": { "type": "string", "description": "End 'HH:MM'" },
+                            "until": { "type": "string", "description": "End date 'YYYY-MM-DD'" },
+                            "count": { "type": "integer", "minimum": 1, "description": "Max occurrences" }
                         },
                         "required": ["kind"],
                         "additionalProperties": false

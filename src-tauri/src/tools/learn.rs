@@ -113,21 +113,15 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "learn",
-            description: "Get better at working with this user over time. Save a lesson the moment you learn it (no need to ask; one call, then carry on): \
-                kind=preference — the user corrected how you do or say something («короче», «не переспрашивай», «свет вечером делай тёплым») or praised something specific: \
-                write it as a rule in Russian in `text`; kind=humor — a joke that landed (they laughed, played along) or one they disliked, in `text`; \
-                kind=hearing — speech recognition misheard a word and you are sure what was meant (the user repeated or corrected it): `heard` as recognised, `meant` as said \
-                (from then on the text is fixed before you see it); kind=alias — the user's own word for an app, site, room or smart-home device: `heard` = their word, \
-                `meant` = the exact name that works, `text` = what it is. Facts about the user's life go to memory_save instead. \
-                action=forget with `id` when a lesson turns out wrong. Your lessons are listed in every prompt.",
+            description: "Save or forget a user lesson: preference/humor (`text`), hearing (`heard`->`meant`), alias (`heard`/`meant`/`text`), or forget (`id`).",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["save", "forget"] },
                     "kind": { "type": "string", "enum": ["preference", "hearing", "alias", "humor"] },
-                    "text": { "type": "string", "description": "preference/humor: the lesson as a short rule; alias: what the target is" },
-                    "heard": { "type": "string", "description": "hearing: the words as recognised; alias: the user's own word" },
-                    "meant": { "type": "string", "description": "hearing: what the user really said; alias: the exact name that works" },
-                    "id": { "type": "integer", "description": "forget: the lesson id from the prompt" }
+                    "text": { "type": "string", "description": "preference/humor rule or alias target" },
+                    "heard": { "type": "string", "description": "hearing misheard / alias user word" },
+                    "meant": { "type": "string", "description": "hearing intended / alias exact name" },
+                    "id": { "type": "integer", "description": "lesson id for forget" }
                 }),
                 &["action"],
             ),
@@ -142,10 +136,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "persona_set",
-            description: "Change your own manner when the user asks for it: humour level 0–100 («юмор на восемьдесят процентов», «шути больше» → +20, \
-                «будь посерьёзнее» → lower it), style (witty — dry irony; sarcastic — sharp friendly teasing; playful — jokes a lot, energetic; warm; concise — \
-                business-like), address («обращайся на вы» → vy) or the user's name («зови меня Саша»). Without arguments returns the current settings. \
-                Saved in Settings → «Характер», applies from your next reply — answer this time already in the new manner.",
+            description: "Update JARVIS manner: `style`, `humor` (0-100), `address` (ty/vy), `user_name`. Empty args reads current.",
             schema: object(
                 json!({
                     "style": { "type": "string", "enum": STYLES },

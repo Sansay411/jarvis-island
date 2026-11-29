@@ -22,10 +22,10 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "connect_find",
-            description: "Поиск сервиса во встроенном каталоге подключений (MCP) по названию, алиасу или описанию на русском и английском. Вызывай перед connect_service, когда пользователь просит подключить или интегрировать сервис (например, Notion, GitHub, Slack, Obsidian, умный дом). Возвращает кандидатов с описанием доступа и списком параметров (с пометкой, какие из них секретные).",
+            description: "Search built-in MCP service catalog before connect_service.",
             schema: object(
                 json!({
-                    "query": { "type": "string", "description": "Название сервиса или задача (например: «Notion», «гитхаб», «умный дом», «телега»)" }
+                    "query": { "type": "string", "description": "Service name/task" }
                 }),
                 &["query"],
             ),
@@ -44,13 +44,13 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "connect_service",
-            description: "Подключить сервис из встроенного каталога MCP по его id (из connect_find). Всегда требует подтверждения пользователя. В `inputs` передавай ТОЛЬКО несекретные параметры (например, `path` или `url`); секретные ключи и токены передавать нельзя — инструмент сам откроет защищённое окно ввода ключа в острове, сохранит его в диспетчер учётных данных Windows, запустит сервер и вернёт список новых возможностей.",
+            description: "Connect MCP service by `id`; pass non-secret `inputs` only (secrets requested separately).",
             schema: object(
                 json!({
-                    "id": { "type": "string", "description": "Идентификатор сервиса из каталога (например: notion, github, home-assistant)" },
+                    "id": { "type": "string", "description": "Catalog id (notion, github, home-assistant)" },
                     "inputs": {
                         "type": "object",
-                        "description": "Только несекретные параметры (например, path или url). Никогда не передавай сюда API-ключи или токены.",
+                        "description": "Non-secret inputs only (path/url); never keys",
                         "additionalProperties": { "type": "string" }
                     }
                 }),
@@ -64,7 +64,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "connections_list",
-            description: "Показать список уже подключённых MCP-сервисов, их статус и доступные инструменты.",
+            description: "List connected MCP services, status and tools.",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Подключённые сервисы".into(),
@@ -74,10 +74,10 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "connection_remove",
-            description: "Отключить и удалить подключённый MCP-сервис по его id (из connections_list), включая его сохранённые ключи.",
+            description: "Disconnect MCP service by `id` and remove saved keys.",
             schema: object(
                 json!({
-                    "id": { "type": "string", "description": "Идентификатор подключённого сервиса" }
+                    "id": { "type": "string", "description": "Connected service id" }
                 }),
                 &["id"],
             ),

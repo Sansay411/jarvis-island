@@ -33,11 +33,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "memory_save",
-            description: "Save a lasting fact about the user for all future conversations: who they are, their city, work, \
-                people close to them, projects, habits, tastes. Save it when the user shares it (no need to be asked), as one \
-                short sentence in Russian (e.g. «Работает дизайнером, живёт в Караганде»). Skip what your memory already has, \
-                passing moods, one-off requests and anything secret (passwords, keys, card numbers). Saved memories are shown \
-                to you at the start of every turn.",
+            description: "Save a lasting fact about the user (1 short Russian sentence; no secrets or passing moods).",
             schema: object(json!({ "text": { "type": "string" } }), &["text"]),
             risk: low,
             title: |_| "Запомнить".into(),
@@ -47,7 +43,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "memory_forget",
-            description: "Delete a saved memory by id: when the user asks to forget it, or when the fact changed (then save the new one).",
+            description: "Delete a saved memory by id.",
             schema: object(json!({ "id": { "type": "integer" } }), &["id"]),
             risk: low,
             title: |_| "Забыть".into(),

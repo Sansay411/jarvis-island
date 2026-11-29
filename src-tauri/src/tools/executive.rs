@@ -885,9 +885,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "mission_plan",
-            description: "Publish or update a live multi-step execution checklist on the Dynamic Island and Workspace. \
-                Call this at the start of any 3+ step task (marking the current step 'running' and upcoming steps 'pending') \
-                and update statuses ('done' / 'failed' / 'running') as you progress.",
+            description: "Publish/update live multi-step checklist on the Island & Workspace (for 5+ step tasks). Mark current 'running', upcoming 'pending', finished 'done'/'failed'.",
             schema: object(
                 json!({
                     "steps": {
@@ -917,9 +915,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "tasks_manage",
-            description: "Manage the user's tasks & agenda in the Notch Hub: list tasks, create a task (with optional \
-                scheduled_date 'YYYY-MM-DD'/'today'/'tomorrow', scheduled_time 'HH:MM', color 'blue'|'amber'|'coral'|'emerald'|'violet'), \
-                complete/toggle a task by id or title, or delete a task.",
+            description: "Manage Notch Hub tasks: list, create (optional scheduled_date YYYY-MM-DD/today/tomorrow, scheduled_time HH:MM, color), complete, toggle, delete.",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["list", "create", "complete", "toggle", "delete"] },
@@ -946,8 +942,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "focus_session",
-            description: "Control the Notch Hub Pomodoro / Focus timer: start (with duration `minutes` and optional `title`/`task_id`), \
-                pause, resume, complete, cancel, or read status.",
+            description: "Control focus timer (start with `minutes`, `title`, `task_id`, pause, resume, complete, cancel, status).",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["status", "start", "pause", "resume", "complete", "cancel"] },
@@ -972,9 +967,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "selection_grab",
-            description: "Read the text currently highlighted/selected by the user in the active foreground window \
-                without losing their existing clipboard content (snapshots clipboard, sends Ctrl+C, reads selection, \
-                and restores the previous clipboard).",
+            description: "Read currently selected text in active window (preserves clipboard).",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Прочитать выделенный текст".into(),
@@ -984,17 +977,14 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "window_layout",
-            description: "Executive multi-window workspace layout manager with Win32 verification: \
-                `snapshot` saves current open window positions; `restore` restores saved positions; \
-                `tile_pair` snaps two windows side-by-side (`left`/`right` queries or 2 most recent windows, `ratio` '50-50' or '65-35'); \
-                `focus_clean` minimizes non-essential windows except `keep` targets.",
+            description: "Arrange windows: snapshot, restore, tile_pair (`left`/`right`, `ratio`), focus_clean (`keep`).",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["snapshot", "restore", "tile_pair", "focus_clean"] },
-                    "left": { "type": "string", "description": "Window title/process query for left side (tile_pair)" },
-                    "right": { "type": "string", "description": "Window title/process query for right side (tile_pair)" },
+                    "left": { "type": "string", "description": "Left window query" },
+                    "right": { "type": "string", "description": "Right window query" },
                     "ratio": { "type": "string", "enum": ["50-50", "65-35", "60-40"] },
-                    "keep": { "type": "array", "items": { "type": "string" }, "description": "App/window names to keep open during focus_clean" }
+                    "keep": { "type": "array", "items": { "type": "string" }, "description": "Windows to keep" }
                 }),
                 &["action"],
             ),
@@ -1012,8 +1002,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "system_diagnostics",
-            description: "Inspect real-time Windows PC health & telemetry: CPU load %, RAM usage (GB & %), \
-                free disk space on C:, battery/AC power status, system uptime, and top 5 processes by memory.",
+            description: "Read PC CPU %, RAM, C: free space, battery/AC, uptime, top 5 memory processes.",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Диагностика системы".into(),
@@ -1023,7 +1012,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "speak_aloud",
-            description: "Speak a Russian message, summary, translation, or briefing out loud using neural TTS.",
+            description: "Speak Russian text out loud via TTS.",
             schema: object(
                 json!({
                     "text": { "type": "string" },

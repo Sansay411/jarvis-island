@@ -4,7 +4,7 @@
 // Telegram «Избранное». Everything animates once per event, never in idle.
 
 import { useRef, useState, type FormEvent, type PointerEvent as RPointerEvent, type WheelEvent } from "react";
-import { AnimatePresence, motion, useAnimate, useMotionValue, useReducedMotion, useSpring } from "motion/react";
+import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { Icon } from "../../ui/Icon";
 import { ipc, isTauri } from "../../lib/ipc";
@@ -107,25 +107,6 @@ function ShelfTile({
   const thumb = useShelfThumb(item.kind === "file" && item.exists ? item.value : null);
   const drag = useDragOut(item);
   const reduced = useReducedMotion();
-  // 3D tilt toward the cursor with a moving glare; springs settle on leave.
-  const rx = useSpring(useMotionValue(0), { stiffness: 170, damping: 18, mass: 0.6 });
-  const ry = useSpring(useMotionValue(0), { stiffness: 170, damping: 18, mass: 0.6 });
-  const onTilt = (e: RPointerEvent<HTMLDivElement>) => {
-    drag.onPointerMove(e);
-    if (reduced || missing) return;
-    const el = e.currentTarget;
-    const r = el.getBoundingClientRect();
-    const px = (e.clientX - r.left) / r.width;
-    const py = (e.clientY - r.top) / r.height;
-    ry.set((px - 0.5) * 11);
-    rx.set((0.5 - py) * 11);
-    el.style.setProperty("--gx", `${(px * 100).toFixed(1)}%`);
-    el.style.setProperty("--gy", `${(py * 100).toFixed(1)}%`);
-  };
-  const onLeave = () => {
-    rx.set(0);
-    ry.set(0);
-  };
   const isFolder = item.kind === "file" && item.sizeBytes == null && !/\.[a-z0-9]{1,5}$/i.test(item.label);
 
   return (
@@ -134,26 +115,24 @@ function ShelfTile({
       data-shelf-tile={item.id}
       data-exists={String(!missing)}
       className={`shelf-tile is-${item.kind}${thumb ? " has-thumb" : ""}${missing ? " is-missing" : ""}${selected ? " is-selected" : ""}`}
-      style={{ rotateX: rx, rotateY: ry }}
       initial={
         reduced
           ? { opacity: 0 }
           : fresh
-            ? { opacity: 0, y: -60, scale: 0.9, rotate: 5 }
-            : { opacity: 0, y: 18, scale: 0.78, rotate: -7 }
+            ? { opacity: 0, y: -36, scale: 0.92 }
+            : { opacity: 0, y: 12, scale: 0.88 }
       }
       animate={{
         opacity: missing ? 0.45 : 1,
         y: 0,
         scale: 1,
-        rotate: 0,
         transition: fresh
-          ? { type: "spring", stiffness: 380, damping: 15 }
-          : { ...TILE_SPRING, delay: reduced ? 0 : Math.min(index, 8) * 0.055 },
+          ? { type: "spring", stiffness: 420, damping: 22 }
+          : { ...TILE_SPRING, delay: reduced ? 0 : Math.min(index, 6) * 0.035 },
       }}
-      exit={reduced ? { opacity: 0 } : { opacity: 0, y: 26, scale: 0.5, rotate: 9, transition: { duration: 0.22 } }}
+      exit={reduced ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.72, transition: { duration: 0.16 } }}
       transition={TILE_SPRING}
-      whileHover={reduced || missing ? undefined : { scale: 1.05, y: -3, zIndex: 3 }}
+      whileHover={reduced || missing ? undefined : { y: -2, zIndex: 3 }}
       whileTap={reduced || missing ? undefined : { scale: 0.96 }}
       title={item.value}
       onClick={onSelect}
@@ -161,23 +140,21 @@ function ShelfTile({
         if (item.kind === "file" && !missing && isTauri()) void invoke("files_action", { paths: [item.value], action: "open" });
       }}
       onPointerDown={drag.onPointerDown}
+      onPointerMove={drag.onPointerMove}
       onPointerUp={drag.onPointerUp}
-      onPointerMove={onTilt}
-      onPointerLeave={onLeave}
     >
       {selected && (
         <motion.span layoutId="shelf-sel" className="shelf-tile-sel" transition={{ type: "spring", stiffness: 500, damping: 36 }} />
       )}
-      <span className="shelf-tile-glare" aria-hidden="true" />
       <div className="shelf-tile-face">
         {thumb ? (
           <motion.img
             src={thumb}
             alt=""
             draggable={false}
-            initial={reduced ? false : { opacity: 0, filter: "blur(10px)", scale: 1.12 }}
-            animate={{ opacity: 1, filter: "blur(0px)", scale: 1 }}
-            transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+            initial={reduced ? false : { opacity: 0, scale: 1.05 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
           />
         ) : item.kind === "text" ? (
           <p className="shelf-tile-text">{item.value}</p>

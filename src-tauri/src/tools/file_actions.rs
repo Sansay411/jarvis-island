@@ -60,17 +60,11 @@ fn risk(args: &Value) -> Risk {
 pub fn tools() -> Vec<Tool> {
     vec![Tool {
         name: "file_action",
-        description: "Run a file action on local files (the user's attachments when `paths` is empty). Actions: \
-            telegram — send the original files to the user's own Telegram «Избранное» (Saved Messages) via Telegram Desktop; \
-            zip / unzip; convert:png|jpg|webp (images; png and webp are lossless); strip_meta (remove EXIF/GPS from JPG/PNG without re-encoding); \
-            to_pdf (images → one PDF); pdf:png (PDF pages → PNG); ocr (text from images/PDF, copied to clipboard); extract_text (docx/xlsx/pptx); \
-            remux:mp4|mkv (change video container without re-encoding); extract_audio (audio track without re-encoding); frame (PNG still); \
-            compress (re-encode video smaller, lossy); convert:flac|wav (lossless) | convert:mp3 (lossy); transcribe (speech → .txt, plus .srt for video, recognised locally); \
-            copy_files (files to clipboard); reveal; open. Results are new files next to the originals; originals are never changed.",
+        description: "Act on `paths` (or attached/shown files): telegram, zip/unzip, convert:png|jpg|webp|flac|wav|mp3, strip_meta, to_pdf, pdf:png, ocr, extract_text, remux:mp4|mkv, extract_audio, frame, compress, transcribe, copy_files, reveal, open.",
         schema: object(
             json!({
                 "action": { "type": "string", "enum": ACTIONS },
-                "paths": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths; empty = the attached files" }
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Paths (empty = attached)" }
             }),
             &["action"],
         ),

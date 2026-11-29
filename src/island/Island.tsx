@@ -50,7 +50,7 @@ import { SecretPromptView } from "./views/SecretPromptView";
 import { useMcpPrompt } from "../store/mcpPrompt";
 import "./island.css";
 
-const SHAPE_SPRING = { stiffness: 460, damping: 34, mass: 0.65 };
+const SHAPE_SPRING = { stiffness: 500, damping: 36, mass: 0.6 };
 const REDUCED = { stiffness: 1000, damping: 100, mass: 1 };
 
 /** Measure real frame pacing for ~700 ms after a shape change and log it
@@ -93,7 +93,7 @@ function useIslandController(nativeGeometry: NotchGeometry | null) {
         window.clearTimeout(enterTimer.current);
         window.clearTimeout(leaveTimer.current);
         if (inside) {
-          const dwell = useIsland.getState().topCovered ? 150 : 45;
+          const dwell = useIsland.getState().topCovered ? 150 : 30;
           enterTimer.current = window.setTimeout(() => set({ hovered: true }), dwell);
         } else {
           leaveTimer.current = window.setTimeout(() => {
@@ -102,7 +102,7 @@ function useIslandController(nativeGeometry: NotchGeometry | null) {
             if (s.inputFocused) return;
             set({ hovered: false, focusBannerDismissed: false });
             if (s.clipsOpen && !s.clipsKeyboard) closeClips();
-          }, 320);
+          }, 260);
         }
       }),
     );
@@ -342,7 +342,20 @@ export function Island() {
   }, []);
   const notch = notchLayout(notchGeometry);
   useIslandController(notchGeometry);
-  const st = useIsland();
+  const visible = useIsland((s) => s.visible);
+  const hovered = useIsland((s) => s.hovered);
+  const topCovered = useIsland((s) => s.topCovered);
+  const peekDeck = useIsland((s) => s.peekDeck);
+  const growthCard = useIsland((s) => s.growthCard);
+  const forceFocusBanner = useIsland((s) => s.forceFocusBanner);
+  const focusBannerDismissed = useIsland((s) => s.focusBannerDismissed);
+  const workspaceOpen = useIsland((s) => s.workspaceOpen);
+  const voiceOpen = useIsland((s) => s.voiceOpen);
+  const dragOver = useIsland((s) => s.dragOver);
+  const clipsOpen = useIsland((s) => s.clipsOpen);
+  const pinned = useIsland((s) => s.pinned);
+  const inputFocused = useIsland((s) => s.inputFocused);
+  const setIsland = useIsland((s) => s.set);
   const media = useSystem((s) => s.media);
   const artworkRgb = useSystem((s) => s.artworkRgb);
   const refreshControls = useSystem((s) => s.refreshControls);
@@ -409,7 +422,15 @@ export function Island() {
   const timerFinale = useTimerFinale(timer?.dueAt ?? null);
   const clockRows = useClockRows();
   const voiceClock = useVoiceClock();
-  const base = resolveMode(st);
+  const base = resolveMode({
+    hovered,
+    workspaceOpen,
+    voiceOpen,
+    dragOver,
+    clipsOpen,
+    pinned,
+    inputFocused,
+  });
   const weatherCard = useWeather((s) => s.card !== null);
   const helloCard = useBluetooth((s) => s.hello !== null);
   const updateCard = useUpdates((s) => s.card && s.status?.available != null);
@@ -438,10 +459,10 @@ export function Island() {
                     : base;
 
   useEffect(() => {
-    if (!st.hovered || !useMentor.getState().moment) return;
+    if (!hovered || !useMentor.getState().moment) return;
     useMentor.getState().dismissMoment();
     useIsland.getState().setDeck("growth");
-  }, [st.hovered]);
+  }, [hovered]);
   useEffect(() => {
     if (mode !== "peek" && useIsland.getState().growthCard) useIsland.getState().set({ growthCard: false });
   }, [mode]);
@@ -464,7 +485,7 @@ export function Island() {
   const agentThinking = useAgent((s) => Boolean(s.activeTurn));
   const jobRows = Math.min(2, useRunningJobs().length);
   const confirmPending = useAgent((s) => s.items.some((it) => it.kind === "tool" && it.status === "awaiting"));
-  const showFocusBanner = st.forceFocusBanner || (focus.active && !st.focusBannerDismissed);
+  const showFocusBanner = forceFocusBanner || (focus.active && !focusBannerDismissed);
 
   const dims = useMemo(
     () =>
@@ -476,14 +497,14 @@ export function Island() {
         thinking: agentThinking,
         ttsSpeaking,
         missionActive: mode === "peek" && missionActive,
-        peekDeck: st.peekDeck,
-        growthCard: st.growthCard,
+        peekDeck,
+        growthCard,
         focusBanner: mode === "peek" && showFocusBanner,
         jobRows,
         clockRows,
         voiceClock,
         voiceArea: pendingArea,
-        lip: st.topCovered,
+        lip: topCovered,
         confirm: confirmPending,
         filesH,
         clipsH,
@@ -497,9 +518,9 @@ export function Island() {
       clockRows,
       voiceClock,
       pendingArea,
-      st.topCovered,
-      st.peekDeck,
-      st.growthCard,
+      topCovered,
+      peekDeck,
+      growthCard,
       showFocusBanner,
       focus.active,
       ttsSpeaking,
@@ -519,7 +540,7 @@ export function Island() {
 
   const interactiveSpanW = dims.w;
 
-  const lip = mode === "compact" && st.topCovered;
+  const lip = mode === "compact" && topCovered;
   const workspaceDims = dimsFor("workspace", {
     notch: notchGeometry,
     hasMedia: withMedia,
@@ -570,7 +591,7 @@ export function Island() {
 
   return (
     <div
-      className={`stage${notch.hasNotch ? " has-notch" : ""}${st.visible ? "" : " is-hidden"}${withMedia && media?.status === "playing" ? " is-music" : ""}`}
+      className={`stage${notch.hasNotch ? " has-notch" : ""}${visible ? "" : " is-hidden"}${withMedia && media?.status === "playing" ? " is-music" : ""}`}
       data-skin={skin}
       style={{
         ...skinCssVars(skin),
@@ -585,10 +606,10 @@ export function Island() {
         onPointerMove={onPointerMove}
         onPointerLeave={() => lookX.set(0)}
         onMouseEnter={() => {
-          if (!isTauri()) st.set({ hovered: true });
+          if (!isTauri()) setIsland({ hovered: true });
         }}
         onMouseLeave={() => {
-          if (!isTauri() && !st.inputFocused && !st.forceFocusBanner) {
+          if (!isTauri() && !inputFocused && !forceFocusBanner) {
             // In standalone browser QA, keep pinned decks open if QA harness pinned them;
             // natural hover works seamlessly when testing interactive states.
           }
@@ -598,12 +619,12 @@ export function Island() {
           <defs>
             <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-              <stop offset="0.55" stopColor="#ffffff" stopOpacity="0.045" />
-              <stop offset="1" stopColor="#ffffff" stopOpacity="0.15" />
+              <stop offset="0.52" stopColor="#ffffff" stopOpacity="0.045" />
+              <stop offset="1" stopColor="#ffffff" stopOpacity="0.14" />
             </linearGradient>
-            <radialGradient id="sheen" cx="0.5" cy="0" r="0.95">
-              <stop offset="0" stopColor="#0e0e12" />
-              <stop offset="0.55" stopColor="#070709" />
+            <radialGradient id="sheen" cx="0.5" cy="0" r="0.96">
+              <stop offset="0" stopColor="#111116" />
+              <stop offset="0.58" stopColor="#070709" />
               <stop offset="1" stopColor="#040406" />
             </radialGradient>
           </defs>
@@ -675,7 +696,7 @@ export function Island() {
 
         <div className="island-eyes" style={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}>
           <Eyes
-            mood={mode === "voice" ? voiceMood(voiceState, agentMood) : moodFor(mode, agentMood, st.hovered, ttsSpeaking)}
+            mood={mode === "voice" ? voiceMood(voiceState, agentMood) : moodFor(mode, agentMood, hovered, ttsSpeaking)}
             level={voiceLevel}
             lookX={mode === "compact" ? zero : lookX}
             lookY={mode === "drop" ? 2 : 0}

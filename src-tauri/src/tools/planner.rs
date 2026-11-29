@@ -236,14 +236,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "calendar_manage",
-            description: "The user's calendar (Google-Calendar-style planner, synced with Google when connected). \
-                `list` events (`date` or `from`/`to` as YYYY-MM-DD), `create` one event (title, start 'YYYY-MM-DDTHH:MM' or 'YYYY-MM-DD' for all-day, \
-                end, category work|study|sport|project|personal, optional repeat none|daily|weekdays|weekly), `update`/`move` (id or title + new fields), \
-                `delete` (id or title), `free` (free time and events for `date`, `days` up to 7), \
-                `suggest` (a ready plan for one day's free time; pass the user's own words about the day as `wishes`; returns blocks, does not create), \
-                `plan` (put several blocks into the calendar at once: `blocks` [{title, start, end, category, notes}]; blocks that clash are skipped with the reason), \
-                `open` the planner window. Planning a day or a week with the user: you plan it yourself from what they said, their tasks and goals; \
-                look at `free` first, then put the agreed blocks in with one `plan` call.",
+            description: "User's calendar (Google-synced): list (date or from/to YYYY-MM-DD), create/update/move/delete, free (date, days<=7), suggest (wishes), plan (batch blocks), open.",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["list", "create", "update", "move", "delete", "free", "suggest", "plan", "open"] },
@@ -286,9 +279,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "growth",
-            description: "The mentor: `status` (level, XP, streak, today's short-video minutes used and left, strict mode) or `reset` \
-                (open «Перезагрузка»: card feed, games including chess/checkers/battleship/sudoku, workout, project step) when the user wants a healthy break, wants to play a board game, or is stuck. \
-                `screen` opens one activity straight away (`feed`, `games`, `workout`, `breath`, `step`); optional `game` opens a specific game (`chess`, `checkers`, `battleship`, `sudoku`, `schulte`, `memory`, `sprint`, `words`).",
+            description: "Mentor status (level, XP, streak, short-video budget) or `reset` to open «Перезагрузка» (optional screen: feed|games|workout|breath|step, optional game).",
             schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["status", "reset"] },

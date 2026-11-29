@@ -147,7 +147,7 @@ pub fn needed_tokens_for(state: &AppState, registry: &Registry, base_url: &str) 
         home: None,
         voice: false,
     });
-    let ctx = prompt::turn_context(&settings, &state.history, Heard::Addressed, "");
+    let ctx = prompt::turn_context(&settings, &state.history, Heard::Addressed, "", false);
     estimate_needed_tokens(&sys, &ctx, &specs)
 }
 
@@ -995,7 +995,7 @@ mod tests {
             voice: false,
         });
         let est = estimate_needed_tokens(&sys, "[Контекст запроса]\n- Local time: 12:00", &specs);
-        assert!(est >= 8_000 && est <= 25_000, "unexpected needed token estimate: {est}");
+        assert!(est >= 4_000 && est <= 15_000, "unexpected needed token estimate: {est}");
     }
 
     #[test]

@@ -29,10 +29,10 @@ export function FlipNumber({ value }: { value: number }) {
         <motion.span
           key={value}
           className="flip-num-digit"
-          initial={reduced ? { opacity: 0 } : { y: 10, opacity: 0, filter: "blur(4px)" }}
-          animate={{ y: 0, opacity: 1, filter: "blur(0px)" }}
-          exit={reduced ? { opacity: 0 } : { y: -10, opacity: 0, filter: "blur(4px)" }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          initial={reduced ? { opacity: 0 } : { y: 8, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={reduced ? { opacity: 0 } : { y: -8, opacity: 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
         >
           {value}
         </motion.span>

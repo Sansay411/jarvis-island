@@ -41,11 +41,11 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "weather",
-            description: "Current weather and the forecast for today, the next hours and tomorrow. Without `place` it uses where the user is now (their city by the PC's network) — use that for «какая погода», «нужен ли зонт», «что надеть». Pass `place` only when the user names another city. Set `day` to \"tomorrow\" when the question is about tomorrow («погода на завтра», «что завтра надеть») — the island card then opens on tomorrow. Prefer this over web_search for weather.",
+            description: "Current weather and forecast (today/tomorrow). Omit `place` for user's city.",
             schema: object(
                 json!({
-                    "place": { "type": "string", "maxLength": 80, "description": "City named by the user; omit for the user's own location" },
-                    "day": { "type": "string", "enum": ["today", "tomorrow"], "description": "Which day the user asks about; default today" }
+                    "place": { "type": "string", "maxLength": 80, "description": "City (omit for own city)" },
+                    "day": { "type": "string", "enum": ["today", "tomorrow"], "description": "today or tomorrow" }
                 }),
                 &[],
             ),
@@ -61,7 +61,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "location",
-            description: "The user's current city, region and country (by the PC's network, city-level). Use it for anything about «здесь», «рядом», «у нас»: local news, places nearby, opening hours, local time of events — then put the city into web_search queries.",
+            description: "User's approximate city, region and country by network IP.",
             schema: object(json!({}), &[]),
             risk: low,
             title: |_| "Где я".into(),
