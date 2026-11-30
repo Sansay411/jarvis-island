@@ -203,3 +203,10 @@ mod tests {
         assert!(decode(&path, None).is_err());
     }
 }
+
+pub type OcrLineBoxes = Vec<(String, [f64; 4])>;
+
+/// Screen text recognition is Windows OCR only.
+pub fn ocr_words(_width: u32, _height: u32, _rgba: &[u8], _upscale: u32) -> AppResult<Vec<OcrLineBoxes>> {
+    Err(AppError::unsupported("Распознавание текста на экране доступно в Windows"))
+}

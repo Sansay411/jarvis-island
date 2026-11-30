@@ -120,8 +120,8 @@ function QaOverlayHarness() {
   const items: OverlayItem[] = useMemo(() => {
     if (scene === "mark") {
       return [
-        { kind: "mark", id: "qa-mark-1", ...toPhys(boxes.export), shape: "circle", label: "Экспорт", persistent: true },
-        { kind: "mark", id: "qa-mark-2", ...toPhys(boxes.settings), shape: "underline", delay: 1600, persistent: true },
+        { kind: "mark", id: "qa-mark-1", ...toPhys(boxes.export), shape: "box", label: "Твоё", persistent: true },
+        { kind: "mark", id: "qa-mark-2", ...toPhys(boxes.settings), shape: "box", label: "Твоё", delay: 1600, persistent: true },
         { kind: "mark", id: "qa-mark-3", ...toPhys(boxes.sync), shape: "arrow", tone: "ok", delay: 3000, persistent: true },
         { kind: "bubble", id: "qa-bubble", text: "Сначала «Экспорт», потом настройки, а синхронизацию включи тут.", delay: 600, persistent: true },
       ];

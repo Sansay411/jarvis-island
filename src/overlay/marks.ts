@@ -33,14 +33,14 @@ function circlePoints(r: CssRect, rand: () => number): Point2D[] {
   const turns = 1.12 + rand() * 0.08;
   const start = Math.PI * (1.12 + rand() * 0.1);
   const n = 96;
-  const wob1 = 0.035 + rand() * 0.03;
+  const wob1 = 0.02 + rand() * 0.02;
   const wob2 = rand() * Math.PI * 2;
   const pts: Point2D[] = [];
   for (let i = 0; i <= n; i++) {
     const t = i / n;
     const a = start + t * turns * Math.PI * 2;
     // The second lap drifts outward a touch: two lines, not one.
-    const drift = 1 + t * 0.06 + Math.sin(a * 2 + wob2) * wob1;
+    const drift = 1 + t * 0.045 + Math.sin(a * 2 + wob2) * wob1;
     pts.push({ x: cx + Math.cos(a) * rx * drift, y: cy + Math.sin(a) * ry * drift });
   }
   return pts;
@@ -59,26 +59,41 @@ function underlinePoints(r: CssRect, rand: () => number): Point2D[] {
   return pts;
 }
 
+/** A neat rounded box (a hand-drawn pill around text): rounded corners, a
+ *  barely-there wobble, the pen closing a little past where it started. */
 function boxPoints(r: CssRect, rand: () => number): Point2D[] {
-  const p = 8;
-  const j = () => (rand() - 0.5) * 3;
-  const corners: Point2D[] = [
-    { x: r.x - p + j(), y: r.y - p + j() },
-    { x: r.x + r.w + p + j(), y: r.y - p + j() },
-    { x: r.x + r.w + p + j(), y: r.y + r.h + p + j() },
-    { x: r.x - p + j(), y: r.y + r.h + p + j() },
-    { x: r.x - p + 6 + j(), y: r.y - p + 2 + j() },
-  ];
+  const p = 6;
+  const x0 = r.x - p;
+  const y0 = r.y - p;
+  const w = r.w + p * 2;
+  const h = r.h + p * 2;
+  const rad = Math.min(14, h / 2, w / 2);
+  const wob = () => (rand() - 0.5) * 0.9;
   const pts: Point2D[] = [];
-  for (let k = 0; k < corners.length - 1; k++) {
-    const a = corners[k]!;
-    const b = corners[k + 1]!;
-    for (let i = 0; i < 16; i++) {
-      const t = i / 16;
-      pts.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const line = (ax: number, ay: number, bx: number, by: number, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const t = i / n;
+      pts.push({ x: ax + (bx - ax) * t + wob(), y: ay + (by - ay) * t + wob() });
     }
-  }
-  pts.push(corners[corners.length - 1]!);
+  };
+  const arc = (cx: number, cy: number, a0: number, a1: number) => {
+    for (let i = 0; i < 8; i++) {
+      const a = a0 + ((a1 - a0) * i) / 8;
+      pts.push({ x: cx + Math.cos(a) * rad, y: cy + Math.sin(a) * rad });
+    }
+  };
+  // Clockwise from the top-left, after the corner.
+  line(x0 + rad, y0, x0 + w - rad, y0, 14);
+  arc(x0 + w - rad, y0 + rad, -Math.PI / 2, 0);
+  line(x0 + w, y0 + rad, x0 + w, y0 + h - rad, 6);
+  arc(x0 + w - rad, y0 + h - rad, 0, Math.PI / 2);
+  line(x0 + w - rad, y0 + h, x0 + rad, y0 + h, 14);
+  arc(x0 + rad, y0 + h - rad, Math.PI / 2, Math.PI);
+  line(x0, y0 + h - rad, x0, y0 + rad, 6);
+  arc(x0 + rad, y0 + rad, Math.PI, Math.PI * 1.5);
+  // Overshoot along the top, like a pen that does not stop exactly.
+  line(x0 + rad, y0, x0 + rad + Math.min(24, w * 0.15), y0 - 1, 4);
+  pts.push({ x: x0 + rad + Math.min(24, w * 0.15), y: y0 - 1 });
   return pts;
 }
 
@@ -125,7 +140,8 @@ export function markPoints(shape: MarkShape, r: CssRect, viewport: { width: numb
       return arrowPoints(r, viewport, rand);
     case "circle":
     default:
-      return circlePoints(r, rand);
+      // A long line of text in an ellipse swallows its neighbours: a pill hugs it.
+      return r.w > r.h * 3.2 ? boxPoints(r, rand) : circlePoints(r, rand);
   }
 }
 
@@ -187,3 +203,38 @@ export function flightMs(a: Point2D, b: Point2D): number {
   const d = Math.hypot(b.x - a.x, b.y - a.y);
   return Math.round(Math.max(220, Math.min(820, 180 + d * 0.42)));
 }
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function overlaps(a: Box, b: Box, gap = 4): boolean {
+  return a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+}
+
+/** Where a mark's tag goes: above its left end, else below, else to the
+ *  side — never over a mark or another tag. `size` is the tag's box. */
+export function placeLabel(target: Box, size: { w: number; h: number }, avoid: Box[], viewport: { width: number; height: number }): Box {
+  const tries: Box[] = [
+    { x: target.x - 2, y: target.y - size.h - 12, ...size },
+    { x: target.x - 2, y: target.y + target.h + 12, ...size },
+    { x: target.x - size.w - 16, y: target.y + target.h / 2 - size.h / 2, ...size },
+    { x: target.x + target.w + 16, y: target.y + target.h / 2 - size.h / 2, ...size },
+  ].map((b) => ({ ...b, x: Math.max(8, Math.min(viewport.width - b.w - 8, b.x)), y: Math.max(8, Math.min(viewport.height - b.h - 8, b.y)) }));
+  return tries.find((b) => !avoid.some((a) => overlaps(a, b))) ?? tries[0]!;
+}
+
+/** A spot for the speech bubble next to the companion that covers no mark. */
+export function placeBubble(buddy: Point2D, size: { w: number; h: number }, avoid: Box[], viewport: { width: number; height: number }, half: { w: number; h: number }): Box {
+  const tries: Box[] = [
+    { x: buddy.x + half.w + 10, y: buddy.y - size.h / 2, ...size },
+    { x: buddy.x - half.w - 10 - size.w, y: buddy.y - size.h / 2, ...size },
+    { x: buddy.x - size.w / 2, y: buddy.y + half.h + 10, ...size },
+    { x: buddy.x - size.w / 2, y: buddy.y - half.h - 10 - size.h, ...size },
+  ].map((b) => ({ ...b, x: Math.max(12, Math.min(viewport.width - b.w - 12, b.x)), y: Math.max(12, Math.min(viewport.height - b.h - 12, b.y)) }));
+  return tries.find((b) => !avoid.some((a) => overlaps(a, b, 6))) ?? tries[0]!;
+}
+

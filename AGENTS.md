@@ -335,4 +335,9 @@ with a sample week) and `/qa/reset.html?reason=budget|strict|voluntary&screen=fe
   take screenshots to advance frames).
 * Second cursor: `show_vcursor` waits for the flight (`flight_ms`), typing and
   keys show it at the caret (`caret_point`).
-
+* Exact marks (`screen_text.rs`): `screen_mark` targets by `text` through
+  Windows OCR of the user's window (`wic::ocr_words`, a fast pass, then 2x
+  for small text; `find_near` matches words in order across wrapped lines,
+  tolerating endings and OCR slips) and snaps coordinate guesses onto the UIA
+  element or OCR lines under them (`snap`). Live check:
+  `UP=1 FIND="текст" cargo test --lib screen_ocr_live -- --ignored --nocapture`.

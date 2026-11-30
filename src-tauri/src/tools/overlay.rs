@@ -69,6 +69,8 @@ struct PointArgs {
 
 #[derive(Deserialize, Clone)]
 struct MarkTarget {
+    /// Words visible on screen: found by OCR, the most exact target.
+    text: Option<String>,
     element: Option<ElementTarget>,
     x: Option<f64>,
     y: Option<f64>,
@@ -497,13 +499,88 @@ async fn screen_mark(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     if a.marks.len() > MAX_MARKS {
         return Err(AppError::invalid(format!("Не больше {MAX_MARKS} обводок за раз")));
     }
+    let island = ctx.state().island.hwnd() as i64;
+    let history = ctx.state().history.clone();
+    // The app window the user works in: text is looked for there first.
+    let window = platform::blocking({
+        let history = history.clone();
+        move || {
+            let hwnd = target_window_hwnd(None, island, &history);
+            Ok(hwnd.and_then(|h| crate::platform::capture::window_frame(winmgr::to_hwnd(h)).ok()))
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    let exclude = vec![island as isize];
+    let mut screen_lines: Option<Vec<crate::screen_text::Line>> = None;
+    let mut sharp_lines: Option<Vec<crate::screen_text::Line>> = None;
     let mut items = Vec::new();
     let mut shown = Vec::new();
-    for (i, m) in a.marks.iter().cloned().enumerate() {
-        let t = resolve_target(&ctx, m.element, m.x, m.y, m.w, m.h, a.space.clone(), a.capture_id).await?;
-        let r = t.rect;
-        let what = m.label.clone().or(t.element_name.clone()).unwrap_or_else(|| "область".into());
-        shown.push(json!({ "what": what, "rect": r, "source": t.source }));
+    let mut missed = Vec::new();
+    for m in a.marks.iter().cloned() {
+        let mut found: Option<(Rect, &'static str, Option<String>)> = None;
+        // The model's rough position, if it gave one, picks between repeats of the words.
+        let near = match (m.x, m.y) {
+            (Some(x), Some(y)) => {
+                let (w, h) = (m.w.unwrap_or(0.0), m.h.unwrap_or(0.0));
+                screen::to_screen_point(x + w / 2.0, y + h / 2.0, &a.space, a.capture_id).ok()
+            }
+            _ => None,
+        };
+        if let Some(text) = m.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            // Fast read first; small text is read again at twice the size.
+            for sharp in [false, true] {
+                let cache = if sharp { &mut sharp_lines } else { &mut screen_lines };
+                if cache.is_none() {
+                    let region = window.or_else(|| display::list_monitors().into_iter().find(|m| m.primary).map(|m| m.bounds));
+                    *cache = match region {
+                        Some(r) => {
+                            let ex = exclude.clone();
+                            platform::blocking(move || crate::screen_text::read(r, &ex, if sharp { 2 } else { 1 })).await.ok()
+                        }
+                        None => None,
+                    }
+                    .or(Some(Vec::new()));
+                }
+                if let Some(r) = cache.as_deref().and_then(|l| crate::screen_text::find_near(l, text, near)) {
+                    found = Some((r, "text", Some(text.to_string())));
+                    break;
+                }
+            }
+            if found.is_none() {
+                missed.push(text.to_string());
+            }
+        }
+        let has_coords = m.x.is_some() && m.y.is_some();
+        if found.is_none() && (m.element.as_ref().is_some_and(ElementTarget::is_present) || has_coords) {
+            let t = resolve_target(&ctx, m.element, m.x, m.y, m.w, m.h, a.space.clone(), a.capture_id).await?;
+            let mut rect = t.rect;
+            let mut source = t.source;
+            if source == "coords" {
+                // A guess from a screenshot: pull it onto the control or the text under it.
+                let guess = rect;
+                let ex = exclude.clone();
+                let snapped = platform::blocking(move || {
+                    let (cx, cy) = (guess.x + guess.width / 2, guess.y + guess.height / 2);
+                    let element = uia::rect_at_point(cx, cy);
+                    let around = Rect { x: guess.x - 80, y: guess.y - 60, width: guess.width + 160, height: guess.height + 120 };
+                    let lines = crate::screen_text::read(around, &ex, 2).unwrap_or_default();
+                    Ok(crate::screen_text::snap(guess, element, &lines))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(r) = snapped {
+                    rect = r;
+                    source = "snapped";
+                }
+            }
+            found = Some((rect, source, t.element_name));
+        }
+        let Some((r, source, name)) = found else { continue };
+        let what = m.label.clone().or(name).unwrap_or_else(|| "область".into());
+        shown.push(json!({ "what": what, "rect": r, "source": source }));
         items.push(json!({
             "kind": "mark",
             "id": format!("mark-{}", uuid::Uuid::new_v4().simple()),
@@ -511,10 +588,16 @@ async fn screen_mark(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
             "shape": mark_shape(m.shape.as_deref()),
             "label": m.label.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             "tone": m.tone.as_deref().unwrap_or("amber"),
-            "delay": i as u64 * MARK_STEP_MS,
+            "delay": shown.len().saturating_sub(1) as u64 * MARK_STEP_MS,
         }));
     }
-    let drawing_secs = (a.marks.len() as f64 * MARK_STEP_MS as f64) / 1000.0;
+    if items.is_empty() && say.is_none() {
+        return Err(AppError::not_found(format!(
+            "Не нашёл на экране: {}. Сделай screen_capture и проверь, что текст виден, или укажи element/координаты",
+            if missed.is_empty() { "цели".to_string() } else { missed.iter().map(|t| format!("«{t}»")).collect::<Vec<_>>().join(", ") }
+        )));
+    }
+    let drawing_secs = (shown.len() as f64 * MARK_STEP_MS as f64) / 1000.0;
     let seconds = a.seconds.unwrap_or(9.0).clamp(2.0, 60.0) + drawing_secs;
     for it in items.iter_mut() {
         it["seconds"] = json!(seconds);
@@ -534,7 +617,7 @@ async fn screen_mark(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
         (1, _) => format!("Обвёл: {}", shown[0]["what"].as_str().unwrap_or("")),
         (n, _) => format!("Обвёл на экране: {n}"),
     };
-    Ok(ToolOutput::ok(summary, json!({ "marks": shown, "seconds": seconds })))
+    Ok(ToolOutput::ok(summary, json!({ "marks": shown, "not_found": missed, "seconds": seconds })))
 }
 
 async fn screen_clear(ctx: ToolCtx, _args: Value) -> AppResult<ToolOutput> {
@@ -803,7 +886,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "screen_mark",
-            description: "Fly out and hand-draw marks around controls/areas in order, with a `say` bubble: show & explain.",
+            description: "Fly out and hand-draw marks in order, with a `say` bubble. Target by `text` (exact visible words) or `element`; coords only for icons.",
             schema: object(
                 json!({
                     "marks": {
@@ -812,6 +895,7 @@ pub fn tools() -> Vec<Tool> {
                         "items": {
                             "type": "object",
                             "properties": {
+                                "text": { "type": "string", "description": "Exact words shown on screen (best for text, messages, links)" },
                                 "element": element_schema(),
                                 "x": { "type": "number", "description": "X (left if w/h, else center)" },
                                 "y": { "type": "number", "description": "Y (top if w/h, else center)" },

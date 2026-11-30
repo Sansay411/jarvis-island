@@ -8,6 +8,9 @@ pub fn snapshot(_hwnd: HWND, _budget: usize) -> AppResult<Snapshot> {
 pub fn render(_s: &Snapshot) -> String {
     String::new()
 }
+pub fn rect_at_point(_x: i32, _y: i32) -> Option<super::display::Rect> {
+    None
+}
 pub fn names_at_point(_x: i32, _y: i32) -> Option<Vec<String>> {
     None
 }

@@ -13,7 +13,7 @@ import { emit } from "@tauri-apps/api/event";
 import { Eyes, type EyeMood } from "../island/Eyes";
 import { isTauri } from "../lib/ipc";
 import { physicalToCssPoint, physicalToCssRect, type ViewportSize } from "./coords";
-import { cumulative, drawMs, flightMs, homePoint, markPoints, normalizeShape, pathD, pointAt, seedOf } from "./marks";
+import { cumulative, drawMs, flightMs, homePoint, markPoints, normalizeShape, pathD, placeBubble, placeLabel, pointAt, seedOf, type Box } from "./marks";
 import type { OverlayBubbleItem, OverlayCursorState, OverlayMarkItem, OverlayMonitor, OverlayTone, Point2D } from "./types";
 
 export interface CompanionMark {
@@ -69,7 +69,9 @@ interface Prepared {
   d: string;
   ink: string;
   label?: string;
-  labelAt: Point2D;
+  /** Bounding box of the drawn stroke (CSS px). */
+  box: Box;
+  arrow: boolean;
   startAt: number;
   drawDur: number;
 }
@@ -106,7 +108,9 @@ export function Companion({ marks, bubbles, cursor, monitor, viewport, reducedMo
         const css = physicalToCssRect({ x: item.x, y: item.y, w: item.w, h: item.h }, monitor);
         const pts = markPoints(normalizeShape(item.shape), css, viewport, seedOf(key));
         const cum = cumulative(pts);
-        const top = pts.reduce((a, p) => (p.y < a.y ? p : a), pts[0]!);
+        const xs = pts.map((p) => p.x);
+        const ys = pts.map((p) => p.y);
+        const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
         return {
           key,
           pts,
@@ -114,7 +118,8 @@ export function Companion({ marks, bubbles, cursor, monitor, viewport, reducedMo
           d: pathD(pts),
           ink: inkOf(item.tone),
           label: item.label?.trim() || undefined,
-          labelAt: { x: top.x, y: top.y - 12 },
+          box,
+          arrow: normalizeShape(item.shape) === "arrow",
           startAt: (firstSeen.current.get(key) ?? now0) + Math.max(0, item.delay ?? 0),
           drawDur: reducedMotion ? 1 : drawMs(pts),
         };
@@ -123,6 +128,23 @@ export function Companion({ marks, bubbles, cursor, monitor, viewport, reducedMo
     // firstSeen is stable per key; now0 only seeds new keys.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marks, monitor, viewport.width, viewport.height, reducedMotion]);
+
+  // Tags: each text once (the first mark that has it), placed off every
+  // mark and off each other.
+  const labels = useMemo(() => {
+    const seen = new Set<string>();
+    const taken: Box[] = prepared.map((m) => m.box);
+    const out: { key: string; text: string; ink: string; at: Box }[] = [];
+    for (const m of prepared) {
+      if (!m.label || seen.has(m.label.toLowerCase())) continue;
+      seen.add(m.label.toLowerCase());
+      const size = { w: Math.min(260, 22 + m.label.length * 7.6), h: 26 };
+      const at = placeLabel(m.box, size, taken, viewport);
+      taken.push(at);
+      out.push({ key: m.key, text: m.label, ink: m.ink, at });
+    }
+    return out;
+  }, [prepared, viewport]);
 
   // Bubbles: the newest one whose delay has passed is shown.
   const bubbleList = useMemo(
@@ -207,14 +229,17 @@ export function Companion({ marks, bubbles, cursor, monitor, viewport, reducedMo
           snap = true;
           setM("thinking");
           if (t >= 1) {
-            // Step out of the way: away from the mark's middle.
+            // Step out of the way. After an arrow: back to its tail, the tip
+            // must stay visible. Otherwise: outward from the mark's middle.
             const c = m.pts.reduce((a, q) => ({ x: a.x + q.x / m.pts.length, y: a.y + q.y / m.pts.length }), { x: 0, y: 0 });
-            const dx = pt.x - c.x;
-            const dy = pt.y - c.y;
+            const from = m.arrow ? m.pts[0]! : pt;
+            const dx = from.x - c.x;
+            const dy = from.y - c.y;
             const n = Math.hypot(dx, dy) || 1;
+            const reach = m.arrow ? 30 : 44;
             rest.current = {
-              x: Math.max(BUDDY_W, Math.min(viewport.width - BUDDY_W, pt.x + (dx / n) * 44)),
-              y: Math.max(BUDDY_H, Math.min(viewport.height - BUDDY_H, pt.y + (dy / n) * 44)),
+              x: Math.max(BUDDY_W, Math.min(viewport.width - BUDDY_W, from.x + (dx / n) * reach)),
+              y: Math.max(BUDDY_H, Math.min(viewport.height - BUDDY_H, from.y + (dy / n) * reach)),
             };
             phase.current = { kind: "hold", key: m.key, t0: now };
           }
@@ -292,9 +317,11 @@ export function Companion({ marks, bubbles, cursor, monitor, viewport, reducedMo
       }
       const b = bubbleRef.current;
       if (b) {
-        const right = next.x + BUDDY_W / 2 + 10 + b.offsetWidth < viewport.width - 12;
-        const bx = right ? next.x + BUDDY_W / 2 + 10 : next.x - BUDDY_W / 2 - 10 - b.offsetWidth;
-        const by = Math.max(12, Math.min(viewport.height - b.offsetHeight - 12, next.y - b.offsetHeight / 2));
+        // Next to the companion, but never over what it marked.
+        const spot = placeBubble(next, { w: b.offsetWidth, h: b.offsetHeight }, prepared.map((pm) => pm.box), viewport, { w: BUDDY_W / 2, h: BUDDY_H / 2 });
+        const right = spot.x > next.x;
+        const bx = spot.x;
+        const by = spot.y;
         b.style.transform = `translate3d(${bx.toFixed(1)}px, ${by.toFixed(1)}px, 0)`;
         b.style.opacity = visible.current ? "1" : "0";
         b.dataset.side = right ? "right" : "left";
@@ -352,21 +379,19 @@ export function Companion({ marks, bubbles, cursor, monitor, viewport, reducedMo
           </g>
         ))}
       </svg>
-      {prepared
-        .filter((m) => m.label)
-        .map((m) => (
-          <div
-            key={`${m.key}-label`}
-            ref={(el) => {
-              if (el) labelRefs.current.set(m.key, el);
-              else labelRefs.current.delete(m.key);
-            }}
-            className="ov-mark-label"
-            style={{ left: `${m.labelAt.x}px`, top: `${m.labelAt.y}px`, color: m.ink }}
-          >
-            {m.label}
-          </div>
-        ))}
+      {labels.map((l) => (
+        <div
+          key={`${l.key}-label`}
+          ref={(el) => {
+            if (el) labelRefs.current.set(l.key, el);
+            else labelRefs.current.delete(l.key);
+          }}
+          className="ov-mark-label"
+          style={{ left: `${l.at.x}px`, top: `${l.at.y}px`, color: l.ink }}
+        >
+          {l.text}
+        </div>
+      ))}
       <div ref={buddyRef} className="ov-buddy" style={{ opacity: 0 }} aria-hidden="true">
         <Eyes mood={mood} lookX={lookX} />
       </div>

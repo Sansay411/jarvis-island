@@ -45,6 +45,7 @@ pub mod platform;
 pub mod reminders;
 pub mod skills;
 pub mod repeat;
+pub mod screen_text;
 pub mod stopwatch;
 pub mod telegram;
 mod shortcuts;

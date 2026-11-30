@@ -241,6 +241,52 @@ fn ocr_bitmap(engine: &OcrEngine, img: &Rgba) -> AppResult<String> {
     Ok(out.join("\n"))
 }
 
+/// One recognised line: each word with its box `[x, y, w, h]` in the pixels
+/// of the image that was read.
+pub type OcrLineBoxes = Vec<(String, [f64; 4])>;
+
+/// Words with their boxes, line by line, from raw RGBA pixels (a screen
+/// capture). `upscale` 2 reads small UI text better; boxes come back in the
+/// original image's pixels either way.
+pub fn ocr_words(width: u32, height: u32, rgba: &[u8], upscale: u32) -> AppResult<Vec<OcrLineBoxes>> {
+    let engine = ocr_engine()?;
+    let limit = ocr_limit();
+    let k = if upscale > 1 && width.max(height) * upscale <= limit { upscale } else { 1 };
+    let img = if k > 1 {
+        let buf = image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| AppError::internal("Неверный размер снимка"))?;
+        let big = image::imageops::resize(&buf, width * k, height * k, image::imageops::FilterType::CatmullRom);
+        Rgba { width: width * k, height: height * k, pixels: big.into_raw() }
+    } else if width.max(height) > limit {
+        shrink(&Rgba { width, height, pixels: rgba.to_vec() }, limit)
+    } else {
+        Rgba { width, height, pixels: rgba.to_vec() }
+    };
+    let fx = width as f64 / img.width as f64;
+    let fy = height as f64 / img.height as f64;
+    let mut bgra = img.pixels;
+    for p in bgra.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    let writer = DataWriter::new().map_err(|e| platform("OCR", e))?;
+    writer.WriteBytes(&bgra).map_err(|e| platform("OCR", e))?;
+    let buffer = writer.DetachBuffer().map_err(|e| platform("OCR", e))?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, img.width as i32, img.height as i32)
+        .map_err(|e| platform("OCR", e))?;
+    let result = engine.RecognizeAsync(&bitmap).and_then(|op| op.join()).map_err(|e| platform("Не удалось распознать текст", e))?;
+    let mut out = Vec::new();
+    for line in result.Lines().map_err(|e| platform("OCR", e))? {
+        let mut words = Vec::new();
+        for w in line.Words().map_err(|e| platform("OCR", e))? {
+            let (Ok(t), Ok(r)) = (w.Text(), w.BoundingRect()) else { continue };
+            words.push((t.to_string(), [r.X as f64 * fx, r.Y as f64 * fy, r.Width as f64 * fx, r.Height as f64 * fy]));
+        }
+        if !words.is_empty() {
+            out.push(words);
+        }
+    }
+    Ok(out)
+}
+
 fn ocr_limit() -> u32 {
     OcrEngine::MaxImageDimension().unwrap_or(4096).max(1024)
 }

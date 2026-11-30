@@ -283,6 +283,19 @@ pub fn names_at_point(x: i32, y: i32) -> Option<Vec<String>> {
     }
 }
 
+/// Bounds of the UI element under a screen point (physical pixels), for
+/// pulling a guessed mark onto the real control.
+pub fn rect_at_point(x: i32, y: i32) -> Option<Rect> {
+    super::com::ensure_mta();
+    let uia = automation().ok()?;
+    unsafe {
+        let el = uia.ElementFromPoint(windows::Win32::Foundation::POINT { x, y }).ok()?;
+        let b = el.CurrentBoundingRectangle().ok()?;
+        let r = Rect { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top };
+        (r.width > 0 && r.height > 0).then_some(r)
+    }
+}
+
 /// Name of an element in a recent snapshot (for risk assessment).
 pub fn element_name(snapshot_id: u64, id: usize) -> Option<String> {
     let last = LAST.lock();
