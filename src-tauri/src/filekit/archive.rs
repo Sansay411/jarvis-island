@@ -80,7 +80,7 @@ pub fn unzip(archive: &Path, dir: &Path, mut progress: impl FnMut(f32) -> bool) 
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|e| io("Архив", e))?;
         if entry.enclosed_name().is_none() {
-            return Err(AppError::invalid(format!("В архиве небезопасный путь «{}» — распаковка отменена", entry.name())));
+            return Err(AppError::invalid(format!("В архиве небезопасный путь «{}» — распаковка отменена", entry.name().unwrap_or_default())));
         }
         if entry.encrypted() {
             return Err(AppError::unsupported("Архив защищён паролем"));
@@ -131,7 +131,7 @@ fn extract_limited(zip: &mut zip::ZipArchive<File>, dir: &Path, progress: &mut i
 pub fn office_text(path: &Path) -> AppResult<String> {
     let file = File::open(path).map_err(|e| io("Файл", e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| AppError::invalid("Документ повреждён"))?;
-    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let names: Vec<String> = zip.file_names().filter_map(Result::ok).map(|n| n.into_owned()).collect();
     let mut parts: Vec<String> = names
         .iter()
         .filter(|n| {
