@@ -413,6 +413,8 @@ mod tests {
         assert!(resolve(&root, "/projects/a.md").is_ok());
         assert!(resolve(&root, "../x.md").is_err());
         assert!(resolve(&root, "a/../../x.md").is_err());
+        // A drive path is absolute only on Windows; elsewhere it is a file name.
+        #[cfg(windows)]
         assert!(resolve(&root, "C:\\Windows\\x.md").is_err());
         std::fs::remove_dir_all(&root).ok();
     }
