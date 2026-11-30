@@ -1293,6 +1293,12 @@ impl VoiceManager {
                                     self.metrics.lock().last_barge_in_ms = Some(ms);
                                     tracing::info!(ms, "barge-in: speech cleared after recognised words");
                                 }
+                                if meaningful && !pl.awake && pl.vm.live_mode() && super::wake::addressed(&t.text).is_some() {
+                                    // Gemini Live mode: the name opens the call, which answers these words.
+                                    tracing::info!("voice: called by name, opening the Gemini Live call");
+                                    pl.vm.hand_off_to_live(Some(t.text.clone()));
+                                    continue;
+                                }
                                 if !meaningful {
                                     if reply_busy { tracing::info!("ignored non-speech during reply"); }
                                     tracing::debug!("ignored non-speech");
@@ -1482,6 +1488,10 @@ impl VoiceManager {
                 }
                 Some(c) = ctl_rx.recv() => {
                     match c {
+                        Ctl::Wake if pl.vm.live_mode() => {
+                            // Gemini Live mode: the click or shortcut opens the call.
+                            pl.vm.hand_off_to_live(None);
+                        }
                         Ctl::Wake => {
                             pl.wake();
                             pl.invite_until = Some(Instant::now() + INVITE_FOR);

@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn transcript_is_short_lines_and_counts_requests() {
         let mut call = ChatMessage::text(Role::Assistant, "");
-        call.tool_calls.push(ToolCall { id: "1".into(), name: "app_launch".into(), arguments: r#"{"query":"телега"}"#.into() });
+        call.tool_calls.push(ToolCall { id: "1".into(), name: "app_launch".into(), arguments: r#"{"query":"телега"}"#.into(), extra: None });
         let msgs = vec![
             ChatMessage::text(Role::User, "Открой телегу"),
             call,

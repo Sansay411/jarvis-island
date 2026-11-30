@@ -294,3 +294,45 @@ with a sample week) and `/qa/reset.html?reason=budget|strict|voluntary&screen=fe
   locks/alarms/valves/garage doors (and whole rooms that contain them) high.
 * QA: `/qa/workspace-showcase.html?scene=settings-memory` (lessons, sample
   data) and `scene=settings-persona` (manners, humour slider).
+
+## Gemini, second brain, backups, brief, loop guard
+
+* Gemini (`ai/gemini.rs`): preset `gemini` on Google's OpenAI-compatible
+  endpoint with its own key `JARVIS/gemini-key` (sent only to
+  `generativelanguage.googleapis.com`; `resolve_key_for_url` picks it).
+  Gemini 3 needs `extra_content.google.thought_signature` echoed back on tool
+  calls (`ToolCall::extra`), sends whole calls without `index`, wraps errors in
+  an array; the request drops `temperature` and sets `reasoning_effort: low`.
+  Live checks: `cargo test --lib gemini -- --ignored --nocapture` (key from
+  Credential Manager; `save_gemini_key` stores one from `JARVIS_GEMINI_KEY`).
+* Gemini voices (`voice/gemini_tts.rs`, ids `gemini:<Name>`):
+  `streamGenerateContent?alt=sse`, PCM16 24 kHz, 3.8 Flash Lite TTS first.
+* Second brain (`brain.rs`, `tools/brain.rs`, setting `brain`): tools
+  `brain_search|read|write` are offered only when the folder is set;
+  `prompt_block` (rules file + `_context/index.md`, cached by mtime) is
+  appended to the system prompt. Writes never go to `_raw/` or hidden
+  folders; every path is checked inside the root after resolving links.
+* Backups: `provider.fallbacks` (default Jarvis Cloud); `ai::unavailable`
+  decides, `turn_loop` switches the client for the rest of the turn when a
+  step fails before any output.
+* `brief.rs`: first addressed turn of the day (4:00–18:00, kv
+  `brief.last_day`) gets today's events and reminders in the turn context;
+  `agent.morningBrief`. `agent/loop_guard.rs`: two steps in a row where every
+  call repeats with the same result → the next step runs without tools.
+* Gemini Live (`voice/gemini_live.rs`, engine `gemini-live`, settings
+  `voice.liveModel`/`liveVoice`): one WebSocket, header `x-goog-api-key`,
+  JSON in binary frames, `parametersJsonSchema` declarations, quick tools in
+  `LIVE_TOOLS`, the rest through `delegate_to_agent` (NON_BLOCKING, answered
+  `WHEN_IDLE`). Reconnects on `goAway`/close with the resumption handle; 60 s
+  of silence ends the call. With the name on, the local listener stays dormant
+  and `hand_off_to_live(seed)` opens the call with the words heard. Live check:
+  `cargo test --lib gemini_live_real -- --ignored --nocapture`.
+* Companion (`src/overlay/Companion.tsx`, `marks.ts`): overlay items `mark`
+  (hand-drawn circle/underline/box/arrow, `delay` ms) and `bubble`; tool
+  `screen_mark`. One rAF loop writes the DOM; the companion rides the virtual
+  cursor too and emits `companion:out` so the island hides its eyes. QA
+  `/qa/overlay.html?scene=mark|cursor` (the hidden browser pane pauses rAF:
+  take screenshots to advance frames).
+* Second cursor: `show_vcursor` waits for the flight (`flight_ms`), typing and
+  keys show it at the caret (`caret_point`).
+

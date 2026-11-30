@@ -22,7 +22,9 @@ import type {
   OverlayCursorPayload,
   OverlayCursorState,
   OverlayDrawPayload,
+  OverlayBubbleItem,
   OverlayItem,
+  OverlayMarkItem,
   OverlayMonitor,
   OverlayRingItem,
   OverlaySnapshot,
@@ -31,6 +33,8 @@ import type {
   ScreenRect,
 } from "./types";
 import { liveItems, mergeItems, wrapItem, type ActiveItem } from "./items";
+import { Companion } from "./Companion";
+import { startPrefsFeed } from "../store/prefs";
 import "./overlay.css";
 
 export interface OverlayQaProps {
@@ -257,6 +261,9 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
       }
     };
 
+    // The companion wears the island's current look.
+    void startPrefsFeed();
+
     void Promise.all([
       listen<OverlayDrawPayload>("overlay:draw", (e) => applyDraw(e.payload)),
       listen("overlay:clear", () => {
@@ -397,6 +404,14 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
   const arrows = active.filter((a): a is ActiveItem & { item: OverlayArrowItem } => a.item.kind === "arrow");
   const captions = active.filter((a): a is ActiveItem & { item: OverlayCaptionItem } => a.item.kind === "caption");
   const cards = active.filter((a): a is ActiveItem & { item: OverlayCardItem } => a.item.kind === "card");
+  const marks = useMemo(
+    () => active.filter((a): a is ActiveItem & { item: OverlayMarkItem } => a.item.kind === "mark").map(({ key, item }) => ({ key, item })),
+    [active],
+  );
+  const bubbles = useMemo(
+    () => active.filter((a): a is ActiveItem & { item: OverlayBubbleItem } => a.item.kind === "bubble").map(({ key, item }) => ({ key, item })),
+    [active],
+  );
 
   const primaryRingCss: CssRect | undefined = rings[0]
     ? physicalToCssRect(
@@ -651,6 +666,9 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
           onMoved={reportInteractiveRects}
         />
       ))}
+
+      {/* The flying companion: marks, bubbles, rides the second cursor */}
+      <Companion marks={marks} bubbles={bubbles} cursor={cursor} monitor={monitor} viewport={viewport} reducedMotion={reducedMotion} />
 
       {/* Click-through virtual second cursor for Jarvis */}
       {cursor && cursor.visible && (() => {

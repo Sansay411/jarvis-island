@@ -386,7 +386,7 @@ fn app_to_open(s: &str) -> Option<String> {
 }
 
 fn call(name: &str, args: Value) -> ToolCall {
-    ToolCall { id:uuid::Uuid::new_v4().to_string(), name:name.into(), arguments:args.to_string() }
+    ToolCall { id:uuid::Uuid::new_v4().to_string(), name:name.into(), arguments:args.to_string(), extra: None }
 }
 
 fn percent(s: &str) -> Option<u8> {

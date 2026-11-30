@@ -379,6 +379,15 @@ pub fn voices() -> AppResult<Vec<TtsVoice>> {
             });
         }
     }
+    if super::gemini_tts::configured() {
+        for (id, name) in super::gemini_tts::VOICES {
+            out.push(TtsVoice {
+                id: format!("{}{id}", super::gemini_tts::PREFIX),
+                name: format!("{name} (Gemini)"),
+                language: "ru-RU".into(),
+            });
+        }
+    }
     if super::elevenlabs::configured() {
         for (id, name) in super::elevenlabs::voices() {
             out.push(TtsVoice {
@@ -460,6 +469,8 @@ pub enum Speaker {
     Eleven(super::elevenlabs::ElevenVoice, std::sync::OnceLock<Option<Box<Speaker>>>, f64),
     /// Yandex SpeechKit, streamed; local fallback when network fails.
     Yandex(super::yandex::YandexVoice, std::sync::OnceLock<Option<Box<Speaker>>>, f64),
+    /// Gemini TTS with the user's AI Studio key; local fallback on failure.
+    Gemini(super::gemini_tts::GeminiVoice, std::sync::OnceLock<Option<Box<Speaker>>>, f64),
 }
 
 /// Best purely offline local voice (Supertonic → Piper → Windows OneCore).
@@ -498,6 +509,9 @@ impl Speaker {
                 rate,
             ));
         }
+        if let Some(id) = voice.strip_prefix(super::gemini_tts::PREFIX) {
+            return Ok(Speaker::Gemini(super::gemini_tts::GeminiVoice::new(id)?, std::sync::OnceLock::new(), rate));
+        }
         if let Some(id) = voice.strip_prefix(super::elevenlabs::PREFIX) {
             return Ok(Speaker::Eleven(
                 super::elevenlabs::ElevenVoice::new(id, rate)?,
@@ -533,12 +547,13 @@ impl Speaker {
             Speaker::Sapi(s) => format!("{} (SAPI)", s.name),
             Speaker::Eleven(e, ..) => format!("{} (ElevenLabs)", e.name),
             Speaker::Yandex(y, ..) => format!("{} (Яндекс)", y.name),
+            Speaker::Gemini(g, ..) => format!("{} (Gemini)", g.name),
         }
     }
 
     /// Synthesise `text` to PCM16 mono at `out_rate` (`SPEAKER_RATE` for playback).
     pub fn synthesize(&self, text: &str, out_rate: u32) -> AppResult<Vec<i16>> {
-        if matches!(self, Speaker::Edge(..) | Speaker::Eleven(..) | Speaker::Yandex(..)) {
+        if matches!(self, Speaker::Edge(..) | Speaker::Eleven(..) | Speaker::Yandex(..) | Speaker::Gemini(..)) {
             let mut all = Vec::new();
             self.synthesize_stream(text, &mut |pcm| {
                 all.extend_from_slice(pcm);
@@ -573,7 +588,7 @@ impl Speaker {
                     };
                 }
             },
-            Speaker::Edge(..) | Speaker::Eleven(..) | Speaker::Yandex(..) => unreachable!("handled above"),
+            Speaker::Edge(..) | Speaker::Eleven(..) | Speaker::Yandex(..) | Speaker::Gemini(..) => unreachable!("handled above"),
         };
         let mono = trim_leading_silence(&mono, rate);
         let mut out = Vec::with_capacity(mono.len() * out_rate as usize / rate as usize + 8);
@@ -619,6 +634,27 @@ impl Speaker {
                         // The free Edge endpoint reset the connection in a live
                         // test (2026-11-18), so the local voice — always there —
                         // speaks instead; ElevenLabs is not asked again for a while.
+                        tracing::warn!("{err}; local voice speaks instead");
+                        match fallback.get_or_init(|| Speaker::new(&local_voice(), *speed).ok().map(Box::new)) {
+                            Some(s) => {
+                                sink(&s.synthesize(text, 24_000)?);
+                                Ok(())
+                            }
+                            None => Err(err),
+                        }
+                    }
+                    other => other,
+                }
+            }
+            Speaker::Gemini(g, fallback, speed) => {
+                let normalized = super::ru_speech::normalize(text);
+                let mut started = false;
+                let res = g.stream(&normalized, &mut |pcm| {
+                    started = true;
+                    sink(pcm)
+                });
+                match res {
+                    Err(err) if !started => {
                         tracing::warn!("{err}; local voice speaks instead");
                         match fallback.get_or_init(|| Speaker::new(&local_voice(), *speed).ok().map(Box::new)) {
                             Some(s) => {

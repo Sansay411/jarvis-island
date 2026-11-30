@@ -3,6 +3,7 @@
 //! [`types`], so adding a provider with a different wire format means a new
 //! adapter next to [`openai`].
 
+pub mod gemini;
 pub mod openai;
 pub mod probe;
 pub mod types;
@@ -38,6 +39,13 @@ pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, requi
     let preset = settings::preset(preset_id);
     if !preset.needs_key {
         return Ok(None);
+    }
+    // Gemini has its own key (shared with the Gemini voices), bound to
+    // Google's origin by construction.
+    if preset.id == "gemini" && gemini::is_gemini_url(base_url) {
+        if let Some(k) = gemini::key() {
+            return Ok(Some(k));
+        }
     }
     let key = secrets::get(secrets::LLM_API_KEY)?.filter(|k| !k.trim().is_empty());
     let origin = origin_of(base_url);
@@ -90,9 +98,68 @@ pub fn client_from_settings(s: &Settings, store: &Store) -> AppResult<OpenAiComp
     Ok(OpenAiCompatible::new(base_url, key, s.provider.model.trim().to_string(), preset.dashscope, s.provider.temperature))
 }
 
+/// Whether a failed request means the model can't serve right now (limit,
+/// key, balance, provider down, model gone), so a backup model should take
+/// the step. Cancels and request problems a backup wouldn't fix are not.
+pub fn unavailable(e: &AppError) -> bool {
+    match e {
+        AppError::RateLimited(_) | AppError::Network(_) | AppError::Timeout(_) => true,
+        AppError::Provider(m) => {
+            let m = m.to_lowercase();
+            ["ключ", "временно", "средств", "лимит", "не найдены", "недоступ", "high demand", "quota", "exhausted", "overloaded"]
+                .iter()
+                .any(|k| m.contains(k))
+        }
+        _ => false,
+    }
+}
+
+/// Clients for the backup models in `s.provider.fallbacks`, in order:
+/// each built like the main one (so keys stay bound to their origins),
+/// skipping the ones that can't be built and the main model itself.
+pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible) -> Vec<(String, OpenAiCompatible)> {
+    let mut out: Vec<(String, OpenAiCompatible)> = Vec::new();
+    for fb in s.provider.fallbacks.iter().take(3) {
+        let preset = settings::preset(&fb.preset);
+        if preset.id != fb.preset {
+            continue;
+        }
+        let model = if fb.model.trim().is_empty() { preset.default_model.to_string() } else { fb.model.trim().to_string() };
+        if model.is_empty() {
+            continue;
+        }
+        let mut alt = s.clone();
+        alt.provider.preset = preset.id.to_string();
+        // The main provider's own URL override applies to its other models.
+        alt.provider.base_url = if preset.id == s.provider.preset { s.provider.base_url.clone() } else { String::new() };
+        alt.provider.model = model.clone();
+        alt.provider.vision_model = String::new();
+        let Ok(c) = client_from_settings(&alt, store) else { continue };
+        if (c.base_url == primary.base_url && c.model == primary.model) || out.iter().any(|(_, o)| o.base_url == c.base_url && o.model == c.model) {
+            continue;
+        }
+        let label = preset.label.split(['—', '(']).next().unwrap_or(preset.label).trim().to_string();
+        out.push((format!("{label}: {model}"), c));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::origin_of;
+
+    #[test]
+    fn unavailable_errors_switch_to_a_backup() {
+        use super::unavailable;
+        use crate::error::AppError;
+        assert!(unavailable(&AppError::RateLimited(20)));
+        assert!(unavailable(&AppError::Provider("Провайдер временно недоступен (HTTP 503)".into())));
+        assert!(unavailable(&AppError::Provider("Провайдер отклонил API-ключ. Проверьте ключ".into())));
+        assert!(unavailable(&AppError::Provider("Дневной лимит Jarvis Cloud исчерпан.".into())));
+        assert!(unavailable(&AppError::Network("reset".into())));
+        assert!(!unavailable(&AppError::Cancelled));
+        assert!(!unavailable(&AppError::Provider("Модель «x» не поддерживает вызов инструментов".into())));
+    }
 
     #[test]
     fn origins() {

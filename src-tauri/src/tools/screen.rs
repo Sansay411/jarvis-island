@@ -306,16 +306,69 @@ struct ActArgs {
     steps: Vec<ActStep>,
 }
 
+/// How long the second cursor needs to fly from where it is (or from the
+/// island, the first time) to `(x, y)`: the user sees where JARVIS goes
+/// before it clicks. Mirrors the overlay's 240 ms glide plus distance.
+fn flight_ms(from: Option<(i32, i32)>, x: i32, y: i32) -> u64 {
+    let (fx, fy) = from.unwrap_or_else(|| {
+        let m = display::list_monitors().into_iter().find(|m| m.primary).map(|m| m.bounds);
+        m.map(|b| (b.x + b.width / 2, b.y)).unwrap_or((x, 0))
+    });
+    let d = (((x - fx) as f64).powi(2) + ((y - fy) as f64).powi(2)).sqrt();
+    (150.0 + d / 5.0).clamp(160.0, 520.0) as u64
+}
+
 fn show_vcursor(app: &tauri::AppHandle, enabled: bool, x: i32, y: i32, label: Option<&str>, clicking: bool) {
     if !enabled {
         return;
     }
+    let from = crate::overlay::cursor_pos();
     if crate::overlay::cursor_show(app, x, y, label, "moving").is_ok() {
-        std::thread::sleep(Duration::from_millis(85));
+        std::thread::sleep(Duration::from_millis(flight_ms(from, x, y)));
         if clicking {
             let _ = crate::overlay::cursor_click(app, x, y, label);
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+}
+
+/// The text caret of the foreground window in screen pixels, if it has one.
+#[cfg(windows)]
+fn caret_point() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return None;
+        }
+        let tid = GetWindowThreadProcessId(fg, None);
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(tid, &mut info).ok()?;
+        if info.hwndCaret.is_invalid() {
+            return None;
+        }
+        let r = info.rcCaret;
+        let mut p = POINT { x: r.left, y: r.bottom };
+        ClientToScreen(info.hwndCaret, &mut p).ok().ok()?;
+        Some((p.x, p.y))
+    }
+}
+
+#[cfg(not(windows))]
+fn caret_point() -> Option<(i32, i32)> {
+    None
+}
+
+/// Typing or pressing keys: the second cursor waits at the caret (or where
+/// it last clicked) with «печатает…».
+fn show_vtyping(app: &tauri::AppHandle, enabled: bool, label: &str) {
+    if !enabled {
+        return;
+    }
+    if let Some((x, y)) = caret_point().or_else(crate::overlay::cursor_pos) {
+        let _ = crate::overlay::cursor_show(app, x, y, Some(label), "typing");
     }
 }
 
@@ -465,11 +518,14 @@ struct TypeArgs {
     window_query: Option<String>,
 }
 
-async fn input_type(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
+async fn input_type(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let a: TypeArgs = parse(args)?;
     let n = a.text.chars().count();
+    let use_vcursor = ctx.state().store.settings().agent.virtual_cursor;
+    let app = ctx.app.clone();
     platform::blocking(move || {
         ensure_target_window(a.hwnd, a.window_query.as_deref())?;
+        show_vtyping(&app, use_vcursor, "Печатаю");
         input::type_text(&a.text)
     })
     .await?;
@@ -483,11 +539,14 @@ struct KeyArgs {
     window_query: Option<String>,
 }
 
-async fn input_key(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
+async fn input_key(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let a: KeyArgs = parse(args)?;
     let keys = a.keys.clone();
+    let use_vcursor = ctx.state().store.settings().agent.virtual_cursor;
+    let app = ctx.app.clone();
     platform::blocking(move || {
         ensure_target_window(a.hwnd, a.window_query.as_deref())?;
+        show_vtyping(&app, use_vcursor, &a.keys);
         input::key_chord(&a.keys)
     })
     .await?;
@@ -647,8 +706,14 @@ async fn input_sequence(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
                         input::scroll(x, y, down, right)?;
                     }
                 }
-                Action::Type(text) => input::type_text(&text)?,
-                Action::Key(keys) => input::key_chord(&keys)?,
+                Action::Type(text) => {
+                    show_vtyping(&app, use_vcursor, "Печатаю");
+                    input::type_text(&text)?
+                }
+                Action::Key(keys) => {
+                    show_vtyping(&app, use_vcursor, &keys);
+                    input::key_chord(&keys)?
+                }
                 Action::Wait(ms) => std::thread::sleep(Duration::from_millis(ms)),
             }
             done += 1;

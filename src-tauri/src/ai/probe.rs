@@ -982,7 +982,8 @@ mod tests {
 
     #[test]
     fn token_estimate_from_real_prompt_and_tools_is_realistic() {
-        let specs = crate::tools::builtin_specs();
+        // As a turn sends them: the notes tools only come with a notes folder.
+        let specs: Vec<_> = crate::tools::builtin_specs().into_iter().filter(|s| !s.name.starts_with("brain_")).collect();
         let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
         let settings = Settings::default();
         let sys = prompt::system_prompt(&prompt::PromptInputs {

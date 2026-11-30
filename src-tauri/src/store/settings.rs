@@ -35,6 +35,14 @@ pub const PRESETS: &[ProviderPreset] = &[
         dashscope: false,
     },
     ProviderPreset {
+        id: "gemini",
+        label: "Google Gemini — свой ключ AI Studio",
+        base_url: crate::ai::gemini::OPENAI_BASE,
+        default_model: "gemini-3.1-flash-lite",
+        needs_key: true,
+        dashscope: false,
+    },
+    ProviderPreset {
         id: "dashscope-intl",
         label: "Qwen — Model Studio, Сингапур",
         base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -120,6 +128,8 @@ pub struct ProviderSettings {
     /// Model used when a request carries images; empty = same as `model`.
     pub vision_model: String,
     pub temperature: f32,
+    /// Tried in order when the main model is unavailable.
+    pub fallbacks: Vec<FallbackModel>,
 }
 
 impl Default for ProviderSettings {
@@ -131,6 +141,7 @@ impl Default for ProviderSettings {
             model: p.default_model.into(),
             vision_model: String::new(),
             temperature: 0.3,
+            fallbacks: vec![FallbackModel { preset: "jarvis-cloud".into(), model: "deepseek-flash".into() }],
         }
     }
 }
@@ -147,8 +158,12 @@ impl ProviderSettings {
 pub struct VoiceSettings {
     pub enabled: bool,
     /// "local": GigaAM on this PC + the chat model + neural speech.
-    /// "realtime": Qwen Omni Realtime (DashScope key).
+    /// "gemini-live": a live speech-to-speech call with Gemini (own key).
+    /// "realtime": Qwen Omni Realtime (DashScope key, legacy).
     pub engine: String,
+    /// Gemini Live model and its voice (`voice::gemini_live`).
+    pub live_model: String,
+    pub live_voice: String,
     /// Recognition model id from `voice::models::ASSETS`.
     pub stt_model: String,
     /// Voice id from `voice::tts::voices()`; empty = best downloaded voice.
@@ -190,6 +205,8 @@ impl Default for VoiceSettings {
         VoiceSettings {
             enabled: true,
             engine: "local".into(),
+            live_model: crate::voice::gemini_live::DEFAULT_MODEL.into(),
+            live_voice: "Charon".into(),
             stt_model: "gigaam-v3".into(),
             tts_voice: String::new(),
             tts_rate: 1.1,
@@ -298,6 +315,9 @@ pub struct AgentSettings {
     /// Show JARVIS's own non-disruptive virtual cursor while automating UI.
     #[serde(default = "default_true")]
     pub virtual_cursor: bool,
+    /// The first reply of the day opens with today's plan (`crate::brief`).
+    #[serde(default = "default_true")]
+    pub morning_brief: bool,
 }
 
 fn default_true() -> bool {
@@ -314,6 +334,7 @@ impl Default for AgentSettings {
             learn_skills: true,
             self_learning: true,
             virtual_cursor: true,
+            morning_brief: true,
         }
     }
 }
@@ -554,6 +575,26 @@ pub struct Settings {
     pub mentor: MentorSettings,
     pub telegram: TelegramSettings,
     pub onboarding: OnboardingSettings,
+    pub brain: BrainSettings,
+}
+
+/// «Второй мозг»: the user's notes folder (`crate::brain`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrainSettings {
+    pub enabled: bool,
+    /// Absolute path of the notes folder; empty = off.
+    pub root: String,
+}
+
+/// A model to switch to when the main one is unavailable (limit, bad key,
+/// provider down). Only presets whose key is known can serve: Jarvis Cloud,
+/// Gemini (own key), local servers, or the main provider's other models.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FallbackModel {
+    pub preset: String,
+    pub model: String,
 }
 
 /// Whether the first-run «Знакомство» window should open on island start.

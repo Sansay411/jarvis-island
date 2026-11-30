@@ -18,6 +18,8 @@ pub const AZURE_SPEECH_KEY: &str = "JARVIS/azure-speech-key";
 pub const AZURE_SPEECH_REGION: &str = "JARVIS/azure-speech-region";
 /// ElevenLabs API key (the user's own plan).
 pub const ELEVENLABS_KEY: &str = "JARVIS/elevenlabs-key";
+/// Google AI Studio key: Gemini chat models and Gemini voices.
+pub const GEMINI_KEY: &str = "JARVIS/gemini-key";
 /// Yandex SpeechKit: API key of a service account (role ai.speechkit-tts.user).
 pub const YANDEX_SPEECH_KEY: &str = "JARVIS/yandex-speech-key";
 /// Google Calendar OAuth client secret (the user's own Cloud project).

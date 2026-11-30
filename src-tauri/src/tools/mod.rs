@@ -5,6 +5,7 @@
 //! connected ([`crate::mcp`]) are listed and run through the same registry.
 
 mod apps;
+mod brain;
 mod browser;
 mod clipboard_history;
 pub mod connect;
@@ -165,6 +166,7 @@ fn builtin_tools() -> Vec<Tool> {
         .chain(files::tools())
         .chain(shell::tools())
         .chain(memory::tools())
+        .chain(brain::tools())
         .chain(learn::tools())
         .chain(screen::tools())
         .chain(dev::tools())

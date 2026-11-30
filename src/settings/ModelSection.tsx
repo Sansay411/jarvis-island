@@ -14,6 +14,9 @@ import {
   type ModelsListResult,
 } from "./modelProbe";
 
+/** Gemini chat models that call tools well (checked 2026-11-30). */
+const GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.1-pro-preview"];
+
 export interface ProviderPreset {
   id: string;
   label: string;
@@ -29,6 +32,80 @@ export interface ProviderDraft {
   model: string;
   visionModel: string;
   temperature: number;
+  fallbacks?: FallbackModel[];
+}
+
+export interface FallbackModel {
+  preset: string;
+  model: string;
+}
+
+/** Presets a backup can use without asking for another key. */
+const BACKUP_PRESETS = ["jarvis-cloud", "gemini", "ollama", "lmstudio"];
+
+function FallbackRows({
+  provider,
+  presets,
+  onChange,
+}: {
+  provider: ProviderDraft;
+  presets: ProviderPreset[];
+  onChange: (next: FallbackModel[]) => void;
+}) {
+  const list = provider.fallbacks ?? [];
+  const options = presets.filter((p) => BACKUP_PRESETS.includes(p.id) || p.id === provider.preset);
+  const rows = [...list.slice(0, 2), ...(list.length < 2 ? [{ preset: "", model: "" }] : [])];
+  const update = (i: number, patch: Partial<FallbackModel>) => {
+    const next = rows.map((r, j) => (j === i ? { ...r, ...patch } : r)).filter((r) => r.preset);
+    onChange(next);
+  };
+  return (
+    <>
+      {rows.map((row, i) => {
+        const p = presets.find((x) => x.id === row.preset);
+        return (
+          <Row
+            key={i}
+            label={i === 0 ? "Запасная модель" : "Вторая запасная"}
+            hint={
+              i === 0
+                ? "Если основная модель упёрлась в лимит, ключ не подошёл или провайдер недоступен, шаг продолжит запасная."
+                : undefined
+            }
+          >
+            <div className="inline">
+              <select
+                value={row.preset}
+                style={{ maxWidth: 190 }}
+                onChange={(e) => {
+                  const np = presets.find((x) => x.id === e.target.value);
+                  update(i, { preset: e.target.value, model: np?.defaultModel ?? "" });
+                }}
+              >
+                <option value="">Нет</option>
+                {options.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              {row.preset && row.preset !== "jarvis-cloud" && (
+                <input
+                  className="mono"
+                  style={{ minWidth: 170, flex: 1 }}
+                  value={row.model}
+                  placeholder={p?.defaultModel || "модель"}
+                  spellCheck={false}
+                  list={row.preset === "gemini" ? "gemini-models" : undefined}
+                  onChange={(e) => update(i, { model: e.target.value })}
+                />
+              )}
+            </div>
+          </Row>
+        );
+      })}
+    </>
+  );
 }
 
 export interface ModelSectionQaMock {
@@ -355,6 +432,8 @@ export function ModelSection({
           ? "DeepSeek V4.1 Flash через Jarvis Cloud: без ключа, с дневным лимитом на устройство."
           : preset.id === "deepseek"
             ? "V4.1 Flash: быстрые ответы, понимание экрана и поиск в интернете."
+            : preset.id === "gemini"
+              ? "gemini-3.1-flash-lite: ответ за ~1 с. gemini-3.5-flash и gemini-3.8-flash: умнее, но дольше."
             : preset.dashscope
               ? "qwen3.8-flash: быстрее, qwen3.8-max: сильнее."
               : preset.id === "ollama"
@@ -381,12 +460,15 @@ export function ModelSection({
           )}
         </>
       ) : (
-        <input
-          className="mono"
-          value={provider.model}
-          spellCheck={false}
-          onChange={(e) => onPatchProvider({ model: e.target.value })}
-        />
+        <>
+          <input
+            className="mono"
+            value={provider.model}
+            spellCheck={false}
+            list={preset.id === "gemini" ? "gemini-models" : undefined}
+            onChange={(e) => onPatchProvider({ model: e.target.value })}
+          />
+        </>
       )}
     </Row>
   );
@@ -451,7 +533,7 @@ export function ModelSection({
             {preset.id === "custom" && !hasLlmKey && (
               <p className="probe-key-hint">Для локальных адресов (localhost) ключ не обязателен.</p>
             )}
-            {hasLlmKey && llmKeyMatchesOrigin === false && preset.id !== "custom" && (
+            {hasLlmKey && llmKeyMatchesOrigin === false && preset.id !== "custom" && preset.id !== "gemini" && (
               <p className="probe-key-hint">
                 Сохранённый ключ относится к другому провайдеру — нажмите «Заменить», чтобы указать ключ для {preset.label}.
               </p>
@@ -459,7 +541,7 @@ export function ModelSection({
           </>
         )}
 
-        {(isLocal || preset.defaultModel === "") && modelInputRow}
+        {(isLocal || preset.defaultModel === "" || preset.id === "gemini") && modelInputRow}
 
         {isLocal && provider.model.trim() && (
           <div className={`probe-card${probe ? ` is-${probe.verdict}` : ""}`} role="region" aria-label="Проверка локальной модели">
@@ -558,10 +640,17 @@ export function ModelSection({
           <details className="more">
             <summary>{isLocal ? "Дополнительные настройки сервера" : "Адрес API и модель для экрана"}</summary>
             {(!isLocal || preset.id !== "custom") && apiUrlRow}
-            {!isLocal && preset.defaultModel !== "" && modelInputRow}
+            {!isLocal && preset.defaultModel !== "" && preset.id !== "gemini" && modelInputRow}
             {!showVisionFieldOutside && visionModelRow}
           </details>
         )}
+
+        <FallbackRows provider={provider} presets={presets} onChange={(fallbacks) => onPatchProvider({ fallbacks })} />
+        <datalist id="gemini-models">
+          {GEMINI_MODELS.map((m) => (
+            <option key={m} value={m} />
+          ))}
+        </datalist>
 
         <Row label="Проверить подключение" hint="Короткий запрос к модели с текущими настройками.">
           <button className="btn" disabled={busy} onClick={onTest}>

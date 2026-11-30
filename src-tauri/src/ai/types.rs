@@ -20,12 +20,17 @@ pub enum Part {
     Image { data_url: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     /// Raw JSON arguments exactly as the model produced them.
     pub arguments: String,
+    /// Provider data that must travel back with the call unchanged (Gemini
+    /// sends `extra_content.google.thought_signature` and rejects the next
+    /// step without it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -179,7 +179,7 @@ pub fn target_point_from_items(items: &[Value]) -> Option<(i32, i32)> {
         Some(((x + w / 2.0).round() as i32, (y + h / 2.0).round() as i32))
     };
     items.iter().find_map(|item| match item.get("kind").and_then(Value::as_str).unwrap_or("") {
-        "ring" | "caption" => center(item),
+        "ring" | "caption" | "mark" => center(item),
         "arrow" => item.get("to").and_then(center),
         "card" => item.get("anchor").and_then(center),
         _ => None,
@@ -545,7 +545,8 @@ fn hide(app: &AppHandle) {
     });
 }
 
-/// Draw overlay items (tagged by `kind`: `ring`, `arrow`, `caption`, `card`)
+/// Draw overlay items (tagged by `kind`: `ring`, `arrow`, `caption`, `card`,
+/// `mark`, `bubble`)
 /// given in physical screen pixels.
 ///
 /// Creates the overlay window if needed, moves it onto the monitor holding
@@ -666,6 +667,11 @@ fn emit_cursor(app: &AppHandle, x: i32, y: i32, label: Option<&str>, mode: &str,
     app.emit_to(LABEL, EVT_CURSOR, json!({ "cursor": cursor, "monitor": mon }))
         .map_err(|e| AppError::internal(format!("Не удалось показать курсор на экране: {e}")))?;
     Ok(())
+}
+
+/// Where the virtual cursor is now (physical pixels), if it is shown.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    state().inner.lock().cursor.as_ref().filter(|c| c.visible).map(|c| (c.x, c.y))
 }
 
 /// Show or move Jarvis's click-through virtual cursor at physical `(x, y)`.

@@ -72,6 +72,7 @@ pub struct SettingsView {
     pub azure_region: String,
     pub has_elevenlabs_key: bool,
     pub has_yandex_key: bool,
+    pub has_gemini_key: bool,
     pub log_path: Option<String>,
     pub data_path: Option<String>,
 }
@@ -95,6 +96,7 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView 
         azure_region,
         has_elevenlabs_key: crate::voice::elevenlabs::configured(),
         has_yandex_key: crate::voice::yandex::key().is_some(),
+        has_gemini_key: crate::ai::gemini::configured(),
         log_path: log_file,
         data_path: app.path().app_local_data_dir().ok().map(|p| p.display().to_string()),
     }
@@ -139,6 +141,8 @@ pub enum SecretKind {
     Azure,
     Elevenlabs,
     Yandex,
+    /// Google AI Studio key: the Gemini chat preset and Gemini voices.
+    Gemini,
 }
 
 fn target(kind: &SecretKind) -> &'static str {
@@ -148,6 +152,7 @@ fn target(kind: &SecretKind) -> &'static str {
         SecretKind::Azure => secrets::AZURE_SPEECH_KEY,
         SecretKind::Elevenlabs => secrets::ELEVENLABS_KEY,
         SecretKind::Yandex => secrets::YANDEX_SPEECH_KEY,
+        SecretKind::Gemini => secrets::GEMINI_KEY,
     }
 }
 
@@ -176,6 +181,9 @@ pub fn secret_set(app: AppHandle, state: State<'_, AppState>, kind: SecretKind, 
     secrets::set(target(&kind), v)?;
     if matches!(kind, SecretKind::Yandex) {
         crate::voice::yandex::forget_refusal();
+    }
+    if matches!(kind, SecretKind::Gemini) {
+        crate::voice::gemini_tts::forget_refusal();
     }
     if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();

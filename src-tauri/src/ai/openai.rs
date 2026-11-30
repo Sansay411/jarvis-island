@@ -80,7 +80,13 @@ fn wire_message(m: &ChatMessage) -> Value {
                 v["tool_calls"] = m
                     .tool_calls
                     .iter()
-                    .map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } }))
+                    .map(|c| {
+                        let mut call = json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } });
+                        if let Some(extra) = &c.extra {
+                            call["extra_content"] = extra.clone();
+                        }
+                        call
+                    })
                     .collect();
             }
             v
@@ -146,6 +152,8 @@ struct PartialCall {
     id: String,
     name: String,
     args: String,
+    /// `extra_content` (Gemini thought signature), echoed back verbatim.
+    extra: Option<Value>,
 }
 
 fn looks_like_vision_unsupported(detail: &str) -> bool {
@@ -162,7 +170,11 @@ fn looks_like_vision_unsupported(detail: &str) -> bool {
 }
 
 fn error_from_response(status: reqwest::StatusCode, body: &str, model: &str) -> AppError {
-    let parsed: Option<Value> = serde_json::from_str(body).ok();
+    // Gemini's OpenAI-compatible endpoint wraps the error in an array.
+    let parsed: Option<Value> = serde_json::from_str::<Value>(body).ok().map(|v| match v {
+        Value::Array(mut a) if !a.is_empty() => a.swap_remove(0),
+        v => v,
+    });
     let detail = parsed
         .as_ref()
         .and_then(|v| v.pointer("/error/message").or_else(|| v.get("message")))
@@ -370,6 +382,17 @@ impl OpenAiCompatible {
         if self.dashscope {
             body["enable_thinking"] = Value::Bool(false);
         }
+        if super::gemini::is_gemini_url(&self.base_url) {
+            // Gemini 3 loops at low temperatures (Google asks to keep its
+            // default) and thinks hard by default: "low" keeps tool calls
+            // quick (measured 1.1 s to a call on 3.1 Flash Lite).
+            if let Some(o) = body.as_object_mut() {
+                o.remove("temperature");
+            }
+            if self.model.starts_with("gemini-") {
+                body["reasoning_effort"] = json!("low");
+            }
+        }
         if self.supports_web() {
             // DeepSeek defaults to high reasoning; explicit non-thinking is
             // essential for short desktop commands and valid tool history.
@@ -568,6 +591,12 @@ impl OpenAiCompatible {
                             slot.id = id.to_string();
                         }
                     }
+                    if let Some(extra) = tc.get("extra_content").filter(|v| v.is_object()) {
+                        if extra.to_string().len() > MAX_TOOL_ARGS {
+                            return Err(AppError::Provider("Служебные данные вызова инструмента слишком длинные".into()));
+                        }
+                        slot.extra = Some(extra.clone());
+                    }
                     if let Some(f) = tc.get("function") {
                         if let Some(name) = f.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                             if slot.name.is_empty() {
@@ -611,6 +640,7 @@ impl OpenAiCompatible {
                 id: if c.id.is_empty() { format!("call_{i}_{}", uuid::Uuid::new_v4().simple()) } else { c.id },
                 name: c.name,
                 arguments: if c.args.trim().is_empty() { "{}".into() } else { c.args },
+                extra: c.extra,
             })
             .collect();
 
@@ -676,7 +706,7 @@ mod tests {
         let m = ChatMessage {
             role: Role::Assistant,
             parts: vec![],
-            tool_calls: vec![ToolCall { id: "c1".into(), name: "system_volume".into(), arguments: "{\"percent\":30}".into() }],
+            tool_calls: vec![ToolCall { id: "c1".into(), name: "system_volume".into(), arguments: "{\"percent\":30}".into(), extra: None }],
             tool_call_id: None,
         };
         let w = wire_message(&m);

@@ -84,11 +84,40 @@ export interface OverlayCardItem {
   spec: CardSpec;
 }
 
+/** A hand-drawn mark the companion draws around a rect (physical pixels). */
+export interface OverlayMarkItem {
+  kind: "mark";
+  id?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shape?: "circle" | "underline" | "box" | "arrow";
+  label?: string;
+  tone?: OverlayTone;
+  /** Milliseconds after arrival before the companion starts drawing it. */
+  delay?: number;
+  seconds?: number;
+  persistent?: boolean;
+}
+
+/** What the companion says, in a bubble next to it. */
+export interface OverlayBubbleItem {
+  kind: "bubble";
+  id?: string;
+  text: string;
+  delay?: number;
+  seconds?: number;
+  persistent?: boolean;
+}
+
 export type OverlayItem =
   | OverlayRingItem
   | OverlayArrowItem
   | OverlayCaptionItem
-  | OverlayCardItem;
+  | OverlayCardItem
+  | OverlayMarkItem
+  | OverlayBubbleItem;
 
 export type OverlayCursorMode = "moving" | "click" | "typing" | "busy";
 

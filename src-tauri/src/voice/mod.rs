@@ -20,6 +20,8 @@ use macos::{probe_mic_in_child, relaunch};
 pub mod azure;
 pub mod edge;
 pub mod elevenlabs;
+pub mod gemini_live;
+pub mod gemini_tts;
 pub(crate) mod intent;
 mod local;
 pub mod miclab;
@@ -335,6 +337,8 @@ pub struct VoiceManager {
     /// what it hears meanwhile.
     mic_test: std::sync::atomic::AtomicBool,
     pub mic_lab: miclab::MicLab,
+    /// Words heard with the name, for the Gemini Live call about to start.
+    live_seed: Mutex<Option<String>>,
 }
 
 impl VoiceManager {
@@ -358,6 +362,7 @@ impl VoiceManager {
             mic_audio: Mutex::new(std::sync::Weak::new()),
             mic_test: std::sync::atomic::AtomicBool::new(false),
             mic_lab: miclab::MicLab::default(),
+            live_seed: Mutex::new(None),
         });
 
         // Allow internal subsystems (`speak_aloud`, Focus completion, etc.) to
@@ -431,6 +436,30 @@ impl VoiceManager {
 
     fn set_awake(&self, v: bool) {
         self.awake.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Conversations are Gemini Live calls (the name listener stays local).
+    pub fn live_mode(&self) -> bool {
+        let v = self.app.state::<AppState>().store.settings().voice;
+        v.enabled && v.engine == gemini_live::ENGINE
+    }
+
+    /// The name was heard while waiting for it in Gemini Live mode: close the
+    /// local listener and open the call, answering `seed` first.
+    pub fn hand_off_to_live(self: &Arc<Self>, seed: Option<String>) {
+        *self.live_seed.lock() = seed;
+        let me = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            if let Some(s) = me.session.lock().take() {
+                s.cancel.cancel();
+            }
+            // The microphone must be released before the call opens it again.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Err(e) = me.start(false) {
+                tracing::warn!("Gemini Live call not started: {e}");
+                me.set_state(VoiceState::Error, Some(e.to_string()), None);
+            }
+        });
     }
 
     fn wake_word_on(&self) -> bool {
@@ -884,7 +913,7 @@ impl VoiceManager {
         if !v.enabled {
             return Ok(false);
         }
-        if v.engine != "realtime" {
+        if v.engine == "local" {
             let ready = ["gigaam-v3", "silero-vad"]
                 .iter()
                 .all(|id| models::asset(id).is_some_and(|a| a.installed()));
@@ -974,6 +1003,15 @@ impl VoiceManager {
         if !settings.voice.enabled {
             return Err(AppError::invalid("Голосовой режим выключен в настройках"));
         }
+        let live = settings.voice.engine == gemini_live::ENGINE && !dormant;
+        let live_key = if live {
+            Some(crate::ai::gemini::key().ok_or_else(|| {
+                AppError::invalid("Для Gemini Live нужен ключ Gemini — Настройки → Голос → «Облачные голоса» или Настройки → Модель")
+            })?)
+        } else {
+            None
+        };
+        let live_seed = if live { self.live_seed.lock().take() } else { None };
         let realtime = settings.voice.engine == "realtime";
         let key = if realtime {
             if settings.voice.reuse_llm_key {
@@ -1000,28 +1038,39 @@ impl VoiceManager {
             *s = Some(Session {
                 id: session_id,
                 cancel: c.clone(),
-                ctl: (!realtime).then_some(ctl_tx),
+                ctl: (!realtime && !live).then_some(ctl_tx),
                 input_device: settings.voice.input_device.clone(),
                 output_device: settings.voice.output_device.clone(),
                 engine: settings.voice.engine.clone(),
             });
             c
         };
-        let dormant = dormant && !realtime;
+        let dormant = dormant && !realtime && !live;
         self.set_awake(!dormant);
         if !dormant {
             self.set_state(VoiceState::Connecting, None, None);
         }
         let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            let res = match key {
-                Some(key) => me.run_realtime(settings.voice.clone(), key, cancel.clone()).await,
-                None => me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, dormant).await,
+            let res = match (live_key, key) {
+                (Some(key), _) => me.run_gemini_live(settings.voice.clone(), key, live_seed, cancel.clone()).await,
+                (None, Some(key)) => me.run_realtime(settings.voice.clone(), key, cancel.clone()).await,
+                (None, None) => me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, dormant).await,
             };
             if !finish_session(&me.session,session_id) { return; }
             let was_awake = me.awake.swap(false, std::sync::atomic::Ordering::Relaxed);
             match res {
-                Ok(()) | Err(AppError::Cancelled) => me.set_state(VoiceState::Idle, None, None),
+                Ok(()) | Err(AppError::Cancelled) => {
+                    me.set_state(VoiceState::Idle, None, None);
+                    // After a live call: back to waiting for the name.
+                    if live && me.wake_word_on() {
+                        let again = me.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            again.apply_settings();
+                        });
+                    }
+                }
                 // The background name listener failed (a wedged microphone):
                 // no error on the island, try again later.
                 Err(e) if !was_awake => {

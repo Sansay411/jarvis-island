@@ -280,7 +280,30 @@ function useIslandController(nativeGeometry: NotchGeometry | null) {
   }, [workspaceOpen]);
 }
 
-/** After 23:00 and before 6:00 the eyes rest heavy-lidded. */
+/** The companion flew out of the island onto the screen (`overlay/Companion`):
+ *  the island's own eyes step aside until it comes back. */
+function useCompanionOut(): boolean {
+  const [out, setOut] = useState(false);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let off: (() => void) | undefined;
+    let alive = true;
+    void listen<{ out: boolean }>("companion:out", (e) => setOut(!!e.payload?.out)).then((f) => {
+      if (alive) off = f;
+      else f();
+    });
+    // Never stay eyeless if the overlay went away mid-flight.
+    const t = out ? window.setTimeout(() => setOut(false), 20_000) : undefined;
+    return () => {
+      alive = false;
+      off?.();
+      if (t) window.clearTimeout(t);
+    };
+  }, [out]);
+  return out;
+}
+
+/** After 23:00 and before 6:00 the eyes blink slower. */
 function useNight(): boolean {
   const [night, setNight] = useState(() => isNight());
   useEffect(() => {
@@ -388,6 +411,7 @@ export function Island() {
   });
   const activity = runningTool ? activityOf(runningTool) : null;
   const night = useNight();
+  const companionOut = useCompanionOut();
   const voiceState = useVoice((s) => s.state);
 
   // Eyes follow live `outputLevel` whenever voice session OR standalone TTS is speaking.
@@ -694,7 +718,7 @@ export function Island() {
           )}
         </motion.div>
 
-        <div className="island-eyes" style={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}>
+        <div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}`} style={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}>
           <Eyes
             mood={mode === "voice" ? voiceMood(voiceState, agentMood) : moodFor(mode, agentMood, hovered, ttsSpeaking)}
             level={voiceLevel}

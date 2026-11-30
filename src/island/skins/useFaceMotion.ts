@@ -20,9 +20,9 @@ export const RIGHT_CX = BOX_W / 2 + EYE_GAP / 2;
 export const HEIGHT_FOR: Record<EyeMood, number> = {
   idle: 13,
   attentive: 14.6,
-  thinking: 7.5,
-  listening: 9.6,
-  speaking: 9.6,
+  thinking: 10.5,
+  listening: 11,
+  speaking: 11,
   happy: 13,
   error: 3.2,
   sleep: 2.4,
@@ -108,7 +108,9 @@ export function useFaceMotion(props: EyesProps, options: FaceMotionOptions = {})
   const lvl = level ?? zero;
   const gaze = lookX ?? zero;
 
-  const resting = mood === "idle" && sleepy ? 6.5 : HEIGHT_FOR[mood];
+  // Night keeps the eyes whole (half-height «sleepy» eyes read as squashed
+  // pills); late hours only slow the blinks down.
+  const resting = HEIGHT_FOR[mood];
   const baseH = useSpring(resting, springCfg);
   const blinkL = useMotionValue(1);
   const blinkR = useMotionValue(1);
@@ -136,7 +138,7 @@ export function useFaceMotion(props: EyesProps, options: FaceMotionOptions = {})
 
   // Live audio drives height in voice moods; otherwise the spring rests.
   const audioDriven = mood === "listening" || mood === "speaking";
-  const open = () => (baseH.get() + (audioDriven ? lvl.get() * 13 : 0)) * widen.get();
+  const open = () => (baseH.get() + (audioDriven ? lvl.get() * 11 : 0)) * widen.get();
   const hL = useTransform(() => Math.max(1.6, open() * blinkL.get() * sizeL.get()));
   const hR = useTransform(() => Math.max(1.6, open() * blinkR.get() * sizeR.get()));
   const lift = useTransform(() => yOff.get() + glanceY.get() + hop.get());

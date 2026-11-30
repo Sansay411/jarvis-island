@@ -1,4 +1,5 @@
-//! On-screen overlay tools: `screen_point`, `screen_clear`, and step-by-step
+//! On-screen overlay tools: `screen_point`, `screen_mark` (the companion
+//! draws around things), `screen_clear`, and step-by-step
 //! interactive teaching (`guide_step`).
 //!
 //! Targets can be resolved either by Windows UI Automation (preferred: exact
@@ -61,6 +62,31 @@ struct PointArgs {
     #[serde(default = "default_true")]
     arrow: bool,
     tone: Option<String>,
+    seconds: Option<f64>,
+    #[serde(default = "default_true")]
+    replace: bool,
+}
+
+#[derive(Deserialize, Clone)]
+struct MarkTarget {
+    element: Option<ElementTarget>,
+    x: Option<f64>,
+    y: Option<f64>,
+    w: Option<f64>,
+    h: Option<f64>,
+    shape: Option<String>,
+    label: Option<String>,
+    tone: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MarkArgs {
+    #[serde(default)]
+    marks: Vec<MarkTarget>,
+    say: Option<String>,
+    #[serde(default = "default_space")]
+    space: String,
+    capture_id: Option<u64>,
     seconds: Option<f64>,
     #[serde(default = "default_true")]
     replace: bool,
@@ -446,6 +472,71 @@ async fn screen_point(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     ))
 }
 
+/// Milliseconds between the starts of two marks: the companion flies,
+/// draws (≈0.5–1.4 s) and catches its breath before the next one.
+const MARK_STEP_MS: u64 = 1700;
+const MAX_MARKS: usize = 6;
+
+fn mark_shape(s: Option<&str>) -> &'static str {
+    match s.map(str::trim).unwrap_or("") {
+        "underline" => "underline",
+        "box" | "rect" | "square" => "box",
+        "arrow" => "arrow",
+        _ => "circle",
+    }
+}
+
+/// The companion flies out of the island, draws a hand-made mark around
+/// each target in turn and says `say` in a bubble.
+async fn screen_mark(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
+    let a: MarkArgs = parse(args)?;
+    let say = a.say.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if a.marks.is_empty() && say.is_none() {
+        return Err(AppError::invalid("Нужна хотя бы одна цель в marks или текст say"));
+    }
+    if a.marks.len() > MAX_MARKS {
+        return Err(AppError::invalid(format!("Не больше {MAX_MARKS} обводок за раз")));
+    }
+    let mut items = Vec::new();
+    let mut shown = Vec::new();
+    for (i, m) in a.marks.iter().cloned().enumerate() {
+        let t = resolve_target(&ctx, m.element, m.x, m.y, m.w, m.h, a.space.clone(), a.capture_id).await?;
+        let r = t.rect;
+        let what = m.label.clone().or(t.element_name.clone()).unwrap_or_else(|| "область".into());
+        shown.push(json!({ "what": what, "rect": r, "source": t.source }));
+        items.push(json!({
+            "kind": "mark",
+            "id": format!("mark-{}", uuid::Uuid::new_v4().simple()),
+            "x": r.x, "y": r.y, "w": r.width, "h": r.height,
+            "shape": mark_shape(m.shape.as_deref()),
+            "label": m.label.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            "tone": m.tone.as_deref().unwrap_or("amber"),
+            "delay": i as u64 * MARK_STEP_MS,
+        }));
+    }
+    let drawing_secs = (a.marks.len() as f64 * MARK_STEP_MS as f64) / 1000.0;
+    let seconds = a.seconds.unwrap_or(9.0).clamp(2.0, 60.0) + drawing_secs;
+    for it in items.iter_mut() {
+        it["seconds"] = json!(seconds);
+    }
+    if let Some(text) = &say {
+        items.push(json!({
+            "kind": "bubble",
+            "id": format!("bubble-{}", uuid::Uuid::new_v4().simple()),
+            "text": text.chars().take(280).collect::<String>(),
+            "delay": 300,
+            "seconds": seconds,
+        }));
+    }
+    overlay::draw(&ctx.app, items, a.replace)?;
+    let summary = match (shown.len(), &say) {
+        (0, _) => "Показал подсказку на экране".to_string(),
+        (1, _) => format!("Обвёл: {}", shown[0]["what"].as_str().unwrap_or("")),
+        (n, _) => format!("Обвёл на экране: {n}"),
+    };
+    Ok(ToolOutput::ok(summary, json!({ "marks": shown, "seconds": seconds })))
+}
+
 async fn screen_clear(ctx: ToolCtx, _args: Value) -> AppResult<ToolOutput> {
     overlay::clear(&ctx.app)?;
     Ok(ToolOutput::ok("Подсветка экрана убрана", json!({ "cleared": true })))
@@ -711,6 +802,50 @@ pub fn tools() -> Vec<Tool> {
             handler: handler(screen_point),
         },
         Tool {
+            name: "screen_mark",
+            description: "Fly out and hand-draw marks around controls/areas in order, with a `say` bubble: show & explain.",
+            schema: object(
+                json!({
+                    "marks": {
+                        "type": "array",
+                        "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "element": element_schema(),
+                                "x": { "type": "number", "description": "X (left if w/h, else center)" },
+                                "y": { "type": "number", "description": "Y (top if w/h, else center)" },
+                                "w": { "type": "number" },
+                                "h": { "type": "number" },
+                                "shape": { "type": "string", "enum": ["circle", "underline", "box", "arrow"] },
+                                "label": { "type": "string", "description": "Short Russian tag" },
+                                "tone": { "type": "string", "enum": ["amber", "ok", "warn", "danger"] }
+                            }
+                        }
+                    },
+                    "say": { "type": "string", "description": "1–2 sentence bubble" },
+                    "space": { "type": "string", "enum": ["image", "screen"] },
+                    "capture_id": { "type": "integer" },
+                    "seconds": { "type": "number", "minimum": 2, "maximum": 60 },
+                    "replace": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            risk: low,
+            title: |a| {
+                let n = a.get("marks").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+                let first = a.pointer("/marks/0/label").or_else(|| a.pointer("/marks/0/element/name")).and_then(Value::as_str).unwrap_or("");
+                match (n, first.is_empty()) {
+                    (0, _) => "Объяснить на экране".into(),
+                    (1, false) => format!("Обвести «{first}»"),
+                    _ => format!("Обвести на экране: {n}"),
+                }
+            },
+            timeout: Duration::from_secs(15),
+            parallel_safe: false,
+            handler: handler(screen_mark),
+        },
+        Tool {
             name: "screen_clear",
             description: "Remove all active highlights, arrows, captions and cards from the screen overlay.",
             schema: object(json!({}), &[]),
@@ -807,7 +942,7 @@ mod tests {
     fn overlay_tools_metadata_is_valid() {
         let list = tools();
         let names: Vec<&str> = list.iter().map(|t| t.name).collect();
-        assert_eq!(names, ["screen_point", "screen_clear", "guide_step"]);
+        assert_eq!(names, ["screen_point", "screen_mark", "screen_clear", "guide_step"]);
         for t in &list {
             assert_eq!(t.schema["type"], "object");
             assert_eq!(t.schema["additionalProperties"], false);

@@ -27,6 +27,7 @@ import { ClampedNumberInput, Group, ListTextarea, Row, Segmented, Switch } from 
 import { McpSection } from "./McpSection";
 import { SkillsSection } from "./SkillsSection";
 import { LessonsSection } from "./LessonsSection";
+import { BrainSection, type BrainSettings } from "./BrainSection";
 import { ModelSection, type ModelSectionQaMock } from "./ModelSection";
 import { MicCheck } from "./MicCheck";
 import type { MicGainMode, NoiseMode } from "./micLevels";
@@ -52,10 +53,19 @@ interface Preset {
 export type PersonaStyle = "witty" | "sarcastic" | "playful" | "warm" | "concise";
 
 export interface Settings {
-  provider: { preset: string; baseUrl: string; model: string; visionModel: string; temperature: number };
+  provider: {
+    preset: string;
+    baseUrl: string;
+    model: string;
+    visionModel: string;
+    temperature: number;
+    fallbacks?: { preset: string; model: string }[];
+  };
   voice: {
     enabled: boolean;
-    engine: "local" | "realtime";
+    engine: "local" | "realtime" | "gemini-live";
+    liveModel?: string;
+    liveVoice?: string;
     sttModel: string;
     ttsVoice: string;
     ttsRate: number;
@@ -85,6 +95,7 @@ export interface Settings {
     confirmModerate: boolean;
     fullControl: boolean;
     virtualCursor: boolean;
+    morningBrief?: boolean;
     projectRoots: string[];
     learnSkills: boolean;
     selfLearning: boolean;
@@ -108,6 +119,7 @@ export interface Settings {
   };
   telegram: { enabled: boolean; chatId: number; botUsername: string; morning: string; evening: string; remindBefore: number; agent: boolean };
   onboarding: { done: boolean; version: number; dismissedCount: number };
+  brain?: BrainSettings;
 }
 
 interface SettingsView {
@@ -120,6 +132,7 @@ interface SettingsView {
   azureRegion?: string;
   hasElevenlabsKey: boolean;
   hasYandexKey: boolean;
+  hasGeminiKey?: boolean;
   logPath: string | null;
   dataPath: string | null;
 }
@@ -212,6 +225,7 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
       confirmModerate: false,
       fullControl: true,
       virtualCursor: true,
+      morningBrief: true,
       projectRoots: [],
       learnSkills: true,
       selfLearning: true,
@@ -235,6 +249,7 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
     },
     telegram: { enabled: true, chatId: 0, botUsername: "", morning: "08:30", evening: "21:30", remindBefore: 10, agent: true },
     onboarding: { done: false, version: 0, dismissedCount: 0 },
+    brain: { enabled: false, root: "" },
   },
   presets: [
     {
@@ -243,6 +258,14 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
       baseUrl: "https://jarvis-cloud.credo-x5.workers.dev",
       defaultModel: "deepseek-flash",
       needsKey: false,
+      dashscope: false,
+    },
+    {
+      id: "gemini",
+      label: "Google Gemini — свой ключ AI Studio",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      defaultModel: "gemini-3.1-flash-lite",
+      needsKey: true,
       dashscope: false,
     },
     {
@@ -309,6 +332,7 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
   azureRegion: "westeurope",
   hasElevenlabsKey: false,
   hasYandexKey: false,
+  hasGeminiKey: false,
   logPath: null,
   dataPath: null,
 };
@@ -325,6 +349,7 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
       agent: {
         ...v.settings.agent,
         virtualCursor: v.settings.agent?.virtualCursor ?? true,
+        morningBrief: v.settings.agent?.morningBrief ?? true,
         learnSkills: v.settings.agent?.learnSkills ?? true,
         selfLearning: v.settings.agent?.selfLearning ?? true,
       },
@@ -333,6 +358,8 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
         style: STYLES.some((st) => st.id === v.settings.persona?.style) ? v.settings.persona.style : "witty",
         humor: typeof v.settings.persona?.humor === "number" ? v.settings.persona.humor : 65,
       },
+      brain: { enabled: Boolean(v.settings.brain?.enabled), root: v.settings.brain?.root ?? "" },
+      provider: { ...v.settings.provider, fallbacks: v.settings.provider?.fallbacks ?? [] },
       onboarding: {
         done: Boolean(v.settings.onboarding?.done),
         version: typeof v.settings.onboarding?.version === "number" ? v.settings.onboarding.version : 0,
@@ -340,8 +367,10 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
       },
       voice: {
         ...v.settings.voice,
-        // The realtime engine left the settings (2026-11-23): one voice pipeline.
-        engine: "local",
+        // Qwen realtime left the settings (2026-11-23); Gemini Live is the live engine now.
+        engine: v.settings.voice.engine === "gemini-live" ? "gemini-live" : "local",
+        liveModel: v.settings.voice.liveModel || "gemini-3.8-live",
+        liveVoice: v.settings.voice.liveVoice || "Charon",
         ttsVoice: v.settings.voice.ttsVoice || "yandex:kirill",
         ttsRate: typeof v.settings.voice.ttsRate === "number" ? v.settings.voice.ttsRate : 1.0,
         ttsPitch: typeof v.settings.voice.ttsPitch === "number" ? v.settings.voice.ttsPitch : 0,
@@ -362,6 +391,29 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
 }
 
 /** Sections, with one plain line under each title. */
+/** Gemini Live models (src-tauri/src/voice/gemini_live.rs `MODELS`). */
+const LIVE_MODELS = [
+  { id: "gemini-3.8-live", label: "Gemini 3.8 Live — умнее, ответ ≈0,6 с" },
+  { id: "gemini-3.1-flash-live-preview", label: "Gemini 3.1 Flash Live — быстрее и дешевле" },
+  { id: "gemini-2.5-flash-native-audio-latest", label: "Gemini 2.5 Native Audio — прошлое поколение" },
+];
+
+/** Gemini voices that speak Russian well (voice/gemini_tts.rs `VOICES`). */
+const LIVE_VOICES = [
+  { id: "Charon", label: "Харон — спокойный мужской" },
+  { id: "Orus", label: "Орус — твёрдый мужской" },
+  { id: "Iapetus", label: "Япет — ясный мужской" },
+  { id: "Algenib", label: "Альгениб — низкий с хрипотцой" },
+  { id: "Rasalgethi", label: "Расальгети — деловой мужской" },
+  { id: "Fenrir", label: "Фенрир — живой мужской" },
+  { id: "Puck", label: "Пак — бодрый мужской" },
+  { id: "Kore", label: "Кора — уверенный женский" },
+  { id: "Sulafat", label: "Сулафат — тёплый женский" },
+  { id: "Aoede", label: "Аэда — лёгкий женский" },
+  { id: "Despina", label: "Деспина — мягкий женский" },
+  { id: "Zephyr", label: "Зефир — яркий женский" },
+];
+
 const SECTIONS: { id: Section; label: string; icon: IconName; hint: string }[] = [
   { id: "general", label: "Основное", icon: "settings", hint: "Запуск, обновления и сочетания клавиш." },
   { id: "model", label: "Модель", icon: "bolt", hint: "Нейросеть, которая понимает просьбы и выполняет задачи." },
@@ -591,6 +643,28 @@ function YandexVoice({
   );
 }
 
+/** Gemini voices with the user's AI Studio key (the same key as the Gemini model). */
+function GeminiVoice({
+  has,
+  notify,
+  onSaved,
+  onCleared,
+}: {
+  has: boolean;
+  notify: (tone: Tone, text: string) => void;
+  onSaved: (id: string) => void;
+  onCleared: () => void;
+}) {
+  return (
+    <>
+      <p className="note">
+        Голоса Google Gemini по вашему ключу AI Studio (тот же ключ, что у модели Gemini). Естественная интонация, хорошо читают по-русски. Наружу уходит только текст ответа; при ошибке или без интернета говорит локальный голос.
+      </p>
+      <KeyField kind="gemini" has={has} notify={notify} onSaved={() => onSaved("gemini:Charon")} onCleared={onCleared} />
+    </>
+  );
+}
+
 /** ElevenLabs through the user's own plan: the most natural voice, streamed. */
 function ElevenVoice({
   has,
@@ -665,7 +739,7 @@ function KeyField({
   baseUrl,
   notify,
 }: {
-  kind: "llm" | "voice" | "azure" | "elevenlabs" | "yandex";
+  kind: "llm" | "voice" | "azure" | "elevenlabs" | "yandex" | "gemini";
   has: boolean;
   onSaved: () => void;
   onCleared?: () => void;
@@ -699,7 +773,7 @@ function KeyField({
   return (
     <Row
       label="API-ключ"
-      hint={`Хранится в ${platformCopy.keyStoreLocation}, не в файлах приложения.${kind === "llm" ? " Отправляется только на адрес, для которого сохранён." : ""}`}
+      hint={`Хранится в ${platformCopy.keyStoreLocation}, не в файлах приложения.${kind === "llm" ? " Отправляется только на адрес, для которого сохранён." : kind === "gemini" ? " Один ключ для модели и голосов Gemini, уходит только в Google (aistudio.google.com/apikey)." : ""}`}
     >
       {editing ? (
         <div className="inline">
@@ -1612,7 +1686,56 @@ export default function SettingsApp({
                     onChange={(v) => set((s) => ({ ...s, voice: { ...s.voice, enabled: v } }))}
                   />
                 </Row>
-                {draft.voice.engine === "local" && (
+                <Row
+                  label="Как разговаривать"
+                  hint={
+                    draft.voice.engine === "gemini-live"
+                      ? "Gemini Live: живой разговор голосом с ответом за долю секунды, перебивать можно в любой момент. Быстрые действия делает сам, сложные отдаёт главному агенту. Нужен ключ Gemini; звук уходит в Google."
+                      : "Обычный: речь распознаётся на компьютере, отвечает выбранная модель, говорит выбранный голос."
+                  }
+                >
+                  <Segmented
+                    label="Как разговаривать"
+                    value={draft.voice.engine === "gemini-live" ? "gemini-live" : "local"}
+                    options={[
+                      { id: "local", label: "Обычный" },
+                      { id: "gemini-live", label: "Gemini Live" },
+                    ]}
+                    onChange={(engine) => set((s) => ({ ...s, voice: { ...s.voice, engine } }))}
+                  />
+                </Row>
+                {draft.voice.engine === "gemini-live" && (
+                  <>
+                    {!view.hasGeminiKey && (
+                      <p className="error-text">Добавьте ключ Gemini ниже, в «Облачных голосах», или в разделе «Модель».</p>
+                    )}
+                    <Row label="Модель Live">
+                      <select
+                        value={draft.voice.liveModel ?? "gemini-3.8-live"}
+                        onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, liveModel: e.target.value } }))}
+                      >
+                        {LIVE_MODELS.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </Row>
+                    <Row label="Голос Live" hint="Свой голос живого разговора: Gemini говорит им сам, без отдельного синтеза.">
+                      <select
+                        value={draft.voice.liveVoice ?? "Charon"}
+                        onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, liveVoice: e.target.value } }))}
+                      >
+                        {LIVE_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </Row>
+                  </>
+                )}
+                {draft.voice.engine !== "realtime" && (
                   <Row
                     label="Откликаться на имя"
                     hint="Скажите «Джарвис, …». Выполнив просьбу, он снова ждёт имени. «Пауза», «дальше», «назад» работают и без имени."
@@ -1715,9 +1838,22 @@ export default function SettingsApp({
                   </Group>
 
                   <details className="more">
-                    <summary>Облачные голоса: Яндекс, ElevenLabs, Azure</summary>
+                    <summary>Облачные голоса: Яндекс, Gemini, ElevenLabs, Azure</summary>
                     <YandexVoice
                       has={view.hasYandexKey}
+                      notify={notify}
+                      onSaved={(id) => {
+                        loadVoices();
+                        void refreshStored();
+                        void useCloudVoice(id);
+                      }}
+                      onCleared={() => {
+                        loadVoices();
+                        void refreshStored();
+                      }}
+                    />
+                    <GeminiVoice
+                      has={!!view.hasGeminiKey}
                       notify={notify}
                       onSaved={(id) => {
                         loadVoices();
@@ -1826,7 +1962,16 @@ export default function SettingsApp({
               onPatchProvider={(patch) => set((s) => ({ ...s, provider: { ...s.provider, ...patch } }))}
               onTest={() => void test()}
               qaMock={qaModelMock}
-              renderKeyField={(baseUrl) => (
+              renderKeyField={(baseUrl) =>
+                draft.provider.preset === "gemini" ? (
+                  <KeyField
+                    kind="gemini"
+                    has={!!view.hasGeminiKey}
+                    onSaved={() => void refreshStored()}
+                    onCleared={() => void refreshStored()}
+                    notify={notify}
+                  />
+                ) : (
                 <KeyField
                   kind="llm"
                   has={view.hasLlmKey}
@@ -1835,7 +1980,8 @@ export default function SettingsApp({
                   onCleared={() => void refreshStored()}
                   notify={notify}
                 />
-              )}
+                )
+              }
             />
           )}
 
@@ -1877,12 +2023,22 @@ export default function SettingsApp({
                 )}
                 <Row
                   label="Второй курсор Джарвиса"
-                  hint="Показывает собственный призрачный курсор на экране и старается нажимать элементы в фоне, не перехватывая твою мышь."
+                  hint="Джарвис сам управляет компьютером своим курсором: долетает до кнопки, кликает, печатает и прокручивает, а твоя мышь остаётся на месте. Рядом летит его мини-остров с глазками."
                 >
                   <Switch
                     label="Второй курсор Джарвиса"
                     checked={draft.agent.virtualCursor}
                     onChange={(v) => set((s) => ({ ...s, agent: { ...s.agent, virtualCursor: v } }))}
+                  />
+                </Row>
+                <Row
+                  label="Сводка дня"
+                  hint="В первом разговоре за день Джарвис коротко скажет, что сегодня в календаре и напоминаниях."
+                >
+                  <Switch
+                    label="Сводка дня"
+                    checked={draft.agent.morningBrief ?? true}
+                    onChange={(v) => set((s) => ({ ...s, agent: { ...s.agent, morningBrief: v } }))}
                   />
                 </Row>
                 <Row label="Папки проектов" hint="По одной на строке: здесь Джарвис ищет код, отсюда берёт коммиты для «Стрика».">
@@ -2188,6 +2344,7 @@ export default function SettingsApp({
                   </ul>
                 )}
               </Group>
+              <BrainSection brain={draft.brain ?? { enabled: false, root: "" }} onChange={(brain) => set((s) => ({ ...s, brain }))} notify={notify} vy={vy} />
               <LessonsSection draft={draft} set={set} notify={notify} vy={vy} />
               <Group title="Последние задачи">
                 {tasks.length === 0 ? (

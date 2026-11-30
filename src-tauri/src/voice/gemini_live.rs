@@ -1,0 +1,647 @@
+//! Gemini Live: a live speech-to-speech call with JARVIS over one WebSocket
+//! (the user's own AI Studio key, `ai::gemini`). Microphone audio goes in as
+//! 16 kHz PCM, JARVIS's voice comes back as 24 kHz PCM (the playback rate),
+//! Gemini's own voice activity detection decides when the user stopped and
+//! when they cut in, and both sides are transcribed for the chat history.
+//!
+//! Quick actions are Gemini function calls through the same tool registry and
+//! permission checks as the text agent (`Agent::run_tool_external`); anything
+//! bigger goes to the main agent (`delegate_to_agent`, non-blocking: JARVIS
+//! keeps talking while it works, the result is told when it comes).
+//!
+//! Calls outlive Google's session limits: the server hands out resumption
+//! handles and a `goAway` before closing; the call reconnects with the last
+//! handle and keeps the open microphone. A minute of silence ends the call.
+//! Protocol checked live on 2026-11-30 (gemini-3.8-live and
+//! gemini-3.1-flash-live-preview): JSON comes in binary frames, the key
+//! goes in the `x-goog-api-key` header (never in the URL, never logged).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tauri::{Emitter, Manager};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+
+use super::audio::AudioIo;
+use super::{conditioner, LevelEvent, TranscriptEvent, VoiceManager, VoiceState, EVT_LEVEL, EVT_TRANSCRIPT};
+use crate::agent::Agent;
+use crate::ai::types::ToolSpec;
+use crate::error::{AppError, AppResult};
+use crate::state::AppState;
+
+pub const ENGINE: &str = "gemini-live";
+pub const DEFAULT_MODEL: &str = "gemini-3.8-live";
+/// Tried when the chosen model is refused at setup.
+pub const FALLBACK_MODEL: &str = "gemini-3.1-flash-live-preview";
+pub const MODELS: &[(&str, &str)] = &[
+    ("gemini-3.8-live", "Gemini 3.8 Live — умнее, первый звук ≈0,6 с"),
+    ("gemini-3.1-flash-live-preview", "Gemini 3.1 Flash Live — быстрее и дешевле"),
+    ("gemini-2.5-flash-native-audio-latest", "Gemini 2.5 Native Audio — прошлое поколение"),
+];
+const URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+/// The call ends after this long with nobody speaking.
+const IDLE_END: Duration = Duration::from_secs(60);
+const MAX_RECONNECTS: u32 = 6;
+const DELEGATE: &str = "delegate_to_agent";
+
+/// Quick tools the live model calls itself; everything else is delegated.
+const LIVE_TOOLS: &[&str] = &[
+    "system_volume",
+    "app_volume",
+    "display_brightness",
+    "media_control",
+    "app_launch",
+    "window_action",
+    "open_target",
+    "browser_switch_tab",
+    "weather",
+    "reminder_create",
+    "memory_save",
+    "brain_search",
+];
+
+/// What the server said, in the order it said it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveEvent {
+    SetupComplete,
+    /// PCM16 mono at 24 kHz.
+    Audio(Vec<i16>),
+    InputText(String),
+    OutputText(String),
+    /// The user cut in: drop what is queued for playback.
+    Interrupted,
+    TurnComplete,
+    ToolCalls(Vec<(String, String, Value)>),
+    ToolCancelled(Vec<String>),
+    Resumable(String),
+    GoAway,
+    Error(String),
+}
+
+/// Gemini function declarations for `specs` (only the live set) plus the
+/// hand-over to the main agent.
+pub fn declarations(specs: &[ToolSpec], brain_on: bool) -> Vec<Value> {
+    let mut out: Vec<Value> = specs
+        .iter()
+        .filter(|t| LIVE_TOOLS.contains(&t.name.as_str()))
+        .filter(|t| brain_on || !t.name.starts_with("brain_"))
+        .map(|t| json!({ "name": t.name, "description": t.description, "parametersJsonSchema": clean_schema(&t.parameters) }))
+        .collect();
+    out.push(json!({
+        "name": DELEGATE,
+        "description": "Hand a task to JARVIS's main agent: anything with several steps, the screen, files, browser pages, coding, the calendar, operating apps with the second cursor, or circling/showing things on screen. Pass the user's words and what you know.",
+        "behavior": "NON_BLOCKING",
+        "parametersJsonSchema": { "type": "object", "properties": { "task": { "type": "string" } }, "required": ["task"] }
+    }));
+    out
+}
+
+/// JSON Schema as Gemini takes it: no `$schema`, no empty `required`.
+fn clean_schema(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut out = serde_json::Map::new();
+            for (k, val) in m {
+                if k == "$schema" || (k == "required" && val.as_array().is_some_and(Vec::is_empty)) {
+                    continue;
+                }
+                out.insert(k.clone(), clean_schema(val));
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(clean_schema).collect()),
+        _ => v.clone(),
+    }
+}
+
+pub fn setup_message(model: &str, voice: &str, instructions: &str, decls: Vec<Value>, resume: Option<&str>) -> Value {
+    let mut setup = json!({
+        "model": format!("models/{model}"),
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": { "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": voice } } },
+        },
+        "systemInstruction": { "parts": [{ "text": instructions }] },
+        "tools": [{ "functionDeclarations": decls }],
+        "inputAudioTranscription": {},
+        "outputAudioTranscription": {},
+        "realtimeInputConfig": {
+            "automaticActivityDetection": { "silenceDurationMs": 650, "prefixPaddingMs": 200 },
+            "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
+        },
+        "contextWindowCompression": { "slidingWindow": {} },
+        "sessionResumption": {},
+    });
+    if let Some(h) = resume.filter(|h| !h.is_empty()) {
+        setup["sessionResumption"] = json!({ "handle": h });
+    }
+    json!({ "setup": setup })
+}
+
+pub fn audio_message(pcm: &[i16]) -> Value {
+    let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    json!({ "realtimeInput": { "audio": { "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": "audio/pcm;rate=16000" } } })
+}
+
+pub fn text_message(text: &str) -> Value {
+    json!({ "realtimeInput": { "text": text } })
+}
+
+/// The answer to one function call; delegated results are told when JARVIS
+/// is quiet instead of cutting into what it says.
+pub fn tool_response(id: &str, name: &str, output: Value) -> Value {
+    let mut resp = json!({ "output": output });
+    if name == DELEGATE {
+        resp["scheduling"] = json!("WHEN_IDLE");
+    }
+    json!({ "toolResponse": { "functionResponses": [{ "id": id, "name": name, "response": resp }] } })
+}
+
+pub fn parse(v: &Value) -> Vec<LiveEvent> {
+    let mut out = Vec::new();
+    if v.get("setupComplete").is_some() {
+        out.push(LiveEvent::SetupComplete);
+    }
+    if let Some(e) = v.get("error") {
+        out.push(LiveEvent::Error(e.get("message").and_then(Value::as_str).unwrap_or("ошибка").chars().take(200).collect()));
+    }
+    if let Some(sc) = v.get("serverContent") {
+        if sc.get("interrupted").and_then(Value::as_bool) == Some(true) {
+            out.push(LiveEvent::Interrupted);
+        }
+        if let Some(t) = sc.pointer("/inputTranscription/text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            out.push(LiveEvent::InputText(t.to_string()));
+        }
+        for p in sc.pointer("/modelTurn/parts").and_then(Value::as_array).into_iter().flatten() {
+            let Some(data) = p.pointer("/inlineData/data").and_then(Value::as_str) else { continue };
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
+                out.push(LiveEvent::Audio(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()));
+            }
+        }
+        if let Some(t) = sc.pointer("/outputTranscription/text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            out.push(LiveEvent::OutputText(t.to_string()));
+        }
+        if sc.get("turnComplete").and_then(Value::as_bool) == Some(true) {
+            out.push(LiveEvent::TurnComplete);
+        }
+    }
+    if let Some(calls) = v.pointer("/toolCall/functionCalls").and_then(Value::as_array) {
+        let calls: Vec<(String, String, Value)> = calls
+            .iter()
+            .filter_map(|c| {
+                Some((
+                    c.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                    c.get("name").and_then(Value::as_str)?.to_string(),
+                    c.get("args").cloned().unwrap_or_else(|| json!({})),
+                ))
+            })
+            .collect();
+        if !calls.is_empty() {
+            out.push(LiveEvent::ToolCalls(calls));
+        }
+    }
+    if let Some(ids) = v.pointer("/toolCallCancellation/ids").and_then(Value::as_array) {
+        out.push(LiveEvent::ToolCancelled(ids.iter().filter_map(|i| i.as_str().map(str::to_string)).collect()));
+    }
+    if let Some(u) = v.get("sessionResumptionUpdate") {
+        if u.get("resumable").and_then(Value::as_bool) != Some(false) {
+            if let Some(h) = u.get("newHandle").and_then(Value::as_str).filter(|h| !h.is_empty()) {
+                out.push(LiveEvent::Resumable(h.to_string()));
+            }
+        }
+    }
+    if v.get("goAway").is_some() {
+        out.push(LiveEvent::GoAway);
+    }
+    out
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn ws_text(msg: Message) -> Option<String> {
+    match msg {
+        Message::Text(t) => Some(t.to_string()),
+        Message::Binary(b) => String::from_utf8(b.to_vec()).ok(),
+        _ => None,
+    }
+}
+
+/// Connect and finish the setup handshake; `Err` keeps the reason readable.
+async fn open(key: &str, setup: &Value, cancel: &CancellationToken) -> AppResult<Ws> {
+    let mut req = URL.into_client_request().map_err(|e| AppError::internal(e.to_string()))?;
+    req.headers_mut().insert("x-goog-api-key", key.parse().map_err(|_| AppError::invalid("Некорректный ключ Gemini"))?);
+    let (mut ws, _) = tokio::select! {
+        _ = cancel.cancelled() => return Err(AppError::Cancelled),
+        r = tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(req)) => r
+            .map_err(|_| AppError::Timeout("Gemini Live не ответил".into()))?
+            .map_err(|e| match &e {
+                tokio_tungstenite::tungstenite::Error::Http(resp) if matches!(resp.status().as_u16(), 401 | 403) =>
+                    AppError::Provider("Gemini отклонил ключ — проверьте его в Настройках → Голос".into()),
+                _ => AppError::Network(format!("Не удалось подключиться к Gemini Live: {e}")),
+            })?,
+    };
+    ws.send(Message::Text(setup.to_string().into())).await.map_err(|e| AppError::Network(e.to_string()))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let msg = tokio::select! {
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            m = tokio::time::timeout(left, ws.next()) => m.map_err(|_| AppError::Timeout("Gemini Live не подтвердил настройку".into()))?,
+        };
+        match msg {
+            Some(Ok(Message::Close(frame))) => {
+                let reason = frame.map(|f| f.reason.to_string()).unwrap_or_default();
+                return Err(AppError::Provider(format!("Gemini Live: {}", if reason.is_empty() { "соединение закрыто".into() } else { reason.chars().take(200).collect::<String>() })));
+            }
+            Some(Ok(m)) => {
+                let Some(t) = ws_text(m) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                for ev in parse(&v) {
+                    match ev {
+                        LiveEvent::SetupComplete => return Ok(ws),
+                        LiveEvent::Error(e) => return Err(AppError::Provider(format!("Gemini Live: {e}"))),
+                        _ => {}
+                    }
+                }
+            }
+            Some(Err(e)) => return Err(AppError::Network(e.to_string())),
+            None => return Err(AppError::Network("Gemini Live закрыл соединение".into())),
+        }
+    }
+}
+
+/// A turn's words, joined as the transcription streams in.
+#[derive(Default)]
+struct Said {
+    text: String,
+}
+
+impl Said {
+    fn push(&mut self, piece: &str) {
+        self.text.push_str(piece);
+    }
+    fn take(&mut self) -> Option<String> {
+        let t = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.text.clear();
+        (!t.is_empty()).then_some(t)
+    }
+}
+
+impl VoiceManager {
+    /// The live call. `seed`: words already heard (said with the name while
+    /// JARVIS was waiting for it), answered first.
+    pub(super) async fn run_gemini_live(
+        self: &Arc<Self>,
+        cfg: crate::store::settings::VoiceSettings,
+        key: String,
+        seed: Option<String>,
+        cancel: CancellationToken,
+    ) -> AppResult<()> {
+        let started = Instant::now();
+        let st = self.app.state::<AppState>();
+        let settings = st.store.settings();
+        let memories = st.store.memories().unwrap_or_default();
+        let brain_on = crate::brain::root(&settings).is_some();
+        let extra = if brain_on { crate::brain::prompt_block(&settings) } else { String::new() };
+        let instructions = crate::agent::prompt::live_prompt(&settings, &memories, &extra);
+        let decls = declarations(&self.app.state::<Arc<Agent>>().tool_specs(), brain_on);
+        let voice = if cfg.live_voice.trim().is_empty() { "Charon".to_string() } else { cfg.live_voice.trim().to_string() };
+        let mut model = if cfg.live_model.trim().is_empty() { DEFAULT_MODEL.to_string() } else { cfg.live_model.trim().to_string() };
+
+        let mut ws = match open(&key, &setup_message(&model, &voice, &instructions, decls.clone(), None), &cancel).await {
+            Err(e @ (AppError::Cancelled | AppError::Timeout(_) | AppError::Network(_))) => return Err(e),
+            Err(e) if model != FALLBACK_MODEL && !e.to_string().contains("ключ") => {
+                tracing::warn!(%model, "Gemini Live model refused, trying {FALLBACK_MODEL}: {e}");
+                model = FALLBACK_MODEL.to_string();
+                open(&key, &setup_message(&model, &voice, &instructions, decls.clone(), None), &cancel).await?
+            }
+            r => r?,
+        };
+        self.metrics.lock().connect_ms = Some(started.elapsed().as_millis() as u64);
+        tracing::info!(%model, ms = started.elapsed().as_millis() as u64, "Gemini Live connected");
+
+        let cond_cfg = conditioner::ConditionerConfig::from_voice_settings(&cfg);
+        let (audio, mut mic) = AudioIo::start(&cfg.input_device, &cfg.output_device, cond_cfg, self.mic_gains())?;
+        self.set_mic_audio(&audio);
+        self.set_state(VoiceState::Listening, None, Some((&audio.input_device, &audio.output_device)));
+        audio.play_pcm16(&AudioIo::chime());
+
+        if let Some(text) = seed.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: text.to_string(), is_final: true });
+            self.app.state::<Arc<Agent>>().record_voice("user", text);
+            ws.send(Message::Text(text_message(text).to_string().into())).await.map_err(|e| AppError::Network(e.to_string()))?;
+            self.set_state(VoiceState::Thinking, None, None);
+        }
+
+        let (tool_tx, mut tool_rx) = mpsc::channel::<Value>(16);
+        let mut level_tick = tokio::time::interval(Duration::from_millis(33));
+        let mut handle: Option<String> = None;
+        let mut reconnects = 0u32;
+        let mut heard = Said::default();
+        let mut said = Said::default();
+        let mut last_activity = Instant::now();
+        let mut user_spoke_at: Option<Instant> = None;
+        let mut first_audio_logged = true;
+        let mut tools_running = 0usize;
+
+        let result: AppResult<()> = 'call: loop {
+            let (mut sink, mut stream) = ws.split();
+            let reason: AppResult<()> = loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break Err(AppError::Cancelled),
+                    Some(chunk) = mic.recv() => {
+                        if self.mic_test_running() {
+                            continue;
+                        }
+                        let msg = audio_message(&chunk.stt_pcm16());
+                        if let Err(e) = sink.send(Message::Text(msg.to_string().into())).await {
+                            break Err(AppError::Network(format!("Связь с Gemini Live прервалась: {e}")));
+                        }
+                    }
+                    Some(out) = tool_rx.recv() => {
+                        tools_running = tools_running.saturating_sub(1);
+                        last_activity = Instant::now();
+                        if let Err(e) = sink.send(Message::Text(out.to_string().into())).await {
+                            break Err(AppError::Network(e.to_string()));
+                        }
+                    }
+                    _ = level_tick.tick() => {
+                        let _ = self.app.emit(EVT_LEVEL, LevelEvent { input: audio.levels.input(), output: audio.levels.output() });
+                        let st = self.state();
+                        if audio.is_playing() {
+                            last_activity = Instant::now();
+                        } else if st == VoiceState::Speaking {
+                            self.set_state(VoiceState::Listening, None, None);
+                        }
+                        if tools_running == 0 && last_activity.elapsed() > IDLE_END {
+                            tracing::info!("Gemini Live: a minute of silence, ending the call");
+                            break Ok(());
+                        }
+                    }
+                    msg = stream.next() => {
+                        let text = match msg {
+                            Some(Ok(Message::Close(frame))) => {
+                                let r = frame.map(|f| f.reason.to_string()).unwrap_or_default();
+                                break Err(AppError::Network(format!("Gemini Live закрыл соединение{}", if r.is_empty() { String::new() } else { format!(": {r}") })));
+                            }
+                            Some(Ok(m)) => match ws_text(m) { Some(t) => t, None => continue },
+                            Some(Err(e)) => break Err(AppError::Network(e.to_string())),
+                            None => break Err(AppError::Network("Gemini Live закрыл соединение".into())),
+                        };
+                        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                        let mut go_away = false;
+                        for ev in parse(&v) {
+                            match ev {
+                                LiveEvent::Audio(pcm) => {
+                                    audio.play_pcm16(&pcm);
+                                    last_activity = Instant::now();
+                                    if !first_audio_logged {
+                                        first_audio_logged = true;
+                                        if let Some(t0) = user_spoke_at {
+                                            let ms = t0.elapsed().as_millis() as u64;
+                                            self.metrics.lock().last_time_to_first_audio_ms = Some(ms);
+                                            tracing::info!(ms, "Gemini Live: time to first audio");
+                                        }
+                                    }
+                                    if let Some(t) = heard.take() {
+                                        let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: t.clone(), is_final: true });
+                                        self.app.state::<Arc<Agent>>().record_voice("user", &t);
+                                    }
+                                    if self.state() != VoiceState::Speaking {
+                                        self.set_state(VoiceState::Speaking, None, None);
+                                    }
+                                }
+                                LiveEvent::InputText(t) => {
+                                    heard.push(&t);
+                                    last_activity = Instant::now();
+                                    user_spoke_at = Some(Instant::now());
+                                    first_audio_logged = false;
+                                    let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: t, is_final: false });
+                                    if !matches!(self.state(), VoiceState::Hearing | VoiceState::Speaking) {
+                                        self.set_state(VoiceState::Hearing, None, None);
+                                    }
+                                }
+                                LiveEvent::OutputText(t) => {
+                                    said.push(&t);
+                                    let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "assistant", text: t, is_final: false });
+                                }
+                                LiveEvent::Interrupted => {
+                                    let t = Instant::now();
+                                    audio.clear_playback();
+                                    self.metrics.lock().last_barge_in_ms = Some(t.elapsed().as_millis() as u64);
+                                    self.set_state(VoiceState::Hearing, None, None);
+                                    if let Some(t) = said.take() {
+                                        let t = format!("{t}…");
+                                        let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "assistant", text: t.clone(), is_final: true });
+                                        self.app.state::<Arc<Agent>>().record_voice("assistant", &t);
+                                    }
+                                }
+                                LiveEvent::TurnComplete => {
+                                    if let Some(t) = heard.take() {
+                                        let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: t.clone(), is_final: true });
+                                        self.app.state::<Arc<Agent>>().record_voice("user", &t);
+                                    }
+                                    if let Some(t) = said.take() {
+                                        let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "assistant", text: t.clone(), is_final: true });
+                                        self.app.state::<Arc<Agent>>().record_voice("assistant", &t);
+                                    }
+                                    if !audio.is_playing() && tools_running == 0 {
+                                        self.set_state(VoiceState::Listening, None, None);
+                                    }
+                                }
+                                LiveEvent::ToolCalls(calls) => {
+                                    last_activity = Instant::now();
+                                    for (id, name, args) in calls {
+                                        tools_running += 1;
+                                        if name != DELEGATE {
+                                            self.set_state(VoiceState::Thinking, None, None);
+                                        }
+                                        tracing::info!(tool = %name, "Gemini Live: function call");
+                                        let app = self.app.clone();
+                                        let tx = tool_tx.clone();
+                                        let c = cancel.clone();
+                                        tokio::spawn(async move {
+                                            let agent = app.state::<Arc<Agent>>().inner().clone();
+                                            let output = if name == DELEGATE {
+                                                let task = args.get("task").and_then(Value::as_str).unwrap_or("").to_string();
+                                                match agent.delegate(task).await {
+                                                    Ok(t) => json!({ "ok": true, "result": t }),
+                                                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                                                }
+                                            } else {
+                                                let raw = agent.run_tool_external(&name, &args.to_string(), c).await;
+                                                serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw))
+                                            };
+                                            let _ = tx.send(tool_response(&id, &name, output)).await;
+                                        });
+                                    }
+                                }
+                                LiveEvent::ToolCancelled(ids) => {
+                                    tracing::info!(n = ids.len(), "Gemini Live: function calls cancelled by the user cutting in");
+                                }
+                                LiveEvent::Resumable(h) => handle = Some(h),
+                                LiveEvent::GoAway => go_away = true,
+                                LiveEvent::Error(e) => tracing::warn!("Gemini Live: {e}"),
+                                LiveEvent::SetupComplete => {}
+                            }
+                        }
+                        if go_away {
+                            break Err(AppError::Network("Gemini Live: плановое переподключение".into()));
+                        }
+                    }
+                }
+            };
+            let _ = sink.send(Message::Close(None)).await;
+            match reason {
+                Err(AppError::Network(e)) if reconnects < MAX_RECONNECTS && !cancel.is_cancelled() => {
+                    reconnects += 1;
+                    tracing::info!(reconnects, resumable = handle.is_some(), "Gemini Live reconnecting: {e}");
+                    let setup = setup_message(&model, &voice, &instructions, decls.clone(), handle.as_deref());
+                    match open(&key, &setup, &cancel).await {
+                        Ok(next) => {
+                            ws = next;
+                            continue 'call;
+                        }
+                        Err(e) => break 'call Err(e),
+                    }
+                }
+                other => break 'call other,
+            }
+        };
+        audio.stop();
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_carries_model_voice_tools_and_resumption() {
+        let specs = vec![
+            ToolSpec { name: "system_volume".into(), description: "vol".into(), parameters: json!({"$schema": "x", "type": "object", "properties": {}, "required": []}) },
+            ToolSpec { name: "shell_run".into(), description: "sh".into(), parameters: json!({"type": "object"}) },
+            ToolSpec { name: "brain_search".into(), description: "b".into(), parameters: json!({"type": "object"}) },
+        ];
+        let d = declarations(&specs, false);
+        let names: Vec<&str> = d.iter().filter_map(|x| x["name"].as_str()).collect();
+        assert_eq!(names, ["system_volume", DELEGATE], "only the live set, notes off");
+        assert!(d[0]["parametersJsonSchema"].get("$schema").is_none());
+        assert!(d[0]["parametersJsonSchema"].get("required").is_none());
+        assert_eq!(d[1]["behavior"], "NON_BLOCKING");
+        assert_eq!(declarations(&specs, true).len(), 3);
+
+        let s = setup_message("gemini-3.8-live", "Charon", "hi", d.clone(), None);
+        assert_eq!(s["setup"]["model"], "models/gemini-3.8-live");
+        assert_eq!(s["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Charon");
+        assert_eq!(s["setup"]["sessionResumption"], json!({}));
+        let r = setup_message("m", "v", "i", d, Some("h1"));
+        assert_eq!(r["setup"]["sessionResumption"]["handle"], "h1");
+    }
+
+    #[test]
+    fn parses_server_messages() {
+        let pcm: Vec<u8> = vec![1, 0, 255, 127];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
+        let v = json!({"serverContent": {
+            "inputTranscription": {"text": "Привет"},
+            "modelTurn": {"parts": [{"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": b64}}]},
+            "outputTranscription": {"text": "Здравствуй"},
+            "turnComplete": true
+        }});
+        assert_eq!(
+            parse(&v),
+            vec![
+                LiveEvent::InputText("Привет".into()),
+                LiveEvent::Audio(vec![1, 32767]),
+                LiveEvent::OutputText("Здравствуй".into()),
+                LiveEvent::TurnComplete
+            ]
+        );
+        assert_eq!(parse(&json!({"setupComplete": {}})), vec![LiveEvent::SetupComplete]);
+        assert_eq!(parse(&json!({"serverContent": {"interrupted": true}})), vec![LiveEvent::Interrupted]);
+        assert_eq!(
+            parse(&json!({"toolCall": {"functionCalls": [{"id": "c1", "name": "weather", "args": {"place": "Алматы"}}]}})),
+            vec![LiveEvent::ToolCalls(vec![("c1".into(), "weather".into(), json!({"place": "Алматы"}))])]
+        );
+        assert_eq!(parse(&json!({"sessionResumptionUpdate": {"newHandle": "h", "resumable": true}})), vec![LiveEvent::Resumable("h".into())]);
+        assert!(parse(&json!({"sessionResumptionUpdate": {"newHandle": "h", "resumable": false}})).is_empty());
+        assert_eq!(parse(&json!({"goAway": {"timeLeft": "10s"}})), vec![LiveEvent::GoAway]);
+        assert_eq!(parse(&json!({"toolCallCancellation": {"ids": ["c1"]}})), vec![LiveEvent::ToolCancelled(vec!["c1".into()])]);
+    }
+
+    #[test]
+    fn messages_out() {
+        let a = audio_message(&[1, -1]);
+        assert_eq!(a["realtimeInput"]["audio"]["mimeType"], "audio/pcm;rate=16000");
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(a["realtimeInput"]["audio"]["data"].as_str().unwrap()).unwrap(), vec![1, 0, 255, 255]);
+        assert_eq!(text_message("x")["realtimeInput"]["text"], "x");
+        let r = tool_response("c1", DELEGATE, json!({"ok": true}));
+        assert_eq!(r["toolResponse"]["functionResponses"][0]["response"]["scheduling"], "WHEN_IDLE");
+        assert!(tool_response("c2", "weather", json!(1))["toolResponse"]["functionResponses"][0]["response"].get("scheduling").is_none());
+        let mut s = Said::default();
+        s.push(" При");
+        s.push("вет,  мир ");
+        assert_eq!(s.take().as_deref(), Some("Привет, мир"));
+        assert_eq!(s.take(), None);
+    }
+
+    /// Real call through our client: setup, a spoken question as text, a
+    /// function call answered, audio back.
+    /// `cargo test --lib gemini_live_real -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn gemini_live_real() {
+        let key = crate::ai::gemini::key().expect("Gemini key in Credential Manager");
+        let specs = vec![ToolSpec {
+            name: "weather".into(),
+            description: "Погода в городе".into(),
+            parameters: json!({"type": "object", "properties": {"place": {"type": "string"}}, "required": ["place"]}),
+        }];
+        let cancel = CancellationToken::new();
+        let t0 = Instant::now();
+        let setup = setup_message(DEFAULT_MODEL, "Charon", "Ты Джарвис. Отвечай по-русски кратко. Погоду узнавай функцией weather.", declarations(&specs, false), None);
+        let mut ws = open(&key, &setup, &cancel).await.expect("setup");
+        println!("setup {:?}", t0.elapsed());
+        ws.send(Message::Text(text_message("Какая погода в Алматы?").to_string().into())).await.unwrap();
+        let (mut audio, mut called, mut said) = (0usize, false, String::new());
+        let t1 = Instant::now();
+        let mut first = None;
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(20), ws.next()).await {
+            let Some(t) = ws_text(m) else { continue };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            let mut done = false;
+            for ev in parse(&v) {
+                match ev {
+                    LiveEvent::ToolCalls(calls) => {
+                        called = true;
+                        for (id, name, args) in calls {
+                            println!("call {name} {args}");
+                            ws.send(Message::Text(tool_response(&id, &name, json!({"ok": true, "summary": "Солнечно, плюс пять"})).to_string().into())).await.unwrap();
+                        }
+                    }
+                    LiveEvent::Audio(p) => {
+                        first.get_or_insert(t1.elapsed());
+                        audio += p.len();
+                    }
+                    LiveEvent::OutputText(t) => said.push_str(&t),
+                    LiveEvent::TurnComplete if audio > 0 => done = true,
+                    _ => {}
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        println!("first audio {:?}, {:.1} s of speech: {said}", first, audio as f64 / 24000.0);
+        assert!(called, "the weather function was called");
+        assert!(audio > 12000, "spoke back");
+    }
+}

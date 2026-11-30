@@ -13,6 +13,8 @@
 pub mod agent;
 pub mod ai;
 pub mod area;
+pub mod brain;
+pub mod brief;
 pub mod bluetooth;
 pub mod cards;
 pub mod cloud;
@@ -403,6 +405,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            brain::brain_status,
+            brain::brain_init,
             shortcuts::island_frontend_ready,
             ipc::island_set_shape,
             ipc::island_notch_geometry,

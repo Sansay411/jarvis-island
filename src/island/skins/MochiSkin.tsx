@@ -25,6 +25,13 @@ const EYE_RY = 2.12;
 const INK = "#121216";
 const BODY = "#f7f5f0";
 const SEGMENTS = 72;
+/** The blob is drawn larger than the shared 44×30 face box (it is one round
+ *  body, not two thin eyes, and read as tiny on the island at 1×): the view
+ *  is zoomed about the body's centre, still inside the 36 px brow. */
+export const MOCHI_ZOOM = 1.3;
+const VIEW_W = BOX_W / MOCHI_ZOOM;
+const VIEW_H = BOX_H / MOCHI_ZOOM;
+const VIEW_BOX = `${(CX - VIEW_W / 2).toFixed(2)} ${(CY - VIEW_H / 2).toFixed(2)} ${VIEW_W.toFixed(2)} ${VIEW_H.toFixed(2)}`;
 
 /** The blob's outline: a superellipse, rounder on top and flatter below,
  *  stretched by `sx`/`sy` about its bottom and leaned (top shifted) by `lean`. */
@@ -232,7 +239,7 @@ export function MochiSkin(props: EyesProps) {
     <svg
       width={BOX_W * scale}
       height={BOX_H * scale}
-      viewBox={`0 0 ${BOX_W} ${BOX_H}`}
+      viewBox={VIEW_BOX}
       style={{ overflow: "visible", display: "block", pointerEvents: onBoop ? "auto" : undefined }}
       aria-hidden="true"
       onDoubleClick={onBoop}

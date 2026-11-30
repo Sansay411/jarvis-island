@@ -13,7 +13,7 @@ import "./styles/base.css";
 import OverlayApp from "./overlay/OverlayApp";
 import type { OverlayCursorState, OverlayItem, OverlayMonitor } from "./overlay/types";
 
-type SceneId = "ring" | "guide" | "arrow" | "card" | "cursor" | "done";
+type SceneId = "ring" | "guide" | "arrow" | "card" | "cursor" | "done" | "mark";
 
 interface Box {
   x: number;
@@ -24,7 +24,7 @@ interface Box {
 
 function parseScene(): SceneId {
   const s = new URLSearchParams(location.search).get("scene");
-  if (s === "ring" || s === "guide" || s === "arrow" || s === "card" || s === "cursor" || s === "done") return s;
+  if (s === "ring" || s === "guide" || s === "arrow" || s === "card" || s === "cursor" || s === "done" || s === "mark") return s;
   return "guide";
 }
 
@@ -118,6 +118,15 @@ function QaOverlayHarness() {
   });
 
   const items: OverlayItem[] = useMemo(() => {
+    if (scene === "mark") {
+      return [
+        { kind: "mark", id: "qa-mark-1", ...toPhys(boxes.export), shape: "circle", label: "Экспорт", persistent: true },
+        { kind: "mark", id: "qa-mark-2", ...toPhys(boxes.settings), shape: "underline", delay: 1600, persistent: true },
+        { kind: "mark", id: "qa-mark-3", ...toPhys(boxes.sync), shape: "arrow", tone: "ok", delay: 3000, persistent: true },
+        { kind: "bubble", id: "qa-bubble", text: "Сначала «Экспорт», потом настройки, а синхронизацию включи тут.", delay: 600, persistent: true },
+      ];
+    }
+
     if (scene === "ring") {
       const r = toPhys(boxes.export);
       return [
@@ -493,7 +502,7 @@ function QaOverlayHarness() {
           zIndex: 100,
         }}
       >
-        {(["ring", "guide", "arrow", "card", "cursor", "done"] as SceneId[]).map((s) => (
+        {(["ring", "guide", "arrow", "card", "cursor", "done", "mark"] as SceneId[]).map((s) => (
           <button
             key={s}
             type="button"

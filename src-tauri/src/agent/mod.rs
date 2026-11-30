@@ -7,6 +7,7 @@
 //! results — never assumed before the model says the request is done).
 
 pub mod events;
+mod loop_guard;
 pub(crate) mod prompt;
 pub(crate) mod fast;
 
@@ -611,7 +612,7 @@ impl Agent {
             deltas: None,
             heard: Heard::Addressed,
         };
-        let call = ToolCall { id: uuid::Uuid::new_v4().to_string(), name: name.to_string(), arguments: arguments.to_string() };
+        let call = ToolCall { id: uuid::Uuid::new_v4().to_string(), name: name.to_string(), arguments: arguments.to_string(), extra: None };
         let mut args: Value = match serde_json::from_str(arguments) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": format!("invalid JSON arguments: {e}") }).to_string(),
@@ -933,10 +934,38 @@ impl Agent {
         }
     }
 
+    /// Today's plan for the first addressed turn of the day, once a day.
+    fn morning_brief(&self, turn: &Turn) -> Option<String> {
+        if !turn.settings.agent.morning_brief || turn.heard.may_be_silent() {
+            return None;
+        }
+        let store = &self.state().store;
+        let now = chrono::Local::now().naive_local();
+        if !crate::brief::due(now, store.kv_get(crate::brief::KV_LAST).as_deref()) {
+            return None;
+        }
+        let events = self
+            .app
+            .try_state::<Arc<crate::planner::Planner>>()
+            .and_then(|p| p.day(now.date()).ok())
+            .unwrap_or_default();
+        let reminders = self.app.try_state::<Arc<crate::reminders::Reminders>>().map(|r| r.list()).unwrap_or_default();
+        let _ = store.kv_set(crate::brief::KV_LAST, &crate::brief::brief_day(now).format("%Y-%m-%d").to_string());
+        Some(crate::brief::block(now, &events, &reminders))
+    }
+
     /// `Ok(true)`: an ambient turn the model judged not meant for JARVIS.
     async fn turn_loop(&self, turn: &Turn, conversation_id: &str, client: &OpenAiCompatible, steps: &mut u32) -> AppResult<bool> {
+        // Backups take over a step when the main model is unavailable; the
+        // switch lasts for the rest of the turn.
+        let mut client = client.clone();
+        let mut backups: Option<std::vec::IntoIter<(String, OpenAiCompatible)>> = None;
+        let mut on_backup = false;
         let mut specs = self.registry.specs();
         if !client.supports_web() { specs.retain(|s| !matches!(s.name.as_str(), "web_search" | "web_fetch")); }
+        if crate::brain::root(&turn.settings).is_none() {
+            specs.retain(|s| !s.name.starts_with("brain_"));
+        }
         let local_probe = self
             .probe_local_model(&turn.settings.provider.preset, &client.base_url, &client.model)
             .await;
@@ -977,6 +1006,9 @@ impl Agent {
         if let Some(line) = home.as_ref().and_then(|h| crate::mcp::home::now_block(h, chrono::Utc::now())) {
             extra.push_str(&line);
         }
+        if let Some(line) = self.morning_brief(turn) {
+            extra.push_str(&line);
+        }
         let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra, turn.voice);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
         let vision_model = turn.settings.provider.vision_model.trim().to_string();
@@ -1001,7 +1033,7 @@ impl Agent {
                     }
                     fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
                         let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
-                        return self.run_smalltalk_turn(turn, conversation_id, client, steps).await;
+                        return self.run_smalltalk_turn(turn, conversation_id, &client, steps).await;
                     }
                     fast::Fast::Call(call) => {
                         *steps += 1;
@@ -1053,7 +1085,7 @@ impl Agent {
             let st = self.state();
             let memories = st.store.memories().unwrap_or_default();
             let lessons = if turn.settings.agent.self_learning { crate::learn::cached() } else { Vec::new() };
-            prompt::system_prompt(&prompt::PromptInputs {
+            let mut system = prompt::system_prompt(&prompt::PromptInputs {
                 settings: &turn.settings,
                 memories: &memories,
                 lessons: &lessons,
@@ -1061,10 +1093,16 @@ impl Agent {
                 tools: &names,
                 home: home.as_ref(),
                 voice: turn.voice,
-            })
+            });
+            if names.iter().any(|n| *n == "brain_search") {
+                system.push_str(&crate::brain::prompt_block(&turn.settings));
+            }
+            system
         };
         let mut call_counts: HashMap<(String, String), u32> = HashMap::new();
         let mut last_failed: Option<(String, String)> = None;
+        let mut guard = loop_guard::LoopGuard::default();
+        let mut stuck = false;
 
         loop {
             if *steps >= max_steps + 1 {
@@ -1073,12 +1111,17 @@ impl Agent {
                     steps
                 )));
             }
-            let wrapping_up = *steps >= max_steps;
+            let wrapping_up = *steps >= max_steps || stuck;
             *steps += 1;
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "thinking" });
 
             let mut messages = self.context(system.clone(), &turn_context);
-            if wrapping_up {
+            if stuck {
+                messages.push(ChatMessage::text(
+                    Role::User,
+                    "[Служебное завершение] Одни и те же вызовы повторяются с тем же результатом — дальше так ничего не изменится. Не вызывай инструменты: коротко скажи, что получилось, что нет и почему, и что можно сделать иначе.",
+                ));
+            } else if wrapping_up {
                 messages.push(ChatMessage::text(
                     Role::User,
                     "[Служебное завершение] Достигнут лимит шагов. Не вызывай инструменты: коротко подведи итог — что уже выполнено, а что осталось сделать.",
@@ -1098,8 +1141,7 @@ impl Agent {
                 self.push_history(conversation_id, ChatMessage::text(Role::Assistant, hint), None, None, persist);
                 return Ok(false);
             }
-            let model = if use_vision { client.with_model(&vision_model) } else { client.clone() };
-            let vision_no_tools = if use_vision {
+            let vision_no_tools = if use_vision && !on_backup {
                 self.probe_local_model(&turn.settings.provider.preset, &client.base_url, &vision_model)
                     .await
                     .is_some_and(|p| p.tools == ai::probe::Capability::No)
@@ -1107,12 +1149,6 @@ impl Agent {
                 false
             };
             let active_specs: &[crate::ai::types::ToolSpec] = if wrapping_up || vision_no_tools { &[] } else { &specs };
-
-            let turn_id = turn.id.clone();
-            let app = self.app.clone();
-            let deltas = turn.deltas.clone();
-            // Only the first answer of an ambient turn may be silence.
-            let mut gate = (turn.heard.may_be_silent() && *steps == 1).then(SilenceGate::default);
             let max_out = if wrapping_up {
                 Some(600)
             } else if turn.voice {
@@ -1120,42 +1156,63 @@ impl Agent {
             } else {
                 Some(2560)
             };
-            let completion = match model
-                .complete(&messages, active_specs, &turn.cancel, max_out, move |d| match d {
-                    StreamDelta::Text(t) => {
-                        let t = match gate.as_mut() {
-                            Some(g) => g.push(&t),
-                            None => t,
-                        };
-                        if t.is_empty() {
-                            return;
+            let completion = loop {
+                let model = if use_vision && !on_backup { client.with_model(&vision_model) } else { client.clone() };
+                let turn_id = turn.id.clone();
+                let app = self.app.clone();
+                let deltas = turn.deltas.clone();
+                // Only the first answer of an ambient turn may be silence.
+                let mut gate = (turn.heard.may_be_silent() && *steps == 1).then(SilenceGate::default);
+                let produced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let produced_in = produced.clone();
+                let res = model
+                    .complete(&messages, active_specs, &turn.cancel, max_out, move |d| match d {
+                        StreamDelta::Text(t) => {
+                            produced_in.store(true, std::sync::atomic::Ordering::Relaxed);
+                            let t = match gate.as_mut() {
+                                Some(g) => g.push(&t),
+                                None => t,
+                            };
+                            if t.is_empty() {
+                                return;
+                            }
+                            if let Some(tx) = &deltas {
+                                let _ = tx.send(t.clone());
+                            }
+                            let _ = app.emit(EVT_AGENT, AgentEvent::TextDelta { turn_id: turn_id.clone(), text: t });
                         }
-                        if let Some(tx) = &deltas {
-                            let _ = tx.send(t.clone());
+                        StreamDelta::Waiting(seconds) => {
+                            let _ = app.emit(EVT_AGENT, AgentEvent::Waiting { turn_id: turn_id.clone(), seconds });
                         }
-                        let _ = app.emit(EVT_AGENT, AgentEvent::TextDelta { turn_id: turn_id.clone(), text: t });
+                        StreamDelta::ToolCallStarted { .. } => produced_in.store(true, std::sync::atomic::Ordering::Relaxed),
+                    })
+                    .await;
+                match res {
+                    Ok(c) => break c,
+                    Err(AppError::Provider(msg)) if has_images && msg.to_lowercase().contains("vision") || has_images && msg.to_lowercase().contains("image") => {
+                        return Err(AppError::Provider(format!(
+                            "Модель «{}» не принимает изображения. Выберите модель с картинками или заполните поле «Модель для экрана» в Настройках → «Модель».",
+                            model.model
+                        )));
                     }
-                    StreamDelta::Waiting(seconds) => {
-                        let _ = app.emit(EVT_AGENT, AgentEvent::Waiting { turn_id: turn_id.clone(), seconds });
+                    Err(AppError::Provider(msg)) if !active_specs.is_empty() && msg.to_lowercase().contains("does not support tools") => {
+                        return Err(AppError::Provider(format!(
+                            "Модель «{}» не поддерживает вызов инструментов — выберите модель с поддержкой tools в Настройках → «Модель».",
+                            model.model
+                        )));
                     }
-                    StreamDelta::ToolCallStarted { .. } => {}
-                })
-                .await
-            {
-                Ok(c) => c,
-                Err(AppError::Provider(msg)) if has_images && msg.to_lowercase().contains("vision") || has_images && msg.to_lowercase().contains("image") => {
-                    return Err(AppError::Provider(format!(
-                        "Модель «{}» не принимает изображения. Выберите модель с картинками или заполните поле «Модель для экрана» в Настройках → «Модель».",
-                        model.model
-                    )));
+                    Err(e) if ai::unavailable(&e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
+                        let queue = backups.get_or_insert_with(|| {
+                            ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
+                        });
+                        let Some((label, next)) = queue.next() else { return Err(e) };
+                        tracing::warn!(from = %model.model, to = %next.model, "model unavailable, switching to backup: {e}");
+                        self.emit(AgentEvent::Notice { text: format!("{e} Переключаюсь на запасную модель — {label}."), tone: "warn" });
+                        client = next;
+                        on_backup = true;
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(AppError::Provider(msg)) if !active_specs.is_empty() && msg.to_lowercase().contains("does not support tools") => {
-                    return Err(AppError::Provider(format!(
-                        "Модель «{}» не поддерживает вызов инструментов — выберите модель с поддержкой tools в Настройках → «Модель».",
-                        model.model
-                    )));
-                }
-                Err(e) => return Err(e),
             };
             let mut msg = completion.message;
             let calls = msg.tool_calls.clone();
@@ -1177,6 +1234,7 @@ impl Agent {
             let results = self.execute_calls(turn, &calls).await?;
             self.learn_from(turn, &request, &mut failed, &results);
             let mut images = Vec::new();
+            let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
             for (call, res) in &results {
                 let key = (call.name.clone(), call.arguments.clone());
                 let repeat_count = {
@@ -1210,7 +1268,12 @@ impl Agent {
                         (body.to_string(), self.title_for(call), false)
                     }
                 };
+                step_results.push((call.name.clone(), call.arguments.clone(), content.clone()));
                 self.push_history(conversation_id, ChatMessage::tool_result(&call.id, content), Some(&title), Some(ok), persist);
+            }
+            if guard.step(step_results.iter().map(|(n, a, r)| (n.as_str(), a.as_str(), r.as_str()))) {
+                tracing::warn!(turn = %turn.id, "same calls keep returning the same results, winding the turn up");
+                stuck = true;
             }
 
             if !images.is_empty() {
@@ -1721,7 +1784,7 @@ mod tests {
 
     #[test]
     fn calls_without_results_are_answered_not_executed() {
-        let call = |id: &str| ToolCall { id: id.into(), name: "input_key".into(), arguments: "{}".into() };
+        let call = |id: &str| ToolCall { id: id.into(), name: "input_key".into(), arguments: "{}".into(), extra: None };
         let mut asked = ChatMessage::text(Role::Assistant, "");
         asked.tool_calls = vec![call("a"), call("b")];
         let msgs = vec![

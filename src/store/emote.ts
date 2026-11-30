@@ -138,6 +138,7 @@ const TOOL_ACTIVITY: Record<string, Activity> = {
 
   // Drawing guides, rings and callouts on screen
   screen_point: "draw",
+  screen_mark: "draw",
   guide_step: "draw",
   explain_card: "draw",
   explain_clear: "draw",
@@ -160,6 +161,9 @@ const TOOL_ACTIVITY: Record<string, Activity> = {
   // Long-term memory
   memory_save: "memory",
   memory_forget: "memory",
+  brain_search: "memory",
+  brain_read: "memory",
+  brain_write: "memory",
   learn: "memory",
   persona_set: "memory",
   skill_save: "memory",

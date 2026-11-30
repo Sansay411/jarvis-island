@@ -475,7 +475,7 @@ body.overlay-window {
   pointer-events: none;
   z-index: 40;
   will-change: transform;
-  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
   filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.42)) drop-shadow(0 0 10px rgba(255, 178, 63, 0.34));
 }
 
@@ -554,4 +554,97 @@ body.overlay-window {
   flex: 0 0 auto;
   background: var(--amber);
   box-shadow: 0 0 8px rgba(255, 178, 63, 0.8);
+}
+
+/* ---------- Companion: the island's JARVIS flying out to show things ---------- */
+
+.ov-marks {
+  z-index: 30;
+}
+
+.ov-mark-stroke,
+.ov-mark-glow {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ov-mark-stroke {
+  stroke-width: 4px;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+.ov-mark-glow {
+  stroke-width: 12px;
+  opacity: 0.28;
+  filter: blur(5px);
+}
+
+.ov-mark-label {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(14, 14, 18, 0.92);
+  border: 1px solid currentColor;
+  font: 600 13px/1.2 "Inter", system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 31;
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.ov-buddy {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 60px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 20px;
+  background: #050507;
+  border: 1px solid rgba(255, 178, 63, 0.28);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(255, 178, 63, 0.22);
+  pointer-events: none;
+  z-index: 45;
+  will-change: transform, opacity;
+  transform-origin: 50% 50%;
+}
+
+.ov-bubble {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: 320px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: rgba(14, 14, 18, 0.95);
+  color: #f4f1ea;
+  border: 1px solid rgba(255, 178, 63, 0.35);
+  font: 500 14px/1.4 "Inter", system-ui, sans-serif;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  z-index: 46;
+  will-change: transform;
+  animation: ov-bubble-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ov-bubble-in {
+  from {
+    opacity: 0;
+    scale: 0.9;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+.ov-root[data-reduced-motion="true"] .ov-bubble {
+  animation: none;
 }
