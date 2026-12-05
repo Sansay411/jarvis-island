@@ -630,7 +630,7 @@ impl Agent {
             Some(t) => self.effective_risk(&turn, &scope, &t.name, t.risk, &args).await,
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
-        match self.execute_one(&turn, &call, args, scope, risk).await {
+        match self.execute_one(&turn, &call, args, scope, risk, None).await {
             Ok(out) => truncate_chars(&json!({ "ok": out.ok, "summary": out.summary, "data": out.data }).to_string(), 6000),
             Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
         }
@@ -1065,7 +1065,7 @@ impl Agent {
                         request.tool_calls.push(call.clone());
                         self.push_history(conversation_id, request, None, None, persist);
                         self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
-                        let results = self.execute_calls(turn, &[call]).await?;
+                        let results = self.execute_calls(turn, &[call], None).await?;
                         self.learn_from(turn, &text, &mut failed, &results);
                         for (call, result) in results {
                             let title = self.title_for(&call);
@@ -1255,7 +1255,8 @@ impl Agent {
             }
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
 
-            let results = self.execute_calls(turn, &calls).await?;
+            let gemini_vision = ai::gemini_vision_client(&client, if on_backup { "" } else { &vision_model });
+            let results = self.execute_calls(turn, &calls, gemini_vision.as_ref()).await?;
             self.learn_from(turn, &request, &mut failed, &results);
             let mut images = Vec::new();
             let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
@@ -1501,7 +1502,7 @@ impl Agent {
         }
     }
 
-    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall]) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
+    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], gemini_vision: Option<&OpenAiCompatible>) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
         // Parse and assess everything first.
         let mut prepared = Vec::new();
         for call in calls {
@@ -1547,7 +1548,7 @@ impl Agent {
                 if wave.len() == 1 {
                     let (call, args, risk, _) = wave.pop().unwrap();
                     let (a, scope) = args.unwrap();
-                    let res = self.execute_one(turn, &call, a, scope, risk).await;
+                    let res = self.execute_one(turn, &call, a, scope, risk, gemini_vision).await;
                     if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
                         return Err(AppError::Cancelled);
                     }
@@ -1555,7 +1556,7 @@ impl Agent {
                 } else {
                     let futs = wave.into_iter().map(|(call, args, risk, _)| async move {
                         let (a, scope) = args.unwrap();
-                        let res = self.execute_one(turn, &call, a, scope, risk).await;
+                        let res = self.execute_one(turn, &call, a, scope, risk, gemini_vision).await;
                         (call, res)
                     });
                     let wave_out = futures_util::future::join_all(futs).await;
@@ -1567,7 +1568,7 @@ impl Agent {
             } else {
                 let (call, args, risk, _) = iter.next().unwrap();
                 let res = match args {
-                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk).await,
+                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk, gemini_vision).await,
                     Err(e) => Err(e),
                 };
                 if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
@@ -1666,7 +1667,7 @@ impl Agent {
         Ok(approved)
     }
 
-    async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk) -> AppResult<ToolOutput> {
+    async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk, gemini_vision: Option<&OpenAiCompatible>) -> AppResult<ToolOutput> {
         let Some(tool) = self.registry.describe(&call.name, &args) else {
             return Err(AppError::not_found(format!("Инструмента «{}» нет. Доступные: {}", call.name, self.registry.names().join(", "))));
         };
@@ -1716,6 +1717,7 @@ impl Agent {
             cancel: turn.cancel.clone(),
             task_id: turn.id.clone(),
             attachments: turn.attachments.clone(),
+            gemini_vision: gemini_vision.cloned(),
             progress: Arc::new(move |line: &str| {
                 let _ = app.emit(
                     EVT_AGENT,

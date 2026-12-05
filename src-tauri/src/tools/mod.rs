@@ -99,6 +99,7 @@ pub struct ToolCtx {
     pub task_id: String,
     /// Paths the user attached to the current conversation turn.
     pub attachments: Arc<Vec<String>>,
+    pub gemini_vision: Option<crate::ai::OpenAiCompatible>,
     /// Streams progress lines (e.g. process output) to the UI.
     pub progress: crate::platform::supervisor::LineSink,
 }

@@ -133,6 +133,12 @@ pub(crate) fn can_fallback(s: &Settings, client: &OpenAiCompatible, error: &AppE
             && matches!(error, AppError::Provider(_) | AppError::Unsupported(_)))
 }
 
+pub(crate) fn gemini_vision_client(active: &OpenAiCompatible, vision_model: &str) -> Option<OpenAiCompatible> {
+    gemini::is_gemini_url(&active.base_url).then(|| {
+        if vision_model.is_empty() { active.clone() } else { active.with_model(vision_model) }
+    })
+}
+
 /// Clients for the backup models in `s.provider.fallbacks`, in order:
 /// each built like the main one (so keys stay bound to their origins),
 /// skipping the ones that can't be built and the main model itself.
@@ -190,6 +196,16 @@ mod tests {
         assert!(super::can_fallback(&settings, &primary, &bad_schema));
         assert!(!super::can_fallback(&settings, &backups[0].1, &bad_schema));
         assert!(!super::can_fallback(&settings, &primary, &crate::error::AppError::Cancelled));
+    }
+
+    #[test]
+    fn crop_analysis_only_uses_the_active_gemini_client() {
+        let client = |base: &str| super::OpenAiCompatible::new(base.into(), None, "default".into(), false, 0.3);
+        assert!(super::gemini_vision_client(&client("http://localhost:11434/v1"), "local-vision").is_none());
+        assert!(super::gemini_vision_client(&client(crate::cloud::API), "").is_none());
+        let gemini = client(super::gemini::OPENAI_BASE);
+        assert_eq!(super::gemini_vision_client(&gemini, "").unwrap().model, "default");
+        assert_eq!(super::gemini_vision_client(&gemini, "other").unwrap().model, "other");
     }
 
     #[test]
