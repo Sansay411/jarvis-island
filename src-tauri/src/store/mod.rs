@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::ai::types::ChatMessage;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use settings::Settings;
 
 const SCHEMA: &str = r#"

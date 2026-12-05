@@ -12,7 +12,6 @@ use crate::store::settings::ShortcutSettings;
 
 pub const EVT_COMMAND: &str = "island:command";
 
-#[derive(Default)]
 #[derive(Clone, Default)]
 struct Bound {
     workspace: Option<Shortcut>,
