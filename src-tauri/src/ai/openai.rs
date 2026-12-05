@@ -233,6 +233,12 @@ fn compact_schema(v: &Value, is_explain_card: bool) -> Value {
                 if k == "required" && val.as_array().is_some_and(Vec::is_empty) {
                     continue;
                 }
+                if k == "properties" && let Some(properties) = val.as_object() {
+                    out.insert(k.clone(), Value::Object(properties.iter().map(|(name, schema)| {
+                        (name.clone(), compact_schema(schema, is_explain_card))
+                    }).collect()));
+                    continue;
+                }
                 if k == "description" {
                     if has_enum && !is_explain_card {
                         continue;
@@ -375,7 +381,14 @@ impl OpenAiCompatible {
             "temperature": self.temperature,
         });
         if !tools.is_empty() {
-            body["tools"] = Value::Array(tool_wire_json(tools));
+            let mut wired = tool_wire_json(tools);
+            if super::gemini::is_gemini_url(&self.base_url) {
+                for tool in &mut wired {
+                    let params = &mut tool["function"]["parameters"];
+                    *params = super::gemini::sanitize_tool_schema(params);
+                }
+            }
+            body["tools"] = Value::Array(wired);
             // Qwen does not support tool_choice "required"; "auto" is the default.
             body["parallel_tool_calls"] = Value::Bool(true);
         }
@@ -872,6 +885,37 @@ mod tests {
         );
         assert!(matches!(e, AppError::Unsupported(_)));
         assert!(e.to_string().contains("Модель для изображений"));
+    }
+
+    #[test]
+    fn gemini_wire_schema_keeps_registered_required_properties() {
+        fn required_paths(schema: &Value, path: &str) -> Vec<String> {
+            let mut paths = Vec::new();
+            if let Some(required) = schema["required"].as_array() {
+                for name in required.iter().map(|name| name.as_str().unwrap()) {
+                    assert!(schema["properties"].get(name).is_some(), "{path}: missing {name}");
+                    paths.push(format!("{path}.{name}"));
+                }
+            }
+            if let Some(properties) = schema["properties"].as_object() {
+                for (name, child) in properties {
+                    paths.extend(required_paths(child, &format!("{path}.{name}")));
+                }
+            }
+            if let Some(child) = schema.get("items") {
+                paths.extend(required_paths(child, &format!("{path}[]")));
+            }
+            paths
+        }
+        let specs = crate::tools::builtin_specs();
+        let client = OpenAiCompatible::new(super::super::gemini::OPENAI_BASE.into(), None, "gemini-3.1-flash-lite".into(), false, 0.3);
+        let body = client.body(&[], &specs, None);
+        for (spec, wired) in specs.iter().zip(body["tools"].as_array().unwrap()) {
+            assert_eq!(required_paths(&spec.parameters, &spec.name), required_paths(&wired["function"]["parameters"], &spec.name));
+        }
+        assert!(body["tools"].as_array().unwrap().iter().any(|wire| {
+            wire["function"]["name"] == "explain_card" && wire["function"]["parameters"]["properties"]["title"]["type"] == "string"
+        }));
     }
 
     #[test]

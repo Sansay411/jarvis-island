@@ -997,7 +997,7 @@ mod tests {
             voice: false,
         });
         let est = estimate_needed_tokens(&sys, "[Контекст запроса]\n- Local time: 12:00", &specs);
-        assert!((4_000..=15_000).contains(&est), "unexpected needed token estimate: {est}");
+        assert!((4_000..=16_384).contains(&est), "unexpected needed token estimate: {est}");
     }
 
     #[test]

@@ -127,6 +127,12 @@ pub fn unavailable(e: &AppError) -> bool {
     }
 }
 
+pub(crate) fn can_fallback(s: &Settings, client: &OpenAiCompatible, error: &AppError) -> bool {
+    unavailable(error)
+        || (s.provider.preset == "auto" && gemini::is_gemini_url(&client.base_url)
+            && matches!(error, AppError::Provider(_) | AppError::Unsupported(_)))
+}
+
 /// Clients for the backup models in `s.provider.fallbacks`, in order:
 /// each built like the main one (so keys stay bound to their origins),
 /// skipping the ones that can't be built and the main model itself.
@@ -180,6 +186,10 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert_eq!(backups[0].1.base_url, crate::cloud::API);
         assert!(super::fallback_clients(&settings, &store, &backups[0].1).is_empty());
+        let bad_schema = crate::error::AppError::Provider("Запрос отклонён (HTTP 400): invalid schema".into());
+        assert!(super::can_fallback(&settings, &primary, &bad_schema));
+        assert!(!super::can_fallback(&settings, &backups[0].1, &bad_schema));
+        assert!(!super::can_fallback(&settings, &primary, &crate::error::AppError::Cancelled));
     }
 
     #[test]

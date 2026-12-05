@@ -588,7 +588,7 @@ impl Agent {
         if gemini_fallback {
             ai::use_auto_provider(&mut settings);
         }
-        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings)?;
+        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings, None)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -661,8 +661,8 @@ impl Agent {
         }
     }
 
-    pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>) -> AppResult<SendResult> {
-        self.start_turn(text, attachments, None, false, None, None, Heard::Addressed, true)
+    pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
+        self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id)
     }
 
     /// A request from another program (`jarvis.exe --ask`). Anyone on this
@@ -690,7 +690,7 @@ impl Agent {
         heard: Heard,
         consume_area: bool,
     ) -> AppResult<SendResult> {
-        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings())
+        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings(), None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -705,6 +705,7 @@ impl Agent {
         heard: Heard,
         consume_area: bool,
         mut settings: Settings,
+        turn_id: Option<uuid::Uuid>,
     ) -> AppResult<SendResult> {
         let mut text = text.trim().to_string();
         let area_mgr = self.app.try_state::<Arc<crate::area::AreaManager>>();
@@ -746,7 +747,7 @@ impl Agent {
                 return Err(AppError::invalid("Джарвис уже выполняет задачу — дождитесь или остановите её"));
             }
             let t = Turn {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: turn_id.unwrap_or_else(uuid::Uuid::new_v4).to_string(),
                 cancel: CancellationToken::new(),
                 attachments: Arc::new(attachments),
                 area,
@@ -1212,6 +1213,16 @@ impl Agent {
                     .await;
                 match res {
                     Ok(c) => break c,
+                    Err(e) if ai::can_fallback(&turn.settings, &model, &e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
+                        let queue = backups.get_or_insert_with(|| {
+                            ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
+                        });
+                        let Some((label, next)) = queue.next() else { return Err(e) };
+                        tracing::warn!(from = %model.model, to = %next.model, "model failed, switching to backup: {e}");
+                        self.fallback_notice(&label);
+                        client = next;
+                        on_backup = true;
+                    }
                     Err(AppError::Provider(msg)) if has_images && msg.to_lowercase().contains("vision") || has_images && msg.to_lowercase().contains("image") => {
                         return Err(AppError::Provider(format!(
                             "Модель «{}» не принимает изображения. Выберите модель с картинками или заполните поле «Модель для экрана» в Настройках → «Модель».",
@@ -1223,16 +1234,6 @@ impl Agent {
                             "Модель «{}» не поддерживает вызов инструментов — выберите модель с поддержкой tools в Настройках → «Модель».",
                             model.model
                         )));
-                    }
-                    Err(e) if ai::unavailable(&e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
-                        let queue = backups.get_or_insert_with(|| {
-                            ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
-                        });
-                        let Some((label, next)) = queue.next() else { return Err(e) };
-                        tracing::warn!(from = %model.model, to = %next.model, "model unavailable, switching to backup: {e}");
-                        self.fallback_notice(&label);
-                        client = next;
-                        on_backup = true;
                     }
                     Err(e) => return Err(e),
                 }

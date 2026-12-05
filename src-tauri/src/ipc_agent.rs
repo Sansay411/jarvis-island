@@ -25,8 +25,8 @@ pub fn agent_status(agent: State<'_, Arc<Agent>>) -> AgentStatus {
 }
 
 #[tauri::command]
-pub fn agent_send(agent: State<'_, Arc<Agent>>, text: String, attachments: Vec<String>) -> AppResult<SendResult> {
-    agent.send(text, attachments)
+pub fn agent_send(agent: State<'_, Arc<Agent>>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
+    agent.send(text, attachments, turn_id)
 }
 
 #[tauri::command]
@@ -227,12 +227,17 @@ pub async fn provider_test(state: State<'_, AppState>) -> AppResult<ProviderTest
     let started = Instant::now();
     let cancel = tokio_util::sync::CancellationToken::new();
     let msgs = vec![ChatMessage::text(Role::User, "Ответь одним словом: «готов».")];
-    let c = client.complete(&msgs, &[], &cancel, Some(16), |_| {}).await?;
+    let budget = if ai::gemini::is_gemini_url(&client.base_url) { 256 } else { 16 };
+    let c = client.complete(&msgs, &[], &cancel, Some(budget), |_| {}).await?;
+    let reply = c.message.joined_text();
+    if reply.trim().is_empty() {
+        return Err(AppError::Provider("Модель не вернула текст в ответ на проверочный запрос".into()));
+    }
     Ok(ProviderTest {
         ok: true,
         latency_ms: started.elapsed().as_millis() as u64,
         model: client.model.clone(),
-        reply: c.message.joined_text().chars().take(80).collect(),
+        reply: reply.chars().take(80).collect(),
     })
 }
 

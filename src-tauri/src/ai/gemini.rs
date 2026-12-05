@@ -25,9 +25,52 @@ pub fn is_gemini_url(base_url: &str) -> bool {
     super::origin_of(base_url) == ORIGIN
 }
 
+pub fn sanitize_tool_schema(schema: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{Map, Value};
+    let Some(input) = schema.as_object() else { return Value::Object(Map::new()) };
+    let mut out = Map::new();
+    for (key, value) in input {
+        let clean = match key.as_str() {
+            "type" | "description" | "enum" | "format" | "minItems" | "maxItems" => value.clone(),
+            "properties" => {
+                let Some(properties) = value.as_object() else { continue };
+                Value::Object(properties.iter().map(|(name, spec)| (name.clone(), sanitize_tool_schema(spec))).collect())
+            }
+            "items" if value.is_object() => sanitize_tool_schema(value),
+            "anyOf" if value.is_array() => Value::Array(value.as_array().unwrap().iter().map(sanitize_tool_schema).collect()),
+            _ => continue,
+        };
+        out.insert(key.clone(), clean);
+    }
+    if let (Some(properties), Some(required)) = (out.get("properties").and_then(Value::as_object), input.get("required").and_then(Value::as_array)) {
+        let mut names = Vec::new();
+        for name in required {
+            if name.as_str().is_some_and(|name| properties.contains_key(name)) && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        if !names.is_empty() {
+            out.insert("required".into(), Value::Array(names));
+        }
+    }
+    Value::Object(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_removes_unknown_requirements_but_keeps_property_names() {
+        let schema = serde_json::json!({"type": "object", "$ref": "#/defs/x", "properties": {
+            "title": {"type": "string", "pattern": "a+"},
+            "default": {"type": "number"}
+        }, "required": ["title", "missing", "default", "title"]});
+        assert_eq!(sanitize_tool_schema(&schema), serde_json::json!({"type": "object",
+            "properties": {"title": {"type": "string"}, "default": {"type": "number"}},
+            "required": ["title", "default"]
+        }));
+    }
 
     #[test]
     fn only_google_origin_is_gemini() {

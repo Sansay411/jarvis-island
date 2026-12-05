@@ -187,7 +187,7 @@ pub fn declarations(specs: &[ToolSpec], brain_on: bool) -> Vec<Value> {
         .iter()
         .filter(|t| LIVE_TOOLS.contains(&t.name.as_str()))
         .filter(|t| brain_on || !t.name.starts_with("brain_"))
-        .map(|t| json!({ "name": t.name, "description": t.description, "parametersJsonSchema": clean_schema(&t.parameters) }))
+        .map(|t| json!({ "name": t.name, "description": t.description, "parametersJsonSchema": crate::ai::gemini::sanitize_tool_schema(&t.parameters) }))
         .collect();
     out.push(json!({
         "name": DELEGATE,
@@ -200,24 +200,6 @@ pub fn declarations(specs: &[ToolSpec], brain_on: bool) -> Vec<Value> {
 
 fn declared_tool(decls: &[Value], name: &str) -> bool {
     decls.iter().any(|decl| decl["name"].as_str() == Some(name))
-}
-
-/// JSON Schema as Gemini takes it: no `$schema`, no empty `required`.
-fn clean_schema(v: &Value) -> Value {
-    match v {
-        Value::Object(m) => {
-            let mut out = serde_json::Map::new();
-            for (k, val) in m {
-                if k == "$schema" || (k == "required" && val.as_array().is_some_and(Vec::is_empty)) {
-                    continue;
-                }
-                out.insert(k.clone(), clean_schema(val));
-            }
-            Value::Object(out)
-        }
-        Value::Array(a) => Value::Array(a.iter().map(clean_schema).collect()),
-        _ => v.clone(),
-    }
 }
 
 pub fn setup_message(model: &str, voice: &str, instructions: &str, decls: Vec<Value>, resume: Option<&str>) -> Value {
