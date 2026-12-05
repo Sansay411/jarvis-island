@@ -99,9 +99,9 @@ pub async fn settings_read(state: State<'_, AppState>) -> AppResult<Settings> {
 
 fn settings_view(app: &AppHandle, store: &crate::store::Store) -> SettingsView {
     let settings = store.settings();
-    let has_llm_key = secrets::exists(secrets::LLM_API_KEY);
+    let (llm_key, key_origin) = ai::llm_key_binding(store).unwrap_or_default();
+    let has_llm_key = llm_key.is_some();
     let active_origin = ai::origin_of(&settings.provider.effective_base_url());
-    let key_origin = store.kv_get(ai::KEY_ORIGIN).unwrap_or_default();
     let llm_key_matches_origin = has_llm_key && (key_origin.is_empty() || key_origin == active_origin);
     let azure_region = secrets::get(secrets::AZURE_SPEECH_REGION).ok().flatten().unwrap_or_default();
     let log_file = dirs::data_local_dir().map(|d| d.join("dev.jarvis.desktop").join("logs").join("jarvis.log").display().to_string());
@@ -209,9 +209,10 @@ fn save_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind, v
         if url.trim().is_empty() {
             return Err(AppError::invalid("Сначала укажите адрес API провайдера"));
         }
-        store.kv_set(ai::KEY_ORIGIN, &ai::origin_of(&url))?;
+        ai::save_llm_key(store, &url, v)?;
+    } else {
+        secrets::set(target(&kind), v)?;
     }
-    secrets::set(target(&kind), v)?;
     if matches!(kind, SecretKind::Yandex) {
         crate::voice::yandex::forget_refusal();
     }
@@ -233,12 +234,13 @@ pub async fn secret_clear(app: AppHandle, state: State<'_, AppState>, kind: Secr
 
 fn clear_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind) -> AppResult<()> {
     let _edit = SECRET_EDIT.lock();
-    secrets::delete(target(&kind))?;
+    if matches!(kind, SecretKind::Llm) {
+        ai::clear_llm_key(store)?;
+    } else {
+        secrets::delete(target(&kind))?;
+    }
     if matches!(kind, SecretKind::Azure) {
         let _ = secrets::delete(secrets::AZURE_SPEECH_REGION);
-    }
-    if matches!(kind, SecretKind::Llm) {
-        store.kv_set(ai::KEY_ORIGIN, "")?;
     }
     if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();

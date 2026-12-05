@@ -15,6 +15,34 @@ pub use openai::OpenAiCompatible;
 
 /// Where the LLM key may be sent: the origin it was saved for.
 pub const KEY_ORIGIN: &str = "llm_key_origin";
+static LLM_KEY_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+
+pub fn llm_key_binding(store: &Store) -> AppResult<(Option<String>, String)> {
+    let _edit = LLM_KEY_EDIT.lock();
+    read_llm_key_binding(store)
+}
+
+fn read_llm_key_binding(store: &Store) -> AppResult<(Option<String>, String)> {
+    let key = secrets::get(secrets::LLM_API_KEY)?.filter(|k| !k.trim().is_empty());
+    Ok((key, store.kv_get(KEY_ORIGIN).unwrap_or_default()))
+}
+
+pub fn save_llm_key(store: &Store, base_url: &str, key: &str) -> AppResult<()> {
+    let _edit = LLM_KEY_EDIT.lock();
+    let origin = origin_of(base_url);
+    if store.kv_get(KEY_ORIGIN).as_deref() != Some(origin.as_str()) {
+        // If either write fails, never leave an old key bound to the new origin.
+        secrets::delete(secrets::LLM_API_KEY)?;
+        store.kv_set(KEY_ORIGIN, &origin)?;
+    }
+    secrets::set(secrets::LLM_API_KEY, key)
+}
+
+pub fn clear_llm_key(store: &Store) -> AppResult<()> {
+    let _edit = LLM_KEY_EDIT.lock();
+    secrets::delete(secrets::LLM_API_KEY)?;
+    store.kv_set(KEY_ORIGIN, "")
+}
 
 /// `scheme://host[:port]` of an API base URL.
 pub fn origin_of(base_url: &str) -> String {
@@ -47,9 +75,10 @@ pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, requi
             return Ok(Some(k));
         }
     }
-    let key = secrets::get(secrets::LLM_API_KEY)?.filter(|k| !k.trim().is_empty());
+    let _edit = LLM_KEY_EDIT.lock();
+    let (key, stored_origin) = read_llm_key_binding(store)?;
     let origin = origin_of(base_url);
-    let stored_origin = store.kv_get(KEY_ORIGIN).filter(|o| !o.is_empty());
+    let stored_origin = (!stored_origin.is_empty()).then_some(stored_origin);
     match (key, stored_origin) {
         (Some(k), Some(owner)) if owner == origin => Ok(Some(k)),
         (_, _) if preset.id == "custom" && is_local_url(base_url) => Ok(None),

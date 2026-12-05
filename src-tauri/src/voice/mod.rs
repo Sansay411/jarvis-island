@@ -1024,14 +1024,16 @@ impl VoiceManager {
         let mut live_seed = if live { self.live_seed.lock().take() } else { None };
         let realtime = settings.voice.engine == "realtime";
         let key = if realtime {
-            if settings.voice.reuse_llm_key {
-                let owner = self.app.state::<AppState>().store.kv_get(crate::ai::KEY_ORIGIN).unwrap_or_default();
+            let key = if settings.voice.reuse_llm_key {
+                let (key, owner) = crate::ai::llm_key_binding(&self.app.state::<AppState>().store)?;
                 if !reusable_voice_key(&owner, &settings.voice.realtime_url) {
                     return Err(AppError::invalid("Для Qwen Omni нужен отдельный ключ Model Studio. Ключ DeepSeek используется для локального голосового режима."));
                 }
-            }
-            let key_name = if settings.voice.reuse_llm_key { secrets::LLM_API_KEY } else { secrets::VOICE_API_KEY };
-            Some(secrets::get(key_name)?.filter(|k| !k.trim().is_empty()).ok_or_else(|| {
+                key
+            } else {
+                secrets::get(secrets::VOICE_API_KEY)?.filter(|k| !k.trim().is_empty())
+            };
+            Some(key.ok_or_else(|| {
                 AppError::invalid("Для голоса Qwen Omni нужен API-ключ Model Studio — добавьте его в настройках")
             })?)
         } else {
