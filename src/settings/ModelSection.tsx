@@ -527,6 +527,7 @@ export function ModelSection({
 
         {isLocal && preset.id === "custom" && apiUrlRow}
 
+        {preset.id === "auto" && renderKeyField(effectiveUrl)}
         {preset.needsKey && (
           <>
             {renderKeyField(effectiveUrl)}
@@ -636,7 +637,7 @@ export function ModelSection({
 
         {showVisionFieldOutside && visionModelRow}
 
-        {(!isLocal || preset.id !== "custom" || !showVisionFieldOutside) && (
+        {preset.id !== "auto" && (!isLocal || preset.id !== "custom" || !showVisionFieldOutside) && (
           <details className="more">
             <summary>{isLocal ? "Дополнительные настройки сервера" : "Адрес API и модель для экрана"}</summary>
             {(!isLocal || preset.id !== "custom") && apiUrlRow}
@@ -645,7 +646,11 @@ export function ModelSection({
           </details>
         )}
 
-        <FallbackRows provider={provider} presets={presets} onChange={(fallbacks) => onPatchProvider({ fallbacks })} />
+        {preset.id === "auto" ? (
+          <p className="probe-key-hint">Gemini 3.1 Flash Lite отвечает на текст и изображения. Если Gemini недоступен, используется Jarvis Cloud.</p>
+        ) : (
+          <FallbackRows provider={provider} presets={presets} onChange={(fallbacks) => onPatchProvider({ fallbacks })} />
+        )}
         <datalist id="gemini-models">
           {GEMINI_MODELS.map((m) => (
             <option key={m} value={m} />

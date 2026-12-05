@@ -70,6 +70,10 @@ pub const EVT_MODEL: &str = "voice:model";
 pub const EVT_TTS_STATE: &str = "tts:state";
 pub const EVT_TTS_REQUEST: &str = "tts:request";
 
+fn use_gemini_live(engine: &str, has_key: bool) -> bool {
+    engine == gemini_live::ENGINE || engine == "auto" && has_key
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsSpeakOutcome {
@@ -441,7 +445,7 @@ impl VoiceManager {
     /// Conversations are Gemini Live calls (the name listener stays local).
     pub fn live_mode(&self) -> bool {
         let v = self.app.state::<AppState>().store.settings().voice;
-        v.enabled && v.engine == gemini_live::ENGINE
+        v.enabled && use_gemini_live(&v.engine, v.engine == "auto" && crate::ai::gemini::configured())
     }
 
     /// The name was heard while waiting for it in Gemini Live mode: close the
@@ -1003,15 +1007,16 @@ impl VoiceManager {
         if !settings.voice.enabled {
             return Err(AppError::invalid("Голосовой режим выключен в настройках"));
         }
-        let live = settings.voice.engine == gemini_live::ENGINE && !dormant;
-        let live_key = if live {
+        let auto_key = (settings.voice.engine == "auto" && !dormant).then(crate::ai::gemini::key).flatten();
+        let live = !dormant && use_gemini_live(&settings.voice.engine, auto_key.is_some());
+        let live_key = if live && settings.voice.engine != "auto" {
             Some(crate::ai::gemini::key().ok_or_else(|| {
                 AppError::invalid("Для Gemini Live нужен ключ Gemini — Настройки → Голос → «Облачные голоса» или Настройки → Модель")
             })?)
         } else {
-            None
+            auto_key
         };
-        let live_seed = if live { self.live_seed.lock().take() } else { None };
+        let mut live_seed = if live { self.live_seed.lock().take() } else { None };
         let realtime = settings.voice.engine == "realtime";
         let key = if realtime {
             if settings.voice.reuse_llm_key {
@@ -1038,7 +1043,7 @@ impl VoiceManager {
             *s = Some(Session {
                 id: session_id,
                 cancel: c.clone(),
-                ctl: (!realtime && !live).then_some(ctl_tx),
+                ctl: (!realtime && !live).then(|| ctl_tx.clone()),
                 input_device: settings.voice.input_device.clone(),
                 output_device: settings.voice.output_device.clone(),
                 engine: settings.voice.engine.clone(),
@@ -1053,9 +1058,23 @@ impl VoiceManager {
         let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let res = match (live_key, key) {
-                (Some(key), _) => me.run_gemini_live(settings.voice.clone(), key, live_seed, cancel.clone()).await,
+                (Some(key), _) => {
+                    match me.run_gemini_live(settings.voice.clone(), key, &mut live_seed, cancel.clone()).await {
+                        Err(e) if crate::ai::unavailable(&e) && !cancel.is_cancelled() => {
+                            {
+                                let mut session = me.session.lock();
+                                let Some(current) = session.as_mut().filter(|s| s.id == session_id) else { return };
+                                current.ctl = Some(ctl_tx);
+                            }
+                            tracing::warn!("Gemini Live unavailable; switching to local speech with Gemini text: {e}");
+                            me.app.state::<Arc<crate::agent::Agent>>().fallback_notice("Gemini (текстовая модель)");
+                            me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, false, Some(live_seed)).await
+                        }
+                        result => result,
+                    }
+                }
                 (None, Some(key)) => me.run_realtime(settings.voice.clone(), key, cancel.clone()).await,
-                (None, None) => me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, dormant).await,
+                (None, None) => me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, dormant, None).await,
             };
             if !finish_session(&me.session,session_id) { return; }
             let was_awake = me.awake.swap(false, std::sync::atomic::Ordering::Relaxed);
@@ -1365,6 +1384,15 @@ impl VoiceManager {
 #[cfg(test)]
 mod key_tests {
     use super::reusable_voice_key;
+
+    #[test]
+    fn auto_voice_uses_live_only_with_a_key() {
+        assert!(super::use_gemini_live("auto", true));
+        assert!(!super::use_gemini_live("auto", false));
+        assert!(!super::use_gemini_live("local", true));
+        assert!(super::use_gemini_live("gemini-live", true));
+        assert_eq!(super::gemini_live::DEFAULT_MODEL, "gemini-4-live");
+    }
 
     #[test]
     fn only_a_microphone_that_did_not_open_triggers_the_audio_probe() {

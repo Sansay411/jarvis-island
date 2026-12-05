@@ -36,7 +36,7 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
 pub const ENGINE: &str = "gemini-live";
-pub const DEFAULT_MODEL: &str = "gemini-3.8-live";
+pub const DEFAULT_MODEL: &str = "gemini-4-live";
 /// Tried when the chosen model is refused at setup.
 pub const FALLBACK_MODEL: &str = "gemini-3.1-flash-live-preview";
 pub const MODELS: &[(&str, &str)] = &[
@@ -237,6 +237,14 @@ fn ws_text(msg: Message) -> Option<String> {
     }
 }
 
+fn live_error(reason: &str) -> AppError {
+    let detail = reason.to_ascii_lowercase();
+    if ["quota", "resource_exhausted", "resource exhausted", "429", "rate limit"].iter().any(|s| detail.contains(s)) {
+        return AppError::RateLimited(0);
+    }
+    AppError::Provider(format!("Gemini Live: {reason}"))
+}
+
 /// Connect and finish the setup handshake; `Err` keeps the reason readable.
 async fn open(key: &str, setup: &Value, cancel: &CancellationToken) -> AppResult<Ws> {
     let mut req = URL.into_client_request().map_err(|e| AppError::internal(e.to_string()))?;
@@ -246,6 +254,8 @@ async fn open(key: &str, setup: &Value, cancel: &CancellationToken) -> AppResult
         r = tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(req)) => r
             .map_err(|_| AppError::Timeout("Gemini Live не ответил".into()))?
             .map_err(|e| match &e {
+                tokio_tungstenite::tungstenite::Error::Http(resp) if resp.status().as_u16() == 429 =>
+                    AppError::RateLimited(0),
                 tokio_tungstenite::tungstenite::Error::Http(resp) if matches!(resp.status().as_u16(), 401 | 403) =>
                     AppError::Provider("Gemini отклонил ключ — проверьте его в Настройках → Голос".into()),
                 _ => AppError::Network(format!("Не удалось подключиться к Gemini Live: {e}")),
@@ -262,7 +272,10 @@ async fn open(key: &str, setup: &Value, cancel: &CancellationToken) -> AppResult
         match msg {
             Some(Ok(Message::Close(frame))) => {
                 let reason = frame.map(|f| f.reason.to_string()).unwrap_or_default();
-                return Err(AppError::Provider(format!("Gemini Live: {}", if reason.is_empty() { "соединение закрыто".into() } else { reason.chars().take(200).collect::<String>() })));
+                if reason.is_empty() {
+                    return Err(AppError::Network("Gemini Live закрыл соединение".into()));
+                }
+                return Err(live_error(&reason.chars().take(200).collect::<String>()));
             }
             Some(Ok(m)) => {
                 let Some(t) = ws_text(m) else { continue };
@@ -270,7 +283,7 @@ async fn open(key: &str, setup: &Value, cancel: &CancellationToken) -> AppResult
                 for ev in parse(&v) {
                     match ev {
                         LiveEvent::SetupComplete => return Ok(ws),
-                        LiveEvent::Error(e) => return Err(AppError::Provider(format!("Gemini Live: {e}"))),
+                        LiveEvent::Error(e) => return Err(live_error(&e)),
                         _ => {}
                     }
                 }
@@ -305,7 +318,7 @@ impl VoiceManager {
         self: &Arc<Self>,
         cfg: crate::store::settings::VoiceSettings,
         key: String,
-        seed: Option<String>,
+        seed: &mut Option<String>,
         cancel: CancellationToken,
     ) -> AppResult<()> {
         let started = Instant::now();
@@ -320,7 +333,7 @@ impl VoiceManager {
         let mut model = if cfg.live_model.trim().is_empty() { DEFAULT_MODEL.to_string() } else { cfg.live_model.trim().to_string() };
 
         let mut ws = match open(&key, &setup_message(&model, &voice, &instructions, decls.clone(), None), &cancel).await {
-            Err(e @ (AppError::Cancelled | AppError::Timeout(_) | AppError::Network(_))) => return Err(e),
+            Err(e @ (AppError::Cancelled | AppError::Timeout(_) | AppError::Network(_) | AppError::RateLimited(_))) => return Err(e),
             Err(e) if model != FALLBACK_MODEL && !e.to_string().contains("ключ") => {
                 tracing::warn!(%model, "Gemini Live model refused, trying {FALLBACK_MODEL}: {e}");
                 model = FALLBACK_MODEL.to_string();
@@ -337,6 +350,7 @@ impl VoiceManager {
         self.set_state(VoiceState::Listening, None, Some((&audio.input_device, &audio.output_device)));
         audio.play_pcm16(&AudioIo::chime());
 
+        let seed = seed.take();
         if let Some(text) = seed.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: text.to_string(), is_final: true });
             self.app.state::<Arc<Agent>>().record_voice("user", text);
@@ -393,6 +407,9 @@ impl VoiceManager {
                         let text = match msg {
                             Some(Ok(Message::Close(frame))) => {
                                 let r = frame.map(|f| f.reason.to_string()).unwrap_or_default();
+                                if let AppError::RateLimited(n) = live_error(&r) {
+                                    break Err(AppError::RateLimited(n));
+                                }
                                 break Err(AppError::Network(format!("Gemini Live закрыл соединение{}", if r.is_empty() { String::new() } else { format!(": {r}") })));
                             }
                             Some(Ok(m)) => match ws_text(m) { Some(t) => t, None => continue },
@@ -499,7 +516,13 @@ impl VoiceManager {
                                 }
                                 LiveEvent::Resumable(h) => handle = Some(h),
                                 LiveEvent::GoAway => go_away = true,
-                                LiveEvent::Error(e) => tracing::warn!("Gemini Live: {e}"),
+                                LiveEvent::Error(e) => {
+                                    let error = live_error(&e);
+                                    if crate::ai::unavailable(&error) {
+                                        break 'session Err(error);
+                                    }
+                                    tracing::warn!("{error}");
+                                }
                                 LiveEvent::SetupComplete => {}
                             }
                         }
@@ -534,6 +557,14 @@ impl VoiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_errors_do_not_retry_with_another_live_model() {
+        for reason in ["RESOURCE_EXHAUSTED", "You exceeded your current quota", "HTTP 429"] {
+            assert!(matches!(live_error(reason), AppError::RateLimited(_)));
+        }
+        assert!(matches!(live_error("model invalid"), AppError::Provider(_)));
+    }
 
     #[test]
     fn setup_carries_model_voice_tools_and_resumption() {

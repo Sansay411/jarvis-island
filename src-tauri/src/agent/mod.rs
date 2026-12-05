@@ -385,6 +385,10 @@ impl Agent {
         &self.registry
     }
 
+    pub(crate) fn fallback_notice(&self, provider: &str) {
+        self.emit(AgentEvent::Notice { text: format!("Переключаюсь на {provider}."), tone: "warn" });
+    }
+
     fn warn_once(&self, base_url: &str, model: &str, text: String) {
         let key = (base_url.trim().trim_end_matches('/').to_lowercase(), model.trim().to_string());
         if self.inner.lock().warned_models.insert(key) {
@@ -578,9 +582,13 @@ impl Agent {
     /// `deltas` for speech as it is generated. Resolves with the final answer.
     /// `heard`: how sure the pipeline is that the words were for JARVIS; when
     /// unsure, the reply may be `SILENT`.
-    pub async fn voice_turn(self: &Arc<Self>, text: String, deltas: mpsc::UnboundedSender<String>, heard: Heard) -> AppResult<String> {
+    pub async fn voice_turn(self: &Arc<Self>, text: String, deltas: mpsc::UnboundedSender<String>, heard: Heard, gemini_fallback: bool) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true)?;
+        let mut settings = self.state().store.settings();
+        if gemini_fallback {
+            ai::use_auto_provider(&mut settings);
+        }
+        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -682,6 +690,21 @@ impl Agent {
         heard: Heard,
         consume_area: bool,
     ) -> AppResult<SendResult> {
+        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings())
+    }
+
+    fn start_turn_with_settings(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<String>,
+        waiter: Option<oneshot::Sender<AppResult<String>>>,
+        voice: bool,
+        deltas: Option<mpsc::UnboundedSender<String>>,
+        autonomy_override: Option<bool>,
+        heard: Heard,
+        consume_area: bool,
+        mut settings: Settings,
+    ) -> AppResult<SendResult> {
         let mut text = text.trim().to_string();
         let area_mgr = self.app.try_state::<Arc<crate::area::AreaManager>>();
         let has_pending_area = consume_area && !heard.may_be_silent() && area_mgr.as_ref().is_some_and(|m| m.has_pending());
@@ -692,7 +715,6 @@ impl Agent {
                 return Err(AppError::invalid("Пустое сообщение"));
             }
         }
-        let mut settings = self.state().store.settings();
         if let Some(full) = autonomy_override {
             settings.agent.full_control = full;
         }
@@ -1207,7 +1229,7 @@ impl Agent {
                         });
                         let Some((label, next)) = queue.next() else { return Err(e) };
                         tracing::warn!(from = %model.model, to = %next.model, "model unavailable, switching to backup: {e}");
-                        self.emit(AgentEvent::Notice { text: format!("{e} Переключаюсь на запасную модель — {label}."), tone: "warn" });
+                        self.fallback_notice(&label);
                         client = next;
                         on_backup = true;
                     }
