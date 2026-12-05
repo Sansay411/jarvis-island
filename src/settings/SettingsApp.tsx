@@ -1362,8 +1362,10 @@ export default function SettingsApp({
     notify("info", "Проверяю подключение…");
     try {
       if (dirty && hasTauri()) await invoke("settings_save", { settings: draft });
-      const r = await invoke<{ latencyMs: number; model: string; reply: string }>("provider_test");
-      notify("ok", `Модель ${r.model} ответила «${r.reply}» за ${r.latencyMs} мс`);
+      const r = await invoke<{ latencyMs: number; model: string; reply: string | null }>("provider_test");
+      notify("ok", r.reply === null
+        ? `Подключение к ${r.model} подтверждено (${r.latencyMs} мс): модель израсходовала лимит проверки на рассуждение.`
+        : `Модель ${r.model} ответила «${r.reply}» за ${r.latencyMs} мс`);
       await load();
     } catch (e) {
       notify("error", errorMessage(e));
