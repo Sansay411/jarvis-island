@@ -39,6 +39,7 @@ pub mod ipc_tts;
 pub mod mcp;
 pub mod mentor;
 mod ipc_agent;
+mod logging;
 pub mod overlay;
 pub mod planner;
 pub mod platform;
@@ -66,20 +67,6 @@ use tauri::{Manager, WindowEvent};
 use platform::island::{self, Island};
 use shortcuts::emit_command;
 use state::AppState;
-
-fn init_logging() {
-    use tracing_subscriber::{fmt, EnvFilter};
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,jarvis_lib=debug"));
-    let log_dir = dirs::data_local_dir().map(|d| d.join("dev.jarvis.desktop").join("logs"));
-    let file = log_dir.and_then(|dir| {
-        std::fs::create_dir_all(&dir).ok()?;
-        std::fs::OpenOptions::new().create(true).append(true).open(dir.join("jarvis.log")).ok()
-    });
-    match file {
-        Some(f) => fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
-        None => fmt().with_env_filter(filter).init(),
-    }
-}
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let chat = MenuItem::with_id(app, "chat", "Открыть чат", true, None::<&str>)?;
@@ -250,15 +237,17 @@ pub(crate) fn sync_autostart(app: &tauri::AppHandle, on: bool) -> Result<(), Str
 }
 
 pub fn run() {
-    init_logging();
     // `--probe-mic NAME`: a helper process started by the running app to
     // check the microphone outside its own audio stack (voice::heal_audio).
     // Exits before the single-instance plugin, so it never reaches the app.
     let argv: Vec<String> = std::env::args().collect();
-    if let Some(pos) = argv.iter().position(|a| a == "--probe-mic") {
+    let mic_probe = argv.iter().position(|a| a == "--probe-mic");
+    let log_guard = logging::init(mic_probe.is_some());
+    if let Some(pos) = mic_probe {
         let name = argv.get(pos + 1).cloned().unwrap_or_default();
         let res = voice::audio::probe_input(&name);
         tracing::info!("microphone probe: {res:?}");
+        drop(log_guard);
         std::process::exit(if res.is_ok() { 0 } else { 1 });
     }
     tracing::info!("JARVIS {} starting", env!("CARGO_PKG_VERSION"));
@@ -307,7 +296,7 @@ pub fn run() {
             app.manage(planner);
             let mentor = mentor::Mentor::new(Some(app.handle().clone()), app.state::<AppState>().store.clone())?;
             mentor::guard::spawn(app.handle().clone(), mentor.clone());
-            app.manage(mentor);
+            app.manage(mentor.clone());
             let bot = Arc::new(telegram::Bot::default());
             telegram::spawn(app.handle().clone(), bot.clone());
             app.manage(bot);
@@ -347,6 +336,7 @@ pub fn run() {
             }
 
             window.show()?;
+            mentor.spawn_seed();
             island.spawn_tracker();
             platform::watcher::spawn(island.clone(), history);
             if let Err(e) = platform::media::MediaWatcher::spawn(app.handle().clone()) {
@@ -478,6 +468,7 @@ pub fn run() {
             ipc_agent::agent_history,
             ipc_agent::agent_set_full_control,
             ipc_agent::settings_get,
+            ipc_agent::settings_read,
             ipc_agent::settings_save,
             ipc_agent::secret_set,
             ipc_agent::secret_clear,

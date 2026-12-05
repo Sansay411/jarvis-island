@@ -218,8 +218,9 @@ pub struct VoiceStatus {
 }
 
 #[tauri::command]
-pub fn voice_toggle(voice: State<'_, std::sync::Arc<crate::voice::VoiceManager>>) -> AppResult<bool> {
-    voice.toggle()
+pub async fn voice_toggle(voice: State<'_, std::sync::Arc<crate::voice::VoiceManager>>) -> AppResult<bool> {
+    let voice = voice.inner().clone();
+    crate::platform::blocking(move || voice.toggle()).await
 }
 
 #[tauri::command]

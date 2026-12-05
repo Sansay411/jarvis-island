@@ -85,10 +85,11 @@ fn menu() -> Value {
 impl Bot {
     pub fn status(&self, app: &AppHandle) -> BotStatus {
         let s = app.state::<crate::state::AppState>().store.settings().telegram;
+        let has_token = secrets::exists(secrets::TELEGRAM_BOT_TOKEN);
         let i = self.inner.lock();
         let username = if i.username.is_empty() { s.bot_username.clone() } else { i.username.clone() };
         BotStatus {
-            has_token: secrets::exists(secrets::TELEGRAM_BOT_TOKEN),
+            has_token,
             link: i.pairing.as_ref().filter(|_| !username.is_empty()).map(|c| format!("https://t.me/{username}?start={c}")),
             username,
             bound: s.chat_id != 0,

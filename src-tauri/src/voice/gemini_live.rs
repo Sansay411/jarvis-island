@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
@@ -51,6 +51,8 @@ const URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generati
 /// The call ends after this long with nobody speaking.
 const IDLE_END: Duration = Duration::from_secs(60);
 const MAX_RECONNECTS: u32 = 6;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const DELEGATE: &str = "delegate_to_agent";
 pub const EVT_USAGE: &str = "voice:gemini-usage";
 const PRE_ROLL_CHUNKS: usize = 8;
@@ -321,6 +323,22 @@ pub fn parse(v: &Value) -> Vec<LiveEvent> {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+async fn send_ws(
+    sink: &mut (impl Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    message: Message,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> AppResult<()> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AppError::Cancelled),
+        result = tokio::time::timeout(timeout, sink.send(message)) => match result {
+            Ok(result) => result.map_err(|e| AppError::Network(format!("Связь с Gemini Live прервалась: {e}"))),
+            Err(_) => Err(AppError::Network("Gemini Live не принял данные вовремя".into())),
+        },
+    }
+}
+
 fn ws_text(msg: Message) -> Option<String> {
     match msg {
         Message::Text(t) => Some(t.to_string()),
@@ -353,7 +371,7 @@ async fn open(key: &str, setup: &Value, cancel: &CancellationToken) -> AppResult
                 _ => AppError::Network(format!("Не удалось подключиться к Gemini Live: {e}")),
             })?,
     };
-    ws.send(Message::Text(setup.to_string().into())).await.map_err(|e| AppError::Network(e.to_string()))?;
+    send_ws(&mut ws, Message::Text(setup.to_string().into()), cancel, WRITE_TIMEOUT).await?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -437,13 +455,21 @@ impl VoiceManager {
         tracing::info!(%model, ms = started.elapsed().as_millis() as u64, "Gemini Live connected");
 
         let cond_cfg = conditioner::ConditionerConfig::from_voice_settings(&cfg);
-        let (audio, mut mic) = AudioIo::start(&cfg.input_device, &cfg.output_device, cond_cfg, self.mic_gains())?;
+        let gains = self.mic_gains();
+        let input = cfg.input_device;
+        let output = cfg.output_device;
+        let opening = tokio::task::spawn_blocking(move || AudioIo::start(&input, &output, cond_cfg, gains));
+        let (audio, mut mic) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            result = opening => result.map_err(|e| AppError::internal(e.to_string()))??,
+        };
         self.set_mic_audio(&audio);
         self.set_state(VoiceState::Listening, None, Some((&audio.input_device, &audio.output_device)));
         audio.play_pcm16(&AudioIo::chime());
 
         if let Some(text) = seed.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            ws.send(Message::Text(text_message(text).to_string().into())).await.map_err(|e| AppError::Network(e.to_string()))?;
+            send_ws(&mut ws, Message::Text(text_message(text).to_string().into()), &cancel, WRITE_TIMEOUT).await?;
             let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: text.to_string(), is_final: true });
             self.app.state::<Arc<Agent>>().record_voice("user", text);
             self.set_state(VoiceState::Thinking, None, None);
@@ -452,6 +478,7 @@ impl VoiceManager {
 
         let (tool_tx, mut tool_rx) = mpsc::channel::<Value>(16);
         let mut level_tick = tokio::time::interval(Duration::from_millis(33));
+        level_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut handle: Option<String> = None;
         let mut reconnects = 0u32;
         let mut vad = SpeechDetector::new();
@@ -477,15 +504,15 @@ impl VoiceManager {
                             MicAction::Audio(pcm) => audio_message(&pcm),
                             MicAction::End => audio_stream_end(),
                         };
-                        if let Err(e) = sink.send(Message::Text(msg.to_string().into())).await {
-                            break Err(AppError::Network(format!("Связь с Gemini Live прервалась: {e}")));
+                        if let Err(e) = send_ws(&mut sink, Message::Text(msg.to_string().into()), &cancel, WRITE_TIMEOUT).await {
+                            break Err(e);
                         }
                     }
                     Some(out) = tool_rx.recv() => {
                         tools_running = tools_running.saturating_sub(1);
                         last_activity = Instant::now();
-                        if let Err(e) = sink.send(Message::Text(out.to_string().into())).await {
-                            break Err(AppError::Network(e.to_string()));
+                        if let Err(e) = send_ws(&mut sink, Message::Text(out.to_string().into()), &cancel, WRITE_TIMEOUT).await {
+                            break Err(e);
                         }
                     }
                     _ = level_tick.tick() => {
@@ -580,8 +607,8 @@ impl VoiceManager {
                                     for (id, name, args) in calls {
                                         if !declared_tool(&decls, &name) {
                                             let out = tool_response(&id, &name, json!({"ok": false, "error": "Инструмент недоступен в этом сеансе Gemini Live"}));
-                                            if let Err(e) = sink.send(Message::Text(out.to_string().into())).await {
-                                                break 'session Err(AppError::Network(e.to_string()));
+                                            if let Err(e) = send_ws(&mut sink, Message::Text(out.to_string().into()), &cancel, WRITE_TIMEOUT).await {
+                                                break 'session Err(e);
                                             }
                                             continue;
                                         }
@@ -635,7 +662,8 @@ impl VoiceManager {
                     }
                 }
             };
-            let _ = sink.send(Message::Close(None)).await;
+            let _ = send_ws(&mut sink, Message::Close(None), &cancel, CLOSE_TIMEOUT).await;
+            drop((sink, stream));
             match reason {
                 Err(AppError::Network(e)) if reconnects < MAX_RECONNECTS && !cancel.is_cancelled() => {
                     reconnects += 1;
@@ -660,6 +688,36 @@ impl VoiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_websocket_write_is_cancelled() {
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let (started, writing) = tokio::sync::oneshot::channel();
+        let mut sink = Box::pin(futures_util::sink::unfold(Some(started), |started, _: Message| async move {
+            let _ = started.unwrap().send(());
+            std::future::pending::<Result<_, tokio_tungstenite::tungstenite::Error>>().await
+        }));
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(
+                send_ws(&mut sink, Message::Close(None), &cancel, WRITE_TIMEOUT),
+                async move {
+                    writing.await.unwrap();
+                    stop.cancel();
+                },
+            )
+        }).await.expect("cancellation must not wait for the write deadline");
+        assert!(matches!(result, Err(AppError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn pending_websocket_write_times_out() {
+        let mut sink = Box::pin(futures_util::sink::unfold((), |(), _: Message| {
+            std::future::pending::<Result<(), tokio_tungstenite::tungstenite::Error>>()
+        }));
+        let result = send_ws(&mut sink, Message::Close(None), &CancellationToken::new(), Duration::ZERO).await;
+        assert!(matches!(result, Err(AppError::Network(_))));
+    }
 
     #[test]
     fn quota_errors_do_not_retry_with_another_live_model() {

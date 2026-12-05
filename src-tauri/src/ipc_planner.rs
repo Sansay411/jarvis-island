@@ -42,19 +42,26 @@ pub fn open_window(app: &AppHandle, date: Option<String>) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn planner_events(planner: State<'_, Arc<Planner>>, from: String, to: String) -> AppResult<Vec<CalEvent>> {
-    planner.list(&from, &to)
+pub async fn planner_events(planner: State<'_, Arc<Planner>>, from: String, to: String) -> AppResult<Vec<CalEvent>> {
+    let planner = planner.inner().clone();
+    crate::platform::blocking(move || planner.list(&from, &to)).await
 }
 
 #[tauri::command]
-pub fn planner_create(planner: State<'_, Arc<Planner>>, input: EventInput) -> AppResult<Vec<CalEvent>> {
-    planner.create(input)
+pub async fn planner_create(planner: State<'_, Arc<Planner>>, input: EventInput) -> AppResult<Vec<CalEvent>> {
+    let planner = planner.inner().clone();
+    crate::platform::blocking(move || planner.create(input)).await
 }
 
 #[tauri::command]
-pub fn planner_update(app: AppHandle, planner: State<'_, Arc<Planner>>, id: String, patch: EventPatch) -> AppResult<CalEvent> {
-    let done_now = patch.done == Some(true) && planner.get(&id).is_ok_and(|e| !e.done);
-    let ev = planner.update(&id, patch)?;
+pub async fn planner_update(app: AppHandle, planner: State<'_, Arc<Planner>>, id: String, patch: EventPatch) -> AppResult<CalEvent> {
+    let planner = planner.inner().clone();
+    crate::platform::blocking(move || update_event(&app, &planner, &id, patch)).await
+}
+
+fn update_event(app: &AppHandle, planner: &Planner, id: &str, patch: EventPatch) -> AppResult<CalEvent> {
+    let done_now = patch.done == Some(true) && planner.get(id).is_ok_and(|e| !e.done);
+    let ev = planner.update(id, patch)?;
     if done_now {
         // A finished block is worth XP: progress you can see keeps you going.
         if let Some(m) = app.try_state::<Arc<crate::mentor::Mentor>>() {
@@ -66,8 +73,9 @@ pub fn planner_update(app: AppHandle, planner: State<'_, Arc<Planner>>, id: Stri
 }
 
 #[tauri::command]
-pub fn planner_delete(planner: State<'_, Arc<Planner>>, id: String, following: Option<bool>) -> AppResult<usize> {
-    planner.delete(&id, following.unwrap_or(false))
+pub async fn planner_delete(planner: State<'_, Arc<Planner>>, id: String, following: Option<bool>) -> AppResult<usize> {
+    let planner = planner.inner().clone();
+    crate::platform::blocking(move || planner.delete(&id, following.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -78,8 +86,9 @@ pub async fn planner_suggest(app: AppHandle, planner: State<'_, Arc<Planner>>, d
 }
 
 #[tauri::command]
-pub fn planner_google_status(planner: State<'_, Arc<Planner>>) -> SyncStatus {
-    google::status(&planner)
+pub async fn planner_google_status(planner: State<'_, Arc<Planner>>) -> AppResult<SyncStatus> {
+    let planner = planner.inner().clone();
+    crate::platform::blocking(move || Ok(google::status(&planner))).await
 }
 
 #[tauri::command]

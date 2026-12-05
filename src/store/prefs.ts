@@ -41,11 +41,11 @@ export const usePrefs = create<Prefs>((set) => ({
     set({ autoSpeakReplies: enabled });
     if (hasTauri()) {
       try {
-        const v = await invoke<{ settings: Record<string, unknown> }>("settings_get");
-        if (v && v.settings) {
-          const voice = (v.settings.voice as Record<string, unknown> | undefined) ?? {};
+        const settings = await invoke<Record<string, unknown>>("settings_read");
+        if (settings) {
+          const voice = (settings.voice as Record<string, unknown> | undefined) ?? {};
           const next = {
-            ...v.settings,
+            ...settings,
             voice: {
               ...voice,
               autoSpeakReplies: enabled,
@@ -64,24 +64,22 @@ export const usePrefs = create<Prefs>((set) => ({
 async function load() {
   if (!hasTauri()) return;
   try {
-    const v = await invoke<{
-      settings: {
-        reduceMotion?: boolean;
-        shortcuts?: { workspace?: string };
-        agent?: { fullControl?: boolean };
-        voice?: { autoSpeakReplies?: boolean };
-        planner?: { islandRemind?: number };
-        appearance?: { skin?: string };
-      };
-    }>("settings_get");
-    if (v?.settings) {
+    const settings = await invoke<{
+      reduceMotion?: boolean;
+      shortcuts?: { workspace?: string };
+      agent?: { fullControl?: boolean };
+      voice?: { autoSpeakReplies?: boolean };
+      planner?: { islandRemind?: number };
+      appearance?: { skin?: string };
+    }>("settings_read");
+    if (settings) {
       usePrefs.setState({
-        reduceMotion: !!v.settings.reduceMotion,
-        workspaceShortcut: v.settings.shortcuts?.workspace ?? "Ctrl+Alt+J",
-        fullControl: !!v.settings.agent?.fullControl,
-        autoSpeakReplies: !!v.settings.voice?.autoSpeakReplies,
-        islandRemind: v.settings.planner?.islandRemind ?? 10,
-        skin: normalizeSkin(v.settings.appearance?.skin),
+        reduceMotion: !!settings.reduceMotion,
+        workspaceShortcut: settings.shortcuts?.workspace ?? "Ctrl+Alt+J",
+        fullControl: !!settings.agent?.fullControl,
+        autoSpeakReplies: !!settings.voice?.autoSpeakReplies,
+        islandRemind: settings.planner?.islandRemind ?? 10,
+        skin: normalizeSkin(settings.appearance?.skin),
       });
     }
   } catch {
@@ -89,12 +87,15 @@ async function load() {
   }
 }
 
+let started = false;
+
 export async function startPrefsFeed() {
-  await load();
-  if (!hasTauri()) return;
+  if (started || !hasTauri()) return;
+  started = true;
   try {
     await listen("settings:changed", () => void load());
   } catch {
     /* ignore */
   }
+  await load();
 }

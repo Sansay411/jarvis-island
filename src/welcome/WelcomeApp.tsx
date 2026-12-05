@@ -40,10 +40,6 @@ interface SpeechModel {
   installed: boolean;
 }
 
-interface SettingsView {
-  settings: Settings;
-}
-
 const FALLBACK_SETTINGS: Settings = {
   provider: { preset: "jarvis-cloud", baseUrl: "", model: "deepseek-flash", visionModel: "", temperature: 0.3 },
   voice: {
@@ -231,13 +227,13 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
   useEffect(() => {
     if (!hasTauri() || qaMode) return;
     let active = true;
-    void invoke<SettingsView>("settings_get")
-      .then((view) => {
-        if (!active || !view?.settings) return;
+    void invoke<Settings>("settings_read")
+      .then((settings) => {
+        if (!active || !settings) return;
         const merged: Settings = {
           ...FALLBACK_SETTINGS,
-          ...view.settings,
-          onboarding: view.settings.onboarding ?? FALLBACK_SETTINGS.onboarding,
+          ...settings,
+          onboarding: settings.onboarding ?? FALLBACK_SETTINGS.onboarding,
         };
         setBaseSettings(merged);
         setAnswers(answersFromSettings(merged));

@@ -29,8 +29,9 @@ pub async fn mcp_import(hub: HubState<'_>, text: String) -> AppResult<Vec<String
 }
 
 #[tauri::command]
-pub fn mcp_remove(hub: HubState<'_>, id: String) -> AppResult<()> {
-    hub.remove(&id)
+pub async fn mcp_remove(hub: HubState<'_>, id: String) -> AppResult<()> {
+    let hub = hub.inner().clone();
+    crate::platform::blocking(move || hub.remove(&id)).await
 }
 
 /// Restart the server and read its tools again; returns their count.
@@ -45,8 +46,9 @@ pub async fn mcp_set_enabled(hub: HubState<'_>, id: String, enabled: bool) -> Ap
 }
 
 #[tauri::command]
-pub fn mcp_set_tool(hub: HubState<'_>, id: String, tool: String, enabled: bool) -> AppResult<()> {
-    hub.set_tool_enabled(&id, &tool, enabled)
+pub async fn mcp_set_tool(hub: HubState<'_>, id: String, tool: String, enabled: bool) -> AppResult<()> {
+    let hub = hub.inner().clone();
+    crate::platform::blocking(move || hub.set_tool_enabled(&id, &tool, enabled)).await
 }
 
 /// Submit or cancel secret keys requested by `connect_service` in the island.

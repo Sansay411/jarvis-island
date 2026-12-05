@@ -14,7 +14,7 @@ pub fn validate_drag_paths(paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Err(AppError::invalid("Нет файлов для перетаскивания"));
     }
-    if let Some(p) = paths.iter().find(|p| !Path::new(p.as_str()).exists()) {
+    if let Some(p) = paths.iter().find(|p| crate::hub::shelf_metadata(Path::new(p.as_str())).is_none()) {
         return Err(AppError::not_found(format!("Файл не найден: {p}")));
     }
     Ok(())
@@ -31,7 +31,6 @@ pub fn drag_files_out(hwnd: windows::Win32::Foundation::HWND, paths: &[String]) 
         BHID_DataObject, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
     };
 
-    validate_drag_paths(paths)?;
     let mut pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(paths.len());
     let result = (|| -> AppResult<bool> {
         for p in paths {

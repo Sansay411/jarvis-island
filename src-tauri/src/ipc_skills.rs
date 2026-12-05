@@ -6,34 +6,39 @@ use tauri::State;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
+use crate::platform;
 use crate::skills::{Skill, SkillInstallPreview, SkillSaveInput, SkillStore, SkillSummary};
 
 type SkillsState<'a> = State<'a, Arc<SkillStore>>;
 
 #[tauri::command]
-pub fn skills_list(skills: SkillsState<'_>) -> AppResult<Vec<SkillSummary>> {
-    skills.list()
+pub async fn skills_list(skills: SkillsState<'_>) -> AppResult<Vec<SkillSummary>> {
+    let skills = skills.inner().clone();
+    platform::blocking(move || skills.list()).await
 }
 
 #[tauri::command]
-pub fn skills_read(skills: SkillsState<'_>, slug: String) -> AppResult<Skill> {
-    skills.read(&slug, false)
+pub async fn skills_read(skills: SkillsState<'_>, slug: String) -> AppResult<Skill> {
+    let skills = skills.inner().clone();
+    platform::blocking(move || skills.read(&slug, false)).await
 }
 
 #[tauri::command]
-pub fn skills_save(skills: SkillsState<'_>, input: SkillSaveInput) -> AppResult<Skill> {
-    skills.save(input)
+pub async fn skills_save(skills: SkillsState<'_>, input: SkillSaveInput) -> AppResult<Skill> {
+    let skills = skills.inner().clone();
+    platform::blocking(move || skills.save(input)).await
 }
 
 #[tauri::command]
-pub fn skills_set_enabled(skills: SkillsState<'_>, slug: String, enabled: bool) -> AppResult<SkillSummary> {
-    skills.set_enabled(&slug, enabled)
+pub async fn skills_set_enabled(skills: SkillsState<'_>, slug: String, enabled: bool) -> AppResult<SkillSummary> {
+    let skills = skills.inner().clone();
+    platform::blocking(move || skills.set_enabled(&slug, enabled)).await
 }
 
 #[tauri::command]
-pub fn skills_delete(skills: SkillsState<'_>, slug: String) -> AppResult<()> {
-    skills.delete(&slug)?;
-    Ok(())
+pub async fn skills_delete(skills: SkillsState<'_>, slug: String) -> AppResult<()> {
+    let skills = skills.inner().clone();
+    platform::blocking(move || skills.delete(&slug).map(|_| ())).await
 }
 
 #[tauri::command]

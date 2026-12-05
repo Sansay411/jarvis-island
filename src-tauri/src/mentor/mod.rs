@@ -255,10 +255,13 @@ pub struct Step {
 }
 
 type CardRow = (String, String, String, String, i64);
+const CARD_SEED_VERSION: &str = "1";
+const CARD_SEED_KEY: &str = "mentor.card_seed_version";
 
 pub struct Mentor {
     app: Option<AppHandle>,
     store: Arc<Store>,
+    seeded: Mutex<bool>,
     /// YouTube titles the user said are learning, for today.
     allowed: Mutex<(String, HashSet<String>)>,
     pending: Mutex<Option<Intervention>>,
@@ -297,8 +300,7 @@ pub fn valid_card(kind: &str, v: &Value) -> bool {
 
 impl Mentor {
     pub fn new(app: Option<AppHandle>, store: Arc<Store>) -> AppResult<Arc<Self>> {
-        let m = Arc::new(Mentor { app, store, allowed: Mutex::new((String::new(), HashSet::new())), pending: Mutex::new(None), watching: Mutex::new(None) });
-        m.seed()?;
+        let m = Arc::new(Mentor { app, store, seeded: Mutex::new(false), allowed: Mutex::new((String::new(), HashSet::new())), pending: Mutex::new(None), watching: Mutex::new(None) });
         // «Логика и счёт» arrived after the first installs: switch it on once.
         if m.store.kv_get("mentor.mind_added").is_none() {
             let mut s = m.store.settings();
@@ -307,6 +309,9 @@ impl Mentor {
                 let _ = m.store.save_settings(&s);
             }
             let _ = m.store.kv_set("mentor.mind_added", "1");
+        }
+        if m.app.is_none() {
+            m.ensure_seeded()?;
         }
         Ok(m)
     }
@@ -319,26 +324,46 @@ impl Mentor {
         self.app.as_ref()
     }
 
-    /// New built-in cards arrive with updates; ones already seen keep their schedule.
+    pub fn spawn_seed(self: &Arc<Self>) {
+        let mentor = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = mentor.ensure_seeded() {
+                tracing::warn!("mentor cards were not seeded: {e}");
+            }
+        });
+    }
+
+    fn ensure_seeded(&self) -> AppResult<()> {
+        let mut seeded = self.seeded.lock();
+        if !*seeded {
+            if self.store.kv_get(CARD_SEED_KEY).as_deref() != Some(CARD_SEED_VERSION) {
+                self.seed()?;
+            }
+            *seeded = true;
+        }
+        Ok(())
+    }
+
+    /// Bump CARD_SEED_VERSION when the built-in deck changes.
     fn seed(&self) -> AppResult<()> {
         let cards: Vec<(String, String, Value)> = serde_json::from_str(seed::CARDS).map_err(|e| AppError::internal(format!("seed cards: {e}")))?;
+        let generated = gen::cards();
         let now = Utc::now().to_rfc3339();
         let due = day_str(today());
         self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
-            for (i, (track, kind, payload)) in cards.iter().enumerate() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO mentor_cards(id, track, kind, payload, source, due, created_at) VALUES(?1, ?2, ?3, ?4, 'seed', ?5, ?6)",
-                    params![format!("seed-{i}"), track, kind, payload.to_string(), due, now],
+            {
+                let mut insert = tx.prepare(
+                    "INSERT OR IGNORE INTO mentor_cards(id, track, kind, payload, source, due, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )?;
+                for (i, (track, kind, payload)) in cards.iter().enumerate() {
+                    insert.execute(params![format!("seed-{i}"), track, kind, payload.to_string(), "seed", due, now])?;
+                }
+                for (id, track, kind, payload) in generated {
+                    insert.execute(params![id, track, kind, payload.to_string(), "gen", due, now])?;
+                }
             }
-            // Hundreds more made by rule (`gen`): computed answers, stable ids.
-            for (id, track, kind, payload) in gen::cards() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO mentor_cards(id, track, kind, payload, source, due, created_at) VALUES(?1, ?2, ?3, ?4, 'gen', ?5, ?6)",
-                    params![id, track, kind, payload.to_string(), due, now],
-                )?;
-            }
+            tx.execute("INSERT INTO kv(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CARD_SEED_KEY, CARD_SEED_VERSION])?;
             tx.commit()?;
             Ok(())
         })
@@ -628,6 +653,7 @@ impl Mentor {
     /// A set of `n` cards: due reviews first, then new ones across the
     /// user's tracks, one body challenge in the middle, sometimes a rare one.
     pub fn feed(&self, n: usize) -> AppResult<Vec<FeedCard>> {
+        self.ensure_seeded()?;
         let tracks: Vec<String> = self
             .store
             .settings()
@@ -796,6 +822,7 @@ impl Mentor {
 
     /// Word pairs for the speed game.
     pub fn words(&self, n: usize) -> AppResult<Vec<(String, String)>> {
+        self.ensure_seeded()?;
         self.store.with_conn(|conn| {
             let mut stmt = conn.prepare("SELECT payload FROM mentor_cards WHERE kind = 'word' ORDER BY RANDOM() LIMIT ?1")?;
             let rows = stmt.query_map(params![n as i64], |r| r.get::<_, String>(0))?;
@@ -1091,6 +1118,20 @@ mod tests {
         }
         let w: Vec<Value> = serde_json::from_str(seed::WORKOUTS).unwrap();
         assert!(w.iter().all(|x| x.as_array().is_some_and(|a| a.len() == 3)));
+    }
+
+    #[test]
+    fn seeding_runs_only_when_the_deck_version_changes() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        Mentor::new(None, store.clone()).unwrap();
+        let count = || store.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM mentor_cards WHERE id = 'seed-0'", [], |r| r.get::<_, i64>(0))?)).unwrap();
+        assert_eq!(count(), 1);
+        store.with_conn(|c| Ok(c.execute("DELETE FROM mentor_cards WHERE id = 'seed-0'", [])?)).unwrap();
+        Mentor::new(None, store.clone()).unwrap();
+        assert_eq!(count(), 0);
+        store.kv_set(CARD_SEED_KEY, "old").unwrap();
+        Mentor::new(None, store.clone()).unwrap();
+        assert_eq!(count(), 1);
     }
 
     #[test]
