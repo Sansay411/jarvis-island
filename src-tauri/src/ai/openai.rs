@@ -207,6 +207,21 @@ fn retryable(e: &AppError) -> bool {
     }
 }
 
+fn cloud_chat_auth_error(status: reqwest::StatusCode, body: &str) -> Option<(AppError, bool)> {
+    if !matches!(status.as_u16(), 401 | 403) {
+        return None;
+    }
+    let device_token_rejected = status.as_u16() == 401
+        && serde_json::from_str::<Value>(body)
+            .is_ok_and(|error| error.pointer("/error/code").and_then(Value::as_str) == Some("jarvis_token"));
+    let message = if device_token_rejected {
+        "Jarvis Cloud временно не принял токен устройства".into()
+    } else {
+        format!("Jarvis Cloud не смог авторизовать запрос к модели (HTTP {}).", status.as_u16())
+    };
+    Some((AppError::Provider(message), device_token_rejected))
+}
+
 fn compact_text(s: &str, max_chars: usize) -> String {
     let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max_chars {
@@ -506,10 +521,6 @@ impl OpenAiCompatible {
             }
             return Err(AppError::RateLimited(secs.clamp(1, 120)));
         }
-        if status.as_u16() == 401 && self.is_cloud() {
-            crate::cloud::forget_token();
-            return Err(AppError::Provider("Jarvis Cloud временно не принял токен устройства, получаю новый".into()));
-        }
         if !status.is_success() {
             // The error body is only for the message: read at most 64 KB and
             // never wait on it longer than 15 seconds or past a cancel.
@@ -527,7 +538,16 @@ impl OpenAiCompatible {
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
                 _ = tokio::time::timeout(Duration::from_secs(15), read) => {}
             }
-            return Err(error_from_response(status, &String::from_utf8_lossy(&body), &self.model));
+            let body = String::from_utf8_lossy(&body);
+            if self.is_cloud() {
+                if let Some((error, device_token_rejected)) = cloud_chat_auth_error(status, &body) {
+                    if device_token_rejected {
+                        crate::cloud::forget_token();
+                    }
+                    return Err(error);
+                }
+            }
+            return Err(error_from_response(status, &body, &self.model));
         }
 
         let mut stream = resp.bytes_stream().eventsource();
@@ -870,6 +890,28 @@ mod tests {
         let wait = rate::wait_before(key);
         assert!(wait > Duration::from_secs(55) && wait <= Duration::from_secs(60), "{wait:?}");
         rate::reset(key);
+    }
+
+    #[test]
+    fn cloud_chat_refreshes_only_explicit_device_token_refusals() {
+        let (error, refresh) = cloud_chat_auth_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":{"code":"jarvis_token"}}"#,
+        ).unwrap();
+        assert!(refresh);
+        assert!(retryable(&error));
+
+        for (status, body) in [
+            (reqwest::StatusCode::UNAUTHORIZED, r#"{"error":{"code":"jarvis_error","message":"Модель ответила ошибкой 401."}}"#),
+            (reqwest::StatusCode::FORBIDDEN, r#"{"error":{"code":"jarvis_error"}}"#),
+            (reqwest::StatusCode::UNAUTHORIZED, ""),
+        ] {
+            let (error, refresh) = cloud_chat_auth_error(status, body).unwrap();
+            assert!(!refresh);
+            assert!(!retryable(&error));
+            assert!(error.to_string().contains("не смог авторизовать запрос к модели"));
+        }
+        assert!(cloud_chat_auth_error(reqwest::StatusCode::BAD_REQUEST, "").is_none());
     }
 
     #[test]
