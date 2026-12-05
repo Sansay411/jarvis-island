@@ -23,12 +23,14 @@ static LLM_KEY_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
 
 #[derive(Deserialize, Serialize)]
 struct KeyBinding {
-    second_slot: bool,
+    slot: uuid::Uuid,
     origin: String,
 }
 
-fn key_slot(second_slot: bool) -> &'static str {
-    if second_slot { "JARVIS/llm-api-key-b" } else { "JARVIS/llm-api-key-a" }
+impl KeyBinding {
+    fn target(&self) -> String {
+        format!("JARVIS/llm-api-key/{}", self.slot)
+    }
 }
 
 fn key_metadata(store: &Store, name: &str) -> AppResult<Option<String>> {
@@ -54,10 +56,10 @@ fn read_llm_key_binding(store: &Store) -> AppResult<(Option<String>, String)> {
 
 fn read_key_binding(store: &Store, read: impl FnOnce(&str) -> AppResult<Option<String>>) -> AppResult<(Option<String>, String)> {
     let (slot, origin) = match stored_key_binding(store)? {
-        Some(binding) => (key_slot(binding.second_slot), binding.origin),
-        None => (secrets::LLM_API_KEY, key_metadata(store, KEY_ORIGIN)?.unwrap_or_default()),
+        Some(binding) => (binding.target(), binding.origin),
+        None => (secrets::LLM_API_KEY.into(), key_metadata(store, KEY_ORIGIN)?.unwrap_or_default()),
     };
-    Ok((read(slot)?.filter(|k| !k.trim().is_empty()), origin))
+    Ok((read(&slot)?.filter(|k| !k.trim().is_empty()), origin))
 }
 
 pub fn save_llm_key(store: &Store, base_url: &str, key: &str) -> AppResult<()> {
@@ -74,19 +76,19 @@ fn replace_key_binding(
 ) -> AppResult<()> {
     let previous = stored_key_binding(store)?;
     let binding = KeyBinding {
-        second_slot: previous.as_ref().is_some_and(|binding| !binding.second_slot),
+        slot: uuid::Uuid::new_v4(),
         origin: origin_of(base_url),
     };
-    let staged = key_slot(binding.second_slot);
+    let staged = binding.target();
     let metadata = serde_json::to_string(&binding)?;
-    write(staged, key)?;
+    write(&staged, key)?;
     // Publish slot and origin together, only after the credential store accepts the key.
     if let Err(error) = store.kv_set(KEY_BINDING, &metadata) {
-        let _ = delete(staged);
+        let _ = delete(&staged);
         return Err(error);
     }
-    let retired = previous.map_or(secrets::LLM_API_KEY, |binding| key_slot(binding.second_slot));
-    let _ = delete(retired);
+    let retired = previous.map_or_else(|| secrets::LLM_API_KEY.into(), |binding| binding.target());
+    let _ = delete(&retired);
     Ok(())
 }
 
@@ -94,10 +96,8 @@ pub fn clear_llm_key(store: &Store) -> AppResult<()> {
     let _edit = LLM_KEY_EDIT.lock();
     if let Some(binding) = stored_key_binding(store)? {
         secrets::delete(secrets::LLM_API_KEY)?;
-        secrets::delete(key_slot(!binding.second_slot))?;
-        secrets::delete(key_slot(binding.second_slot))
+        secrets::delete(&binding.target())
     } else {
-        secrets::delete(key_slot(false))?;
         secrets::delete(secrets::LLM_API_KEY)?;
         store.kv_set(KEY_ORIGIN, "")
     }
