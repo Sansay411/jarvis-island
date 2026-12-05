@@ -133,8 +133,26 @@ interface SettingsView {
   hasElevenlabsKey: boolean;
   hasYandexKey: boolean;
   hasGeminiKey?: boolean;
+  geminiUsage?: GeminiUsage | null;
   logPath: string | null;
   dataPath: string | null;
+}
+
+interface GeminiUsage {
+  promptTokenCount: number;
+  responseTokenCount: number;
+  thoughtsTokenCount: number;
+  totalTokenCount: number;
+  promptTokensDetails: { modality: string; tokenCount: number }[];
+  responseTokensDetails: { modality: string; tokenCount: number }[];
+}
+
+const modalityNames: Record<string, string> = { TEXT: "текст", AUDIO: "звук", IMAGE: "снимки", VIDEO: "видео" };
+
+function liveTokenBreakdown(tokens: number, details: GeminiUsage["promptTokensDetails"]) {
+  return details.length
+    ? `${tokens} (${details.map(({ modality, tokenCount }) => `${modalityNames[modality] ?? modality}: ${tokenCount}`).join(", ")})`
+    : String(tokens);
 }
 
 interface Memory {
@@ -1242,9 +1260,13 @@ export default function SettingsApp({
     const offLearn = listen("learn:changed", () => {
       void invoke<Memory[]>("memories_list").then(setMemories).catch(() => {});
     });
+    const offGeminiUsage = listen<GeminiUsage>("voice:gemini-usage", ({ payload }) => {
+      setView((current) => current && { ...current, geminiUsage: payload });
+    });
     return () => {
       void offSettings.then((f) => f());
       void offLearn.then((f) => f());
+      void offGeminiUsage.then((f) => f());
     };
   }, []);
 
@@ -1746,6 +1768,15 @@ export default function SettingsApp({
                       </select>
                     </Row>
                   </>
+                )}
+                {view.geminiUsage && (
+                  <Row label="Токены Gemini Live" hint="Последний отчёт Google, не остаток квоты.">
+                    <div>
+                      Вход: {liveTokenBreakdown(view.geminiUsage.promptTokenCount, view.geminiUsage.promptTokensDetails)}<br />
+                      Ответ: {liveTokenBreakdown(view.geminiUsage.responseTokenCount, view.geminiUsage.responseTokensDetails)}<br />
+                      Рассуждение: {view.geminiUsage.thoughtsTokenCount} · Всего: {view.geminiUsage.totalTokenCount}
+                    </div>
+                  </Row>
                 )}
                 {draft.voice.engine !== "realtime" && (
                   <Row

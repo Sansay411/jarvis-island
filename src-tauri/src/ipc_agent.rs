@@ -73,6 +73,7 @@ pub struct SettingsView {
     pub has_elevenlabs_key: bool,
     pub has_yandex_key: bool,
     pub has_gemini_key: bool,
+    pub gemini_usage: Option<crate::voice::gemini_live::Usage>,
     pub log_path: Option<String>,
     pub data_path: Option<String>,
 }
@@ -97,6 +98,7 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView 
         has_elevenlabs_key: crate::voice::elevenlabs::configured(),
         has_yandex_key: crate::voice::yandex::key().is_some(),
         has_gemini_key: crate::ai::gemini::configured(),
+        gemini_usage: app.state::<Arc<crate::voice::VoiceManager>>().gemini_usage.lock().clone(),
         log_path: log_file,
         data_path: app.path().app_local_data_dir().ok().map(|p| p.display().to_string()),
     }

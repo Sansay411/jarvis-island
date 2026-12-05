@@ -153,30 +153,31 @@ pub struct Vad {
     pub last_segment_start: usize,
 }
 
+pub(super) fn silero_detector(model: &Path, silence: f32) -> AppResult<VoiceActivityDetector> {
+    let silero = SileroVadModelConfig {
+        model: Some(native_path(model)?),
+        threshold: 0.5,
+        min_silence_duration: silence,
+        min_speech_duration: MIN_SPEECH_S,
+        window_size: 512,
+        max_speech_duration: MAX_SPEECH_S,
+    };
+    let cfg = VadModelConfig {
+        silero_vad: silero,
+        ten_vad: Default::default(),
+        sample_rate: 16_000,
+        num_threads: 1,
+        provider: Some("cpu".into()),
+        debug: false,
+    };
+    VoiceActivityDetector::create(&cfg, MAX_SPEECH_S + 10.0).ok_or_else(|| AppError::platform("Не удалось загрузить детектор речи"))
+}
+
 impl Vad {
     pub fn new(model: &Path) -> AppResult<Vad> {
-        let detector = |silence: f32| -> AppResult<VoiceActivityDetector> {
-            let silero = SileroVadModelConfig {
-                model: Some(native_path(model)?),
-                threshold: 0.5,
-                min_silence_duration: silence,
-                min_speech_duration: MIN_SPEECH_S,
-                window_size: 512,
-                max_speech_duration: MAX_SPEECH_S,
-            };
-            let cfg = VadModelConfig {
-                silero_vad: silero,
-                ten_vad: Default::default(),
-                sample_rate: 16_000,
-                num_threads: 1,
-                provider: Some("cpu".into()),
-                debug: false,
-            };
-            VoiceActivityDetector::create(&cfg, MAX_SPEECH_S + 10.0).ok_or_else(|| AppError::platform("Не удалось загрузить детектор речи"))
-        };
         Ok(Vad {
-            det: detector(END_SILENCE_S)?,
-            quick: detector(QUICK_SILENCE_S)?,
+            det: silero_detector(model, END_SILENCE_S)?,
+            quick: silero_detector(model, QUICK_SILENCE_S)?,
             quick_preview: false,
             quick_sent: false,
             floor: Floor::default(),
