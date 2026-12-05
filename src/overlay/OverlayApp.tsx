@@ -59,7 +59,7 @@ const DEFAULT_MONITOR: OverlayMonitor = {
   scale: 1,
 };
 
-const CARD_DEFAULT_W = 316;
+const CARD_DEFAULT_W = 416;
 const CARD_DEFAULT_H = 160;
 const PILL_EST_W = 340;
 const PILL_EST_H = 92;
@@ -103,17 +103,27 @@ function DraggableCard({ card, monitor, viewport, onClose, onMoved }: DraggableC
     () => (card.anchor ? physicalToCssRect(card.anchor, monitor) : undefined),
     [card.anchor, monitor],
   );
+  const [size, setSize] = useState({ w: CARD_DEFAULT_W, h: CARD_DEFAULT_H });
   const initial = useMemo(
-    () => placeCard(anchorCss, viewport, CARD_DEFAULT_W, CARD_DEFAULT_H),
-    [anchorCss, viewport.width, viewport.height],
+    () => placeCard(anchorCss, viewport, size.w, size.h),
+    [anchorCss, viewport, size],
   );
-  const [pos, setPos] = useState<Point2D>(initial);
+  const [offset, setOffset] = useState<Point2D>({ x: 0, y: 0 });
+  const pos = clampToViewport(initial.x + offset.x, initial.y + offset.y, size.w, size.h, viewport, 12, 12);
   const [dragging, setDragging] = useState(false);
   const dragOrigin = useRef<{ pointerX: number; pointerY: number; startX: number; startY: number } | null>(null);
 
-  useEffect(() => {
-    setPos(initial);
-  }, [card.id, initial.x, initial.y]);
+  useLayoutEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const measure = () => setSize((s) => s.w === el.offsetWidth && s.h === el.offsetHeight
+      ? s
+      : { w: el.offsetWidth, h: el.offsetHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     onMoved();
@@ -141,7 +151,7 @@ function DraggableCard({ card, monitor, viewport, onClose, onMoved }: DraggableC
       12,
       12,
     );
-    setPos(next);
+    setOffset({ x: next.x - initial.x, y: next.y - initial.y });
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -186,14 +196,18 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
   const [active, setActive] = useState<ActiveItem[]>(() =>
     qa ? qa.items.map((it) => wrapItem(it, Date.now())) : [],
   );
-  const [monitor, setMonitor] = useState<OverlayMonitor>(() => qa?.monitor ?? DEFAULT_MONITOR);
+  const [reportedMonitor, setMonitor] = useState<OverlayMonitor>(() => qa?.monitor ?? DEFAULT_MONITOR);
   const [cursor, setCursor] = useState<OverlayCursorState | null>(() => qa?.cursor ?? null);
   const [pulseSeq, setPulseSeq] = useState<number>(() => qa?.pulseSeq ?? 0);
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => qa?.reducedMotion ?? false);
-  const [viewport, setViewport] = useState<ViewportSize>(() => ({
-    width: typeof window !== "undefined" ? window.innerWidth : 1920,
-    height: typeof window !== "undefined" ? window.innerHeight : 1080,
+  const [viewport, setViewport] = useState(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    scale: window.devicePixelRatio,
   }));
+  const monitor = useMemo(() => qa || !isTauri() ? reportedMonitor : {
+    ...reportedMonitor, scale: viewport.scale || reportedMonitor.scale,
+  }, [reportedMonitor, qa, viewport.scale]);
 
   // Real sizes of captions and ring labels (`data-measure`), so they are
   // placed by what they are, not by a guess.
@@ -231,7 +245,7 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
 
   // Track viewport size.
   useEffect(() => {
-    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight, scale: window.devicePixelRatio });
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -403,7 +417,24 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
   const rings = active.filter((a): a is ActiveItem & { item: OverlayRingItem } => a.item.kind === "ring");
   const arrows = active.filter((a): a is ActiveItem & { item: OverlayArrowItem } => a.item.kind === "arrow");
   const captions = active.filter((a): a is ActiveItem & { item: OverlayCaptionItem } => a.item.kind === "caption");
-  const cards = active.filter((a): a is ActiveItem & { item: OverlayCardItem } => a.item.kind === "card");
+  const cards = active.filter((a): a is ActiveItem & { item: OverlayCardItem } => {
+    if (a.item.kind !== "card") return false;
+    if (!a.item.anchor) return true;
+    const box = physicalToCssRect(a.item.anchor, monitor);
+    return rectsOverlap({ ...box, w: Math.max(box.w, 1), h: Math.max(box.h, 1) },
+      { x: 0, y: 0, w: monitor.width / monitor.scale, h: monitor.height / monitor.scale });
+  });
+  const lastCardId = cards.at(-1)?.item.id;
+  useEffect(() => {
+    if (!lastCardId) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat) return;
+      event.preventDefault();
+      handleDismissCard(lastCardId);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lastCardId, handleDismissCard]);
   const marks = useMemo(
     () => active.filter((a): a is ActiveItem & { item: OverlayMarkItem } => a.item.kind === "mark").map(({ key, item }) => ({ key, item })),
     [active],
