@@ -393,6 +393,7 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
 /** Sections, with one plain line under each title. */
 /** Gemini Live models (src-tauri/src/voice/gemini_live.rs `MODELS`). */
 const LIVE_MODELS = [
+  { id: "gemini-4-live", label: "Gemini 4 Live" },
   { id: "gemini-3.8-live", label: "Gemini 3.8 Live — умнее, ответ ≈0,6 с" },
   { id: "gemini-3.1-flash-live-preview", label: "Gemini 3.1 Flash Live — быстрее и дешевле" },
   { id: "gemini-2.5-flash-native-audio-latest", label: "Gemini 2.5 Native Audio — прошлое поколение" },

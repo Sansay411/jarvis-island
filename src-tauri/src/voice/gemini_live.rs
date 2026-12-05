@@ -40,6 +40,7 @@ pub const DEFAULT_MODEL: &str = "gemini-3.8-live";
 /// Tried when the chosen model is refused at setup.
 pub const FALLBACK_MODEL: &str = "gemini-3.1-flash-live-preview";
 pub const MODELS: &[(&str, &str)] = &[
+    ("gemini-4-live", "Gemini 4 Live"),
     ("gemini-3.8-live", "Gemini 3.8 Live — умнее, первый звук ≈0,6 с"),
     ("gemini-3.1-flash-live-preview", "Gemini 3.1 Flash Live — быстрее и дешевле"),
     ("gemini-2.5-flash-native-audio-latest", "Gemini 2.5 Native Audio — прошлое поколение"),
@@ -102,6 +103,10 @@ pub fn declarations(specs: &[ToolSpec], brain_on: bool) -> Vec<Value> {
     out
 }
 
+fn declared_tool(decls: &[Value], name: &str) -> bool {
+    decls.iter().any(|decl| decl["name"].as_str() == Some(name))
+}
+
 /// JSON Schema as Gemini takes it: no `$schema`, no empty `required`.
 fn clean_schema(v: &Value) -> Value {
     match v {
@@ -156,11 +161,11 @@ pub fn text_message(text: &str) -> Value {
 /// The answer to one function call; delegated results are told when JARVIS
 /// is quiet instead of cutting into what it says.
 pub fn tool_response(id: &str, name: &str, output: Value) -> Value {
-    let mut resp = json!({ "output": output });
+    let mut resp = json!({ "id": id, "name": name, "response": { "output": output } });
     if name == DELEGATE {
         resp["scheduling"] = json!("WHEN_IDLE");
     }
-    json!({ "toolResponse": { "functionResponses": [{ "id": id, "name": name, "response": resp }] } })
+    json!({ "toolResponse": { "functionResponses": [resp] } })
 }
 
 pub fn parse(v: &Value) -> Vec<LiveEvent> {
@@ -352,7 +357,7 @@ impl VoiceManager {
 
         let result: AppResult<()> = 'call: loop {
             let (mut sink, mut stream) = ws.split();
-            let reason: AppResult<()> = loop {
+            let reason: AppResult<()> = 'session: loop {
                 tokio::select! {
                     _ = cancel.cancelled() => break Err(AppError::Cancelled),
                     Some(chunk) = mic.recv() => {
@@ -458,6 +463,13 @@ impl VoiceManager {
                                 LiveEvent::ToolCalls(calls) => {
                                     last_activity = Instant::now();
                                     for (id, name, args) in calls {
+                                        if !declared_tool(&decls, &name) {
+                                            let out = tool_response(&id, &name, json!({"ok": false, "error": "Инструмент недоступен в этом сеансе Gemini Live"}));
+                                            if let Err(e) = sink.send(Message::Text(out.to_string().into())).await {
+                                                break 'session Err(AppError::Network(e.to_string()));
+                                            }
+                                            continue;
+                                        }
                                         tools_running += 1;
                                         if name != DELEGATE {
                                             self.set_state(VoiceState::Thinking, None, None);
@@ -533,6 +545,11 @@ mod tests {
         let d = declarations(&specs, false);
         let names: Vec<&str> = d.iter().filter_map(|x| x["name"].as_str()).collect();
         assert_eq!(names, ["system_volume", DELEGATE], "only the live set, notes off");
+        assert!(declared_tool(&d, "system_volume"));
+        assert!(declared_tool(&d, DELEGATE));
+        assert!(!declared_tool(&d, "shell_run"));
+        assert!(!declared_tool(&d, "brain_search"));
+        assert!(declared_tool(&declarations(&specs, true), "brain_search"));
         assert!(d[0]["parametersJsonSchema"].get("$schema").is_none());
         assert!(d[0]["parametersJsonSchema"].get("required").is_none());
         assert_eq!(d[1]["behavior"], "NON_BLOCKING");
@@ -584,8 +601,10 @@ mod tests {
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(a["realtimeInput"]["audio"]["data"].as_str().unwrap()).unwrap(), vec![1, 0, 255, 255]);
         assert_eq!(text_message("x")["realtimeInput"]["text"], "x");
         let r = tool_response("c1", DELEGATE, json!({"ok": true}));
-        assert_eq!(r["toolResponse"]["functionResponses"][0]["response"]["scheduling"], "WHEN_IDLE");
-        assert!(tool_response("c2", "weather", json!(1))["toolResponse"]["functionResponses"][0]["response"].get("scheduling").is_none());
+        let response = &r["toolResponse"]["functionResponses"][0];
+        assert_eq!(response["scheduling"], "WHEN_IDLE");
+        assert_eq!(response["response"], json!({"output": {"ok": true}}));
+        assert!(tool_response("c2", "weather", json!(1))["toolResponse"]["functionResponses"][0].get("scheduling").is_none());
         let mut s = Said::default();
         s.push(" При");
         s.push("вет,  мир ");
