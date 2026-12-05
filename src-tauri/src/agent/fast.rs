@@ -317,7 +317,7 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
     for p in ["включи фокус на ", "запусти фокус на ", "поставь фокус на ", "режим фокуса на ", "фокус на ", "фокус "] {
         if let Some((secs, tail)) = s.strip_prefix(p).and_then(crate::reminders::parse_duration) {
             if tail.is_empty() {
-                let mins = ((secs + 59) / 60).clamp(1, 240);
+                let mins = secs.div_ceil(60).clamp(1, 240);
                 return Some(call("focus_session", json!({"action":"start","minutes":mins})));
             }
         }

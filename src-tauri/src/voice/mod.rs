@@ -313,6 +313,9 @@ fn relaunch(app: &AppHandle) {
 
 const TTS_AUDIO_IDLE_KEEP: Duration = Duration::from_secs(90);
 
+type StandaloneAudio = (String, Instant, Arc<AudioOutput>);
+type StandaloneAudioSlot = Arc<Mutex<Option<StandaloneAudio>>>;
+
 pub struct VoiceManager {
     app: AppHandle,
     session: Mutex<Option<Session>>,
@@ -334,7 +337,7 @@ pub struct VoiceManager {
     /// Monotonic generation counter for universal standalone TTS (`tts_speak` / `speak_aloud`).
     tts_gen: Arc<AtomicU64>,
     tts_status: Arc<Mutex<TtsStatusPayload>>,
-    tts_audio: Arc<Mutex<Option<(String, Instant, Arc<AudioOutput>)>>>,
+    tts_audio: StandaloneAudioSlot,
     /// The open microphone of the running session (Settings' meter and
     /// test listen through it instead of opening the device again).
     mic_audio: Mutex<std::sync::Weak<audio::AudioIo>>,
@@ -1383,60 +1386,6 @@ impl VoiceManager {
     }
 }
 
-#[cfg(test)]
-mod key_tests {
-    use super::reusable_voice_key;
-
-    #[test]
-    fn auto_voice_uses_live_only_with_a_key() {
-        assert!(super::use_gemini_live("auto", true));
-        assert!(!super::use_gemini_live("auto", false));
-        assert!(!super::use_gemini_live("local", true));
-        assert!(super::use_gemini_live("gemini-live", true));
-        assert_eq!(super::gemini_live::DEFAULT_MODEL, "gemini-4-live");
-    }
-
-    #[test]
-    fn only_a_microphone_that_did_not_open_triggers_the_audio_probe() {
-        use super::{is_mic_failure, AppError};
-        assert!(is_mic_failure(&AppError::Platform("Не удалось открыть микрофон: Failed to initialize audio client".into())));
-        assert!(is_mic_failure(&AppError::Timeout("Микрофон «fifine» не отвечает".into())));
-        assert!(is_mic_failure(&AppError::Timeout("Это аудиоустройство всё ещё не ответило".into())));
-        assert!(!is_mic_failure(&AppError::InvalidInput("Голосовой режим выключен в настройках".into())));
-        assert!(!is_mic_failure(&AppError::Network("ElevenLabs".into())));
-    }
-
-    #[test]
-    fn audio_self_restart_happens_at_most_once_per_ten_minutes() {
-        let dir = std::env::temp_dir().join(format!("jarvis-restart-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let marker = dir.join("audio-restart.txt");
-        let _ = std::fs::remove_file(&marker);
-        assert!(super::restart_allowed(&marker));
-        assert!(!super::restart_allowed(&marker));
-        std::fs::write(&marker, "1000").unwrap();
-        assert!(super::restart_allowed(&marker));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn old_session_finishing_cannot_remove_a_new_microphone_session() {
-        let slot=super::Mutex::new(Some(super::Session {id:2,engine:"local".into(),input_device:String::new(),output_device:String::new(),cancel:Default::default(),ctl:None}));
-        assert!(!super::finish_session(&slot,1));
-        assert_eq!(slot.lock().as_ref().map(|s|s.id),Some(2));
-        assert!(super::finish_session(&slot,2));
-        assert!(slot.lock().is_none());
-    }
-    #[test]
-    fn deepseek_key_is_never_forwarded_to_qwen_realtime() {
-        let url = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime";
-        assert!(!reusable_voice_key("https://api.deepseek.com", url));
-        assert!(!reusable_voice_key("", url));
-        assert!(reusable_voice_key("https://dashscope-intl.aliyuncs.com", url));
-        assert!(!reusable_voice_key("https://dashscope.aliyuncs.com", url));
-    }
-}
-
 /// Cut a recording already in memory into phrases with Silero and recognise
 /// each with `recognise` (tools and tests; files go through `transcribe_stream`).
 pub fn transcribe_segments(
@@ -1517,5 +1466,59 @@ impl SegmentTranscriber {
             self.push(chunk, recognise)?;
         }
         Ok(self.out)
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::reusable_voice_key;
+
+    #[test]
+    fn auto_voice_uses_live_only_with_a_key() {
+        assert!(super::use_gemini_live("auto", true));
+        assert!(!super::use_gemini_live("auto", false));
+        assert!(!super::use_gemini_live("local", true));
+        assert!(super::use_gemini_live("gemini-live", true));
+        assert_eq!(super::gemini_live::DEFAULT_MODEL, "gemini-4-live");
+    }
+
+    #[test]
+    fn only_a_microphone_that_did_not_open_triggers_the_audio_probe() {
+        use super::{is_mic_failure, AppError};
+        assert!(is_mic_failure(&AppError::Platform("Не удалось открыть микрофон: Failed to initialize audio client".into())));
+        assert!(is_mic_failure(&AppError::Timeout("Микрофон «fifine» не отвечает".into())));
+        assert!(is_mic_failure(&AppError::Timeout("Это аудиоустройство всё ещё не ответило".into())));
+        assert!(!is_mic_failure(&AppError::InvalidInput("Голосовой режим выключен в настройках".into())));
+        assert!(!is_mic_failure(&AppError::Network("ElevenLabs".into())));
+    }
+
+    #[test]
+    fn audio_self_restart_happens_at_most_once_per_ten_minutes() {
+        let dir = std::env::temp_dir().join(format!("jarvis-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("audio-restart.txt");
+        let _ = std::fs::remove_file(&marker);
+        assert!(super::restart_allowed(&marker));
+        assert!(!super::restart_allowed(&marker));
+        std::fs::write(&marker, "1000").unwrap();
+        assert!(super::restart_allowed(&marker));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_session_finishing_cannot_remove_a_new_microphone_session() {
+        let slot=super::Mutex::new(Some(super::Session {id:2,engine:"local".into(),input_device:String::new(),output_device:String::new(),cancel:Default::default(),ctl:None}));
+        assert!(!super::finish_session(&slot,1));
+        assert_eq!(slot.lock().as_ref().map(|s|s.id),Some(2));
+        assert!(super::finish_session(&slot,2));
+        assert!(slot.lock().is_none());
+    }
+    #[test]
+    fn deepseek_key_is_never_forwarded_to_qwen_realtime() {
+        let url = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime";
+        assert!(!reusable_voice_key("https://api.deepseek.com", url));
+        assert!(!reusable_voice_key("", url));
+        assert!(reusable_voice_key("https://dashscope-intl.aliyuncs.com", url));
+        assert!(!reusable_voice_key("https://dashscope.aliyuncs.com", url));
     }
 }

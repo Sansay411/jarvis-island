@@ -371,11 +371,10 @@ impl Island {
             // Keep capturing while a press that began on the island is held
             // (slider drags may leave the shape).
             let want = inside || drag_approach || (down && press_inside);
-            if want != interactive {
-                if self.window.set_ignore_cursor_events(!want).is_ok() {
+            if want != interactive
+                && self.window.set_ignore_cursor_events(!want).is_ok() {
                     interactive = want;
                 }
-            }
 
             // A file drag is near: cover the island with the drop catcher
             // until the button is released.

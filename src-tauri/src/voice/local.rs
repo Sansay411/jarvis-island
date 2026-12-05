@@ -203,7 +203,7 @@ fn same_words(heard: &str, request: &str) -> bool {
 /// The answer asks the user something back, so the microphone stays open for
 /// the reply. Anything else closes the exchange.
 fn asks_back(answer: &str) -> bool {
-    answer.trim_end().trim_end_matches(|c: char| c == ')' || c == '»' || c == '"').ends_with('?')
+    answer.trim_end().trim_end_matches([')', '»', '"']).ends_with('?')
 }
 
 fn short(t: &str, max: usize) -> String {

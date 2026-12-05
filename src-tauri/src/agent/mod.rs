@@ -693,6 +693,7 @@ impl Agent {
         self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_turn_with_settings(
         self: &Arc<Self>,
         text: String,
@@ -1116,7 +1117,7 @@ impl Agent {
                 home: home.as_ref(),
                 voice: turn.voice,
             });
-            if names.iter().any(|n| *n == "brain_search") {
+            if names.contains(&"brain_search") {
                 system.push_str(&crate::brain::prompt_block(&turn.settings));
             }
             system
@@ -1127,7 +1128,7 @@ impl Agent {
         let mut stuck = false;
 
         loop {
-            if *steps >= max_steps + 1 {
+            if *steps > max_steps {
                 return Err(AppError::internal(format!(
                     "Остановился после {} шагов, чтобы не зациклиться. Уточните задачу или разбейте её на части.",
                     steps

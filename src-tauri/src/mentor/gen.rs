@@ -57,6 +57,7 @@ struct Maker {
 }
 
 impl Maker {
+    #[allow(clippy::too_many_arguments)]
     fn code(&mut self, rng: &mut Rng, id: String, title: &str, code: String, right: String, wrong: Vec<String>, explain: String) {
         if !self.seen.insert(code.clone()) {
             return;
@@ -65,6 +66,7 @@ impl Maker {
             self.cards.push((id, "code", "code", json!({ "title": title, "code": code, "options": opts, "answer": answer, "explain": explain })));
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn quiz(&mut self, rng: &mut Rng, id: String, track: &'static str, q: String, right: String, wrong: Vec<String>, explain: String) {
         if !self.seen.insert(q.clone()) {
             return;

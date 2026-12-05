@@ -320,7 +320,7 @@ async fn vscode_open(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let spec = Spec { program: exe.display().to_string(), args: argv, cwd: None, env: vec![], timeout: Duration::from_secs(20), stdin: None };
     let _ = supervisor::run(spec, ctx.cancel.clone(), None).await?;
 
-    let folder_name = if target.is_dir() { target.file_name() } else { target.file_name() }
+    let folder_name = target.file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let started = Instant::now();

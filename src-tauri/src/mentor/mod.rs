@@ -254,6 +254,8 @@ pub struct Step {
     pub minutes: u32,
 }
 
+type CardRow = (String, String, String, String, i64);
+
 pub struct Mentor {
     app: Option<AppHandle>,
     store: Arc<Store>,
@@ -342,6 +344,7 @@ impl Mentor {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn log(&self, kind: &str, track: &str, title: &str, minutes: f64, xp: u32, earned_sec: u32, meta: Value) -> AppResult<()> {
         let now = Local::now();
         self.store.with_conn(|conn| {
@@ -618,7 +621,7 @@ impl Mentor {
 
     // ---------- cards ----------
 
-    fn card_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String, String, i64)> {
+    fn card_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardRow> {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
     }
 
@@ -637,7 +640,7 @@ impl Mentor {
         let today_s = day_str(today());
         let list = tracks.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(",");
         let (due, fresh, challenge, words) = self.store.with_conn(|conn| {
-            let q = |sql: &str| -> AppResult<Vec<(String, String, String, String, i64)>> {
+            let q = |sql: &str| -> AppResult<Vec<CardRow>> {
                 let mut stmt = conn.prepare(sql)?;
                 let rows = stmt.query_map(params![today_s], Mentor::card_row)?;
                 Ok(rows.filter_map(Result::ok).collect())
@@ -668,11 +671,11 @@ impl Mentor {
             .collect();
 
         // Interleave tracks so the set feels varied.
-        let mut by_track: HashMap<String, Vec<(String, String, String, String, i64)>> = HashMap::new();
+        let mut by_track: HashMap<String, Vec<CardRow>> = HashMap::new();
         for c in fresh {
             by_track.entry(c.1.clone()).or_default().push(c);
         }
-        let mut picked: Vec<((String, String, String, String, i64), bool)> = due.into_iter().map(|c| (c, true)).collect();
+        let mut picked: Vec<(CardRow, bool)> = due.into_iter().map(|c| (c, true)).collect();
         let mut seen_ids: HashSet<String> = picked.iter().map(|(c, _)| c.0.clone()).collect();
         let order: Vec<String> = tracks.iter().filter(|t| *t != "body").cloned().chain(tracks.iter().filter(|t| *t == "body").cloned()).collect();
         let budget = n.saturating_sub(challenge.len());
@@ -759,6 +762,7 @@ impl Mentor {
     }
 
     /// A finished activity: feed set, game, workout, breath, lesson, review.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete(&self, kind: &str, track: &str, title: &str, minutes: f64, score: u32, xp: u32, after_close: bool) -> AppResult<Reward> {
         let before = level_of(self.xp_total()?);
         let earned = match kind {
@@ -865,7 +869,7 @@ impl Mentor {
                 }
             }
         }
-        repos.sort_by(|a, b| b.0.cmp(&a.0));
+        repos.sort_by_key(|repo| std::cmp::Reverse(repo.0));
         out.extend(repos.into_iter().take(3).map(|(_, s)| s));
         Ok(out)
     }

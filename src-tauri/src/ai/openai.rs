@@ -645,7 +645,8 @@ impl OpenAiCompatible {
             .collect();
 
         if let Some(u) = &usage {
-            let hit_pct = if u.prompt_tokens > 0 { (u.cached_tokens * 100) / u.prompt_tokens } else { 0 };
+            let hit_pct = (u.prompt_tokens > 0).then(|| u.cached_tokens * 100)
+                .and_then(|cached| cached.checked_div(u.prompt_tokens)).unwrap_or(0);
             tracing::info!(
                 model = %self.model,
                 prompt = u.prompt_tokens,

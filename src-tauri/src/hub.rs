@@ -1654,7 +1654,7 @@ mod tests {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let parent = manifest.parent().unwrap().to_path_buf();
         // Passing both parent and src-tauri subdir must resolve to the same repo once.
-        let single = collect_git_commits_from_roots(&[manifest.clone()]);
+        let single = collect_git_commits_from_roots(std::slice::from_ref(&manifest));
         let dup = collect_git_commits_from_roots(&[manifest, parent]);
         assert_eq!(single, dup);
         assert!(single.values().sum::<u32>() > 0, "Expected real git commits in this repo");

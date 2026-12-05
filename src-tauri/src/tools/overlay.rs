@@ -265,6 +265,7 @@ fn resolve_coords(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_target(
     ctx: &ToolCtx,
     element: Option<ElementTarget>,

@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn playing_headphones_come_first() {
-        let mut v = vec![view("Mouse", true, "mouse"), view("Old", false, "headphones"), view("Buds", true, "earbuds")];
+        let mut v = [view("Mouse", true, "mouse"), view("Old", false, "headphones"), view("Buds", true, "earbuds")];
         v[2].audio_output = true;
         v.sort_by_key(rank);
         assert_eq!(v.iter().map(|v| v.device.name.as_str()).collect::<Vec<_>>(), ["Buds", "Mouse", "Old"]);

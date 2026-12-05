@@ -233,7 +233,7 @@ pub async fn suggest(app: &AppHandle, planner: &Planner, date: NaiveDate, now: N
         .day(date)?
         .iter()
         .filter(|e| !e.all_day)
-        .map(|e| format!("{}–{} {}", &e.start[11..], &e.end.get(11..).unwrap_or(""), e.title))
+        .map(|e| format!("{}–{} {}", &e.start[11..], e.end.get(11..).unwrap_or(""), e.title))
         .collect();
     let tracks: Vec<&str> = ctx
         .tracks

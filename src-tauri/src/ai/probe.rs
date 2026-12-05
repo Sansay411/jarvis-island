@@ -464,6 +464,7 @@ pub fn build_probe_result(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_option(
     id: String,
     vision: Capability,
@@ -996,7 +997,7 @@ mod tests {
             voice: false,
         });
         let est = estimate_needed_tokens(&sys, "[Контекст запроса]\n- Local time: 12:00", &specs);
-        assert!(est >= 4_000 && est <= 15_000, "unexpected needed token estimate: {est}");
+        assert!((4_000..=15_000).contains(&est), "unexpected needed token estimate: {est}");
     }
 
     #[test]
