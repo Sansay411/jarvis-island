@@ -37,7 +37,10 @@ pub fn sanitize_tool_schema(schema: &serde_json::Value) -> serde_json::Value {
                 Value::Object(properties.iter().map(|(name, spec)| (name.clone(), sanitize_tool_schema(spec))).collect())
             }
             "items" if value.is_object() => sanitize_tool_schema(value),
-            "anyOf" if value.is_array() => Value::Array(value.as_array().unwrap().iter().map(sanitize_tool_schema).collect()),
+            "anyOf" => {
+                let Some(variants) = value.as_array() else { continue };
+                Value::Array(variants.iter().map(sanitize_tool_schema).collect())
+            }
             _ => continue,
         };
         out.insert(key.clone(), clean);

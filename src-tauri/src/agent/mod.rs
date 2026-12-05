@@ -1359,15 +1359,19 @@ impl Agent {
         messages.push(ChatMessage::text(Role::System, prompt::smalltalk_system_prompt(&turn.settings, turn.voice)));
         messages.extend(tail);
 
-        let turn_id = turn.id.clone();
-        let app = self.app.clone();
-        let deltas = turn.deltas.clone();
-        let completion = client
-            .complete(&messages, &[], &turn.cancel, Some(220), move |d| match d {
+        let mut backups = None;
+        let mut active = client.clone();
+        let completion = loop {
+            let turn_id = turn.id.clone();
+            let app = self.app.clone();
+            let deltas = turn.deltas.clone();
+            let mut produced = false;
+            let result = active.complete(&messages, &[], &turn.cancel, Some(220), |d| match d {
                 StreamDelta::Text(t) => {
                     if t.is_empty() {
                         return;
                     }
+                    produced = true;
                     if let Some(tx) = &deltas {
                         let _ = tx.send(t.clone());
                     }
@@ -1378,7 +1382,19 @@ impl Agent {
                 }
                 StreamDelta::ToolCallStarted { .. } => {}
             })
-            .await?;
+            .await;
+            match result {
+                Ok(completion) => break completion,
+                Err(error) if !produced && !turn.cancel.is_cancelled() && ai::can_fallback(&turn.settings, &active, &error) => {
+                    let queue = backups.get_or_insert_with(|| ai::fallback_clients(&turn.settings, &self.state().store, client).into_iter());
+                    let Some((label, next)) = queue.next() else { return Err(error) };
+                    tracing::warn!(from = %active.model, to = %next.model, "smalltalk model failed, switching to backup: {error}");
+                    self.fallback_notice(&label);
+                    active = next;
+                }
+                Err(error) => return Err(error),
+            }
+        };
 
         self.push_history(conversation_id, completion.message, None, None, turn.settings.privacy.store_history);
         Ok(false)

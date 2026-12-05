@@ -233,7 +233,7 @@ fn compact_schema(v: &Value, is_explain_card: bool) -> Value {
                 if k == "required" && val.as_array().is_some_and(Vec::is_empty) {
                     continue;
                 }
-                if k == "properties" && let Some(properties) = val.as_object() {
+                if let Some(properties) = val.as_object().filter(|_| k == "properties") {
                     out.insert(k.clone(), Value::Object(properties.iter().map(|(name, schema)| {
                         (name.clone(), compact_schema(schema, is_explain_card))
                     }).collect()));
