@@ -391,7 +391,18 @@ fn escape_down() -> bool {
     (unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) }) < 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn escape_down() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+    }
+    const COMBINED_SESSION_STATE: i32 = 0;
+    const ESCAPE_KEY: u16 = 53;
+    unsafe { CGEventSourceKeyState(COMBINED_SESSION_STATE, ESCAPE_KEY) }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn escape_down() -> bool {
     false
 }
@@ -419,17 +430,19 @@ fn tracker_loop(st: Arc<OverlayState>) {
         };
 
         let escape = escape_down();
-        if let (Some(app), Some((px, py, down))) = (app, poll_cursor()) {
+        if let Some(app) = app {
             if escape && !was_escape_down && !is_guide_active() {
                 let has_card = st.inner.lock().items.iter().any(|item| item.value["kind"] == "card");
                 if has_card {
                     let _ = clear(&app);
                 }
             }
-            let want = machine.step(&rects, px, py, down, scale);
-            if want != applied_interactive {
-                set_click_through(&app, !want);
-                applied_interactive = want;
+            if let Some((px, py, down)) = poll_cursor() {
+                let want = machine.step(&rects, px, py, down, scale);
+                if want != applied_interactive {
+                    set_click_through(&app, !want);
+                    applied_interactive = want;
+                }
             }
         }
         was_escape_down = escape;
