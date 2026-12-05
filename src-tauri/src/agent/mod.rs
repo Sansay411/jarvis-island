@@ -1035,7 +1035,7 @@ impl Agent {
         }
         let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra, turn.voice);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
-        let vision_model = turn.settings.provider.vision_model.trim().to_string();
+        let vision_model = ai::vision_model(&turn.settings);
         let persist = turn.settings.privacy.store_history;
         // The request as said, and calls that failed on earlier steps: a retry
         // that works under another name teaches an alias (`learn_from`).
@@ -1166,7 +1166,7 @@ impl Agent {
                 return Ok(false);
             }
             let vision_no_tools = if use_vision && !on_backup {
-                self.probe_local_model(&turn.settings.provider.preset, &client.base_url, &vision_model)
+                self.probe_local_model(&turn.settings.provider.preset, &client.base_url, vision_model)
                     .await
                     .is_some_and(|p| p.tools == ai::probe::Capability::No)
             } else {
@@ -1181,7 +1181,7 @@ impl Agent {
                 Some(2560)
             };
             let completion = loop {
-                let model = if use_vision && !on_backup { client.with_model(&vision_model) } else { client.clone() };
+                let model = if use_vision && !on_backup { client.with_model(vision_model) } else { client.clone() };
                 let turn_id = turn.id.clone();
                 let app = self.app.clone();
                 let deltas = turn.deltas.clone();
@@ -1255,7 +1255,7 @@ impl Agent {
             }
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
 
-            let gemini_vision = ai::gemini_vision_client(&client, if on_backup { "" } else { &vision_model });
+            let gemini_vision = ai::gemini_vision_client(&client, if on_backup { "" } else { vision_model });
             let results = self.execute_calls(turn, &calls, gemini_vision.as_ref()).await?;
             self.learn_from(turn, &request, &mut failed, &results);
             let mut images = Vec::new();

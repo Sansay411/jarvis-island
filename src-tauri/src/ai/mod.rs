@@ -139,6 +139,10 @@ pub(crate) fn gemini_vision_client(active: &OpenAiCompatible, vision_model: &str
     })
 }
 
+pub(crate) fn vision_model(settings: &Settings) -> &str {
+    if settings.provider.preset == "auto" { "" } else { settings.provider.vision_model.trim() }
+}
+
 /// Clients for the backup models in `s.provider.fallbacks`, in order:
 /// each built like the main one (so keys stay bound to their origins),
 /// skipping the ones that can't be built and the main model itself.
@@ -196,6 +200,15 @@ mod tests {
         assert!(super::can_fallback(&settings, &primary, &bad_schema));
         assert!(!super::can_fallback(&settings, &backups[0].1, &bad_schema));
         assert!(!super::can_fallback(&settings, &primary, &crate::error::AppError::Cancelled));
+    }
+
+    #[test]
+    fn auto_ignores_a_stored_vision_model_override() {
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.vision_model = " qwen-vl ".into();
+        assert_eq!(super::vision_model(&settings), "");
+        settings.provider.preset = "ollama".into();
+        assert_eq!(super::vision_model(&settings), "qwen-vl");
     }
 
     #[test]
