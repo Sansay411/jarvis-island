@@ -572,8 +572,16 @@ pub fn run() {
             overlay::overlay_dismiss_item,
             overlay::overlay_cancel_guide,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running JARVIS");
+        .build(tauri::generate_context!())
+        .expect("error while building JARVIS")
+        .run({
+            let mut log_guard = Some(log_guard);
+            move |_, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    drop(log_guard.take());
+                }
+            }
+        });
 }
 
 #[cfg(all(test, windows))]
