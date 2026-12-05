@@ -217,7 +217,7 @@ fn cloud_chat_auth_error(status: reqwest::StatusCode, body: &str) -> Option<(App
     let message = if device_token_rejected {
         "Jarvis Cloud временно не принял токен устройства".into()
     } else {
-        format!("Jarvis Cloud не смог авторизовать запрос к модели (HTTP {}).", status.as_u16())
+        format!("Модель Jarvis Cloud недоступна: запрос не прошёл авторизацию (HTTP {}).", status.as_u16())
     };
     Some((AppError::Provider(message), device_token_rejected))
 }
@@ -901,6 +901,18 @@ mod tests {
         assert!(refresh);
         assert!(retryable(&error));
 
+        let store = crate::store::Store::in_memory().unwrap();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.preset = "jarvis-cloud".into();
+        settings.provider.fallbacks = vec![crate::store::settings::FallbackModel {
+            preset: "ollama".into(),
+            model: "local-backup".into(),
+        }];
+        let active = crate::ai::client_from_settings(&settings, &store).unwrap();
+        let backups = crate::ai::fallback_clients(&settings, &store, &active);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].1.model, "local-backup");
+
         for (status, body) in [
             (reqwest::StatusCode::UNAUTHORIZED, r#"{"error":{"code":"jarvis_error","message":"Модель ответила ошибкой 401."}}"#),
             (reqwest::StatusCode::FORBIDDEN, r#"{"error":{"code":"jarvis_error"}}"#),
@@ -909,7 +921,8 @@ mod tests {
             let (error, refresh) = cloud_chat_auth_error(status, body).unwrap();
             assert!(!refresh);
             assert!(!retryable(&error));
-            assert!(error.to_string().contains("не смог авторизовать запрос к модели"));
+            assert!(crate::ai::can_fallback(&settings, &active, &error));
+            assert!(error.to_string().contains("запрос не прошёл авторизацию"));
         }
         assert!(cloud_chat_auth_error(reqwest::StatusCode::BAD_REQUEST, "").is_none());
     }
