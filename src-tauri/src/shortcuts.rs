@@ -13,6 +13,7 @@ use crate::store::settings::ShortcutSettings;
 pub const EVT_COMMAND: &str = "island:command";
 
 #[derive(Default)]
+#[derive(Clone, Default)]
 struct Bound {
     workspace: Option<Shortcut>,
     voice: Option<Shortcut>,
@@ -87,7 +88,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 return;
             }
             app.state::<AppState>().island.set_user_hidden(false);
-            let b = BOUND.lock();
+            let b = BOUND.lock().clone();
             if b.workspace.as_ref() == Some(shortcut) {
                 emit_command(app, "toggle-workspace");
             } else if b.voice.as_ref() == Some(shortcut) {
@@ -123,8 +124,8 @@ fn parse(s: &str) -> Option<Shortcut> {
 /// (Re)register shortcuts; returns human-readable problems.
 pub fn apply(app: &AppHandle, cfg: &ShortcutSettings) -> Vec<String> {
     let gs = app.global_shortcut();
-    let mut b = BOUND.lock();
-    for sc in [b.workspace.take(), b.voice.take(), b.clipboard.take(), b.area.take()].into_iter().flatten() {
+    let old = std::mem::take(&mut *BOUND.lock());
+    for sc in [old.workspace, old.voice, old.clipboard, old.area].into_iter().flatten() {
         let _ = gs.unregister(sc);
     }
     let mut problems = Vec::new();
@@ -153,10 +154,13 @@ pub fn apply(app: &AppHandle, cfg: &ShortcutSettings) -> Vec<String> {
             }
         }
     };
-    b.workspace = register("Чат", &cfg.workspace);
-    b.voice = register("Голос", &cfg.voice);
-    b.clipboard = register("История буфера", &cfg.clipboard);
-    b.area = register("Спроси про область", &cfg.area);
+    let bound = Bound {
+        workspace: register("Чат", &cfg.workspace),
+        voice: register("Голос", &cfg.voice),
+        clipboard: register("История буфера", &cfg.clipboard),
+        area: register("Спроси про область", &cfg.area),
+    };
+    *BOUND.lock() = bound;
     *PROBLEMS.lock() = problems.clone();
     problems
 }
