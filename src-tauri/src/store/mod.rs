@@ -466,6 +466,25 @@ impl Store {
         Ok(self.conn.lock().execute("UPDATE reminders SET due_at = ?2, fired_at = NULL, done = 0 WHERE id = ?1", params![id, due_at])? == 1)
     }
 
+    pub fn extend_reminder(&self, id: i64, seconds: i64) -> AppResult<bool> {
+        let conn = self.conn.lock();
+        let due: Option<String> = conn
+            .query_row("SELECT due_at FROM reminders WHERE id = ?1 AND done = 0", params![id], |r| r.get(0))
+            .optional()?;
+        let Some(due) = due else { return Ok(false) };
+        let due = chrono::DateTime::parse_from_rfc3339(&due)
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .with_timezone(&Utc);
+        let new_due = chrono::Duration::try_seconds(seconds)
+            .and_then(|offset| due.checked_add_signed(offset))
+            .ok_or_else(|| AppError::invalid("Недопустимое время таймера"))?
+            .max(Utc::now() + chrono::Duration::seconds(1));
+        Ok(conn.execute(
+            "UPDATE reminders SET due_at = ?2, fired_at = NULL WHERE id = ?1 AND done = 0",
+            params![id, new_due.to_rfc3339()],
+        )? == 1)
+    }
+
     /// Advance a repeating reminder to its next occurrence and record `runs`.
     pub fn advance_reminder(&self, id: i64, next_due_at: &str, runs: u32) -> AppResult<bool> {
         Ok(self
@@ -620,6 +639,23 @@ mod tests {
         assert_eq!(m[0].message.joined_text(), "привет");
         assert_eq!(m[1].tool_ok, Some(true));
         assert_eq!(s.latest_conversation().as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn concurrent_timer_extensions_accumulate_and_cannot_reopen_finished_timers() {
+        let store = Store::in_memory().unwrap();
+        let due = Utc::now() + chrono::Duration::minutes(10);
+        let id = store.add_reminder("timer", "timer", &due.to_rfc3339()).unwrap();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| store.extend_reminder(id, 60).unwrap());
+            let second = scope.spawn(|| store.extend_reminder(id, 60).unwrap());
+            assert!(first.join().unwrap());
+            assert!(second.join().unwrap());
+        });
+        assert_eq!(store.open_reminders().unwrap()[0].due_at, (due + chrono::Duration::minutes(2)).to_rfc3339());
+        assert!(store.finish_reminder(id).unwrap());
+        assert!(!store.extend_reminder(id, 60).unwrap());
+        assert!(store.open_reminders().unwrap().is_empty());
     }
 
     #[test]
