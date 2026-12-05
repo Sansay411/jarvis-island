@@ -90,6 +90,14 @@ enum MicAction {
 
 impl AudioGate {
     fn push(&mut self, speech: bool, pcm: Vec<i16>) -> MicAction {
+        if pcm.iter().all(|&sample| sample == 0) {
+            return if self.tail > 0 {
+                self.tail -= 1;
+                if self.tail == 0 { MicAction::End } else { MicAction::Wait }
+            } else {
+                MicAction::Wait
+            };
+        }
         if speech {
             self.tail = TAIL_CHUNKS;
             let mut audio: Vec<_> = self.prefix.drain(..).flatten().collect();
@@ -140,7 +148,7 @@ impl SpeechDetector {
                 }
                 detector.detected()
             }
-            Self::Level => chunk.raw_db > chunk.raw_floor_db + 9.0,
+            Self::Level => chunk.raw_db > chunk.raw_floor_db + 9.0 && chunk.vad.iter().any(|&sample| sample != 0.0),
         }
     }
 }
@@ -669,12 +677,32 @@ mod tests {
         }
         assert_eq!(gate.push(true, vec![12]), MicAction::Audio((4..=12).collect()));
         for _ in 1..TAIL_CHUNKS {
-            assert_eq!(gate.push(false, vec![0]), MicAction::Audio(vec![0]));
+            assert_eq!(gate.push(false, vec![2]), MicAction::Audio(vec![2]));
         }
-        assert_eq!(gate.push(false, vec![0]), MicAction::End);
+        assert_eq!(gate.push(false, vec![3]), MicAction::End);
         assert_eq!(audio_stream_end(), json!({"realtimeInput": {"audioStreamEnd": true}}));
-        assert_eq!(gate.push(false, vec![0]), MicAction::Wait);
-        assert_eq!(gate.push(true, vec![1]), MicAction::Audio(vec![0, 0, 1]));
+        assert_eq!(gate.push(false, vec![4]), MicAction::Wait);
+        assert_eq!(gate.push(true, vec![1]), MicAction::Audio(vec![3, 4, 1]));
+    }
+
+    #[test]
+    fn echo_muted_audio_does_not_refresh_or_stream_the_gate() {
+        let mut gate = AudioGate::default();
+        let mut chunk = MicChunk {
+            vad: vec![0.0; 512], stt: None, raw_db: -22.0, gain_db: 0.0, raw_floor_db: -60.0, learned: false,
+        };
+        let mut detector = SpeechDetector::Level;
+        assert!(!detector.speech(&chunk), "raw echo level must not count as speech");
+        assert_eq!(gate.push(true, chunk.stt_pcm16()), MicAction::Wait);
+        chunk.vad.fill(0.2);
+        assert!(detector.speech(&chunk));
+        assert_eq!(gate.push(true, chunk.stt_pcm16()), MicAction::Audio(chunk.stt_pcm16()));
+        for _ in 1..TAIL_CHUNKS {
+            assert_eq!(gate.push(true, vec![0]), MicAction::Wait);
+        }
+        assert_eq!(gate.push(true, vec![0]), MicAction::End);
+        assert_eq!(gate.push(true, vec![0]), MicAction::Wait);
+        assert_eq!(gate.push(true, chunk.stt_pcm16()), MicAction::Audio(chunk.stt_pcm16()));
     }
 
     #[test]
