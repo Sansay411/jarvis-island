@@ -74,6 +74,14 @@ fn use_gemini_live(engine: &str, has_key: bool) -> bool {
     engine == gemini_live::ENGINE || engine == "auto" && has_key
 }
 
+fn local_speech_ready(installed: impl Fn(&str) -> bool) -> bool {
+    ["gigaam-v3", "silero-vad"].into_iter().all(installed)
+}
+
+fn has_local_speech_models() -> bool {
+    local_speech_ready(|id| models::asset(id).is_some_and(|asset| asset.installed()))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsSpeakOutcome {
@@ -922,13 +930,8 @@ impl VoiceManager {
         if !v.enabled {
             return Ok(false);
         }
-        if v.engine == "local" {
-            let ready = ["gigaam-v3", "silero-vad"]
-                .iter()
-                .all(|id| models::asset(id).is_some_and(|a| a.installed()));
-            if !ready {
-                return Ok(false);
-            }
+        if v.engine == "local" && !has_local_speech_models() {
+            return Ok(false);
         }
         self.stop_speaking();
         let ctl = self.session.lock().as_ref().and_then(|s| s.ctl.clone());
@@ -993,12 +996,9 @@ impl VoiceManager {
         }
         let has_session = self.session.lock().is_some();
         if self.wake_word_on() {
-            if !has_session {
-                let ready = ["gigaam-v3", "silero-vad"].iter().all(|id| models::asset(id).is_some_and(|a| a.installed()));
-                if ready {
-                    if let Err(e) = self.start(true) {
-                        tracing::warn!("wake word listener not started: {e}");
-                    }
+            if !has_session && has_local_speech_models() {
+                if let Err(e) = self.start(true) {
+                    tracing::warn!("wake word listener not started: {e}");
                 }
             }
         } else if has_session && !self.is_active() {
@@ -1066,14 +1066,33 @@ impl VoiceManager {
                 (Some(key), _) => {
                     match me.run_gemini_live(settings.voice.clone(), key, &mut live_seed, cancel.clone()).await {
                         Err(e) if crate::ai::unavailable(&e) && !cancel.is_cancelled() => {
+                            let speech_ready = has_local_speech_models();
                             {
                                 let mut session = me.session.lock();
                                 let Some(current) = session.as_mut().filter(|s| s.id == session_id) else { return };
-                                current.ctl = Some(ctl_tx);
+                                if speech_ready {
+                                    current.ctl = Some(ctl_tx);
+                                }
                             }
-                            tracing::warn!("Gemini Live unavailable; switching to local speech with Gemini text: {e}");
-                            me.app.state::<Arc<crate::agent::Agent>>().fallback_notice("Gemini (текстовая модель)");
-                            me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, false, Some(live_seed)).await
+                            let agent = me.app.state::<Arc<crate::agent::Agent>>();
+                            if speech_ready {
+                                tracing::warn!("Gemini Live unavailable; switching to local speech with Gemini text: {e}");
+                                agent.fallback_notice("Gemini (текстовая модель)");
+                                me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, false, Some(live_seed)).await
+                            } else if cancel.is_cancelled() {
+                                Err(AppError::Cancelled)
+                            } else {
+                                tracing::warn!("Gemini Live unavailable; continuing in text without local speech models: {e}");
+                                me.app.state::<AppState>().island.set_user_hidden(false);
+                                crate::shortcuts::emit_command(&me.app, "open-workspace");
+                                agent.text_only_voice_notice();
+                                if let Some(seed) = live_seed.filter(|seed| !seed.trim().is_empty()) {
+                                    if let Err(error) = agent.continue_voice_in_text(seed) {
+                                        agent.post_report(format!("Не удалось продолжить голосовой запрос в чате: {error}"), false);
+                                    }
+                                }
+                                Ok(())
+                            }
                         }
                         result => result,
                     }
@@ -1472,6 +1491,14 @@ impl SegmentTranscriber {
 #[cfg(test)]
 mod key_tests {
     use super::reusable_voice_key;
+
+    #[test]
+    fn live_speech_fallback_requires_both_local_assets() {
+        assert!(super::local_speech_ready(|_| true));
+        assert!(!super::local_speech_ready(|id| id == "gigaam-v3"));
+        assert!(!super::local_speech_ready(|id| id == "silero-vad"));
+        assert!(!super::local_speech_ready(|_| false));
+    }
 
     #[test]
     fn auto_voice_uses_live_only_with_a_key() {

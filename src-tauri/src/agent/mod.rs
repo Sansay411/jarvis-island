@@ -389,6 +389,13 @@ impl Agent {
         self.emit(AgentEvent::Notice { text: format!("Переключаюсь на {provider}."), tone: "warn" });
     }
 
+    pub(crate) fn text_only_voice_notice(&self) {
+        self.emit(AgentEvent::Notice {
+            text: "Gemini Live сейчас недоступен. Продолжайте в чате. Чтобы сохранить голосовой режим при сбоях, можно скачать модели распознавания в Настройках → Голос.".into(),
+            tone: "warn",
+        });
+    }
+
     fn warn_once(&self, base_url: &str, model: &str, text: String) {
         let key = (base_url.trim().trim_end_matches('/').to_lowercase(), model.trim().to_string());
         if self.inner.lock().warned_models.insert(key) {
@@ -663,6 +670,12 @@ impl Agent {
 
     pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
         self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id)
+    }
+
+    pub(crate) fn continue_voice_in_text(self: &Arc<Self>, text: String) -> AppResult<SendResult> {
+        let mut settings = self.state().store.settings();
+        ai::use_auto_provider(&mut settings);
+        self.start_turn_with_settings(text, Vec::new(), None, false, None, None, Heard::Addressed, true, settings, None)
     }
 
     /// A request from another program (`jarvis.exe --ask`). Anyone on this

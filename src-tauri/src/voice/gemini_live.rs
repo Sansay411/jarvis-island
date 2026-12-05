@@ -442,13 +442,13 @@ impl VoiceManager {
         self.set_state(VoiceState::Listening, None, Some((&audio.input_device, &audio.output_device)));
         audio.play_pcm16(&AudioIo::chime());
 
-        let seed = seed.take();
         if let Some(text) = seed.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            ws.send(Message::Text(text_message(text).to_string().into())).await.map_err(|e| AppError::Network(e.to_string()))?;
             let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "user", text: text.to_string(), is_final: true });
             self.app.state::<Arc<Agent>>().record_voice("user", text);
-            ws.send(Message::Text(text_message(text).to_string().into())).await.map_err(|e| AppError::Network(e.to_string()))?;
             self.set_state(VoiceState::Thinking, None, None);
         }
+        *seed = None;
 
         let (tool_tx, mut tool_rx) = mpsc::channel::<Value>(16);
         let mut level_tick = tokio::time::interval(Duration::from_millis(33));
