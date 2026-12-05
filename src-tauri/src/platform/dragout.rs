@@ -8,13 +8,14 @@
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
+use crate::hub::{shelf_metadata, ShelfProbe};
 
 /// Paths a drag may carry: at least one, all existing.
 pub fn validate_drag_paths(paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Err(AppError::invalid("Нет файлов для перетаскивания"));
     }
-    if let Some(p) = paths.iter().find(|p| crate::hub::shelf_metadata(Path::new(p.as_str())).is_none()) {
+    if let Some(p) = paths.iter().find(|p| matches!(shelf_metadata(Path::new(p.as_str())), ShelfProbe::Probed(None))) {
         return Err(AppError::not_found(format!("Файл не найден: {p}")));
     }
     Ok(())

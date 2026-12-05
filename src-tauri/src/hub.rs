@@ -26,36 +26,46 @@ pub const EVT_TTS_REQUEST: &str = "tts:request";
 const SHELF_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 static SHELF_PROBES: Mutex<usize> = parking_lot::const_mutex(0);
 
-pub(crate) fn shelf_metadata(path: &Path) -> Option<std::fs::Metadata> {
-    probe_shelf(SHELF_PROBE_TIMEOUT, {
-        let path = path.to_owned();
-        move || std::fs::metadata(path).ok()
-    })
-    .flatten()
+pub(crate) enum ShelfProbe<T> {
+    Unchecked,
+    Probed(Option<T>),
 }
 
-fn probe_shelf<T: Send + 'static>(timeout: Duration, probe: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    struct Slot;
+pub(crate) fn shelf_metadata(path: &Path) -> ShelfProbe<std::fs::Metadata> {
+    probe_shelf(&SHELF_PROBES, SHELF_PROBE_TIMEOUT, {
+        let path = path.to_owned();
+        move || std::fs::metadata(path)
+    })
+}
+
+fn probe_shelf<T: Send + 'static>(
+    slots: &'static Mutex<usize>,
+    timeout: Duration,
+    probe: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> ShelfProbe<T> {
+    struct Slot(&'static Mutex<usize>);
     impl Drop for Slot {
         fn drop(&mut self) {
-            *SHELF_PROBES.lock() -= 1;
+            *self.0.lock() -= 1;
         }
     }
     let slot = {
-        let mut active = SHELF_PROBES.lock();
+        let mut active = slots.lock();
         if *active >= 4 {
-            return None;
+            return ShelfProbe::Unchecked;
         }
         *active += 1;
-        Slot
+        Slot(slots)
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new().name("shelf-probe".into()).spawn(move || {
+    if std::thread::Builder::new().name("shelf-probe".into()).spawn(move || {
         let result = probe();
         drop(slot);
         let _ = tx.send(result);
-    }).ok()?;
-    rx.recv_timeout(timeout).ok()
+    }).is_err() {
+        return ShelfProbe::Unchecked;
+    }
+    ShelfProbe::Probed(rx.recv_timeout(timeout).ok().and_then(Result::ok))
 }
 
 pub const SCHEMA: &str = r#"
@@ -797,9 +807,10 @@ impl Hub {
             Ok(rows.filter_map(Result::ok).collect::<Vec<_>>())
         })?;
         for item in items.iter_mut().filter(|item| item.kind == "file") {
-            let meta = shelf_metadata(Path::new(&item.value));
-            item.exists = meta.is_some();
-            item.size_bytes = item.size_bytes.or_else(|| meta.filter(|m| m.is_file()).map(|m| m.len()));
+            if let ShelfProbe::Probed(meta) = shelf_metadata(Path::new(&item.value)) {
+                item.exists = meta.is_some();
+                item.size_bytes = item.size_bytes.or_else(|| meta.filter(|m| m.is_file()).map(|m| m.len()));
+            }
         }
         Ok(items)
     }
@@ -812,8 +823,10 @@ impl Hub {
                 continue;
             }
             let path = Path::new(&clean);
-            let meta = shelf_metadata(path);
-            let exists = meta.is_some();
+            let (exists, meta) = match shelf_metadata(path) {
+                ShelfProbe::Unchecked => (true, None),
+                ShelfProbe::Probed(meta) => (meta.is_some(), meta),
+            };
             let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
             let size_bytes = meta.filter(|m| m.is_file()).map(|m| m.len());
             let label = path
@@ -1573,9 +1586,16 @@ mod tests {
     #[test]
     fn shelf_probe_returns_while_the_filesystem_is_still_waiting() {
         let (release, blocked) = std::sync::mpsc::channel();
-        let result = probe_shelf(Duration::from_millis(10), move || blocked.recv().unwrap());
-        assert!(result.is_none());
+        let result = probe_shelf(&SHELF_PROBES, Duration::from_millis(10), move || Ok(blocked.recv().unwrap()));
+        assert!(matches!(result, ShelfProbe::Probed(None)));
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn saturated_shelf_probes_leave_the_path_unchecked() {
+        static FULL: Mutex<usize> = parking_lot::const_mutex(4);
+        let result = probe_shelf::<()>(&FULL, Duration::ZERO, || panic!("all probe slots are occupied"));
+        assert!(matches!(result, ShelfProbe::Unchecked));
     }
 
     #[test]
