@@ -4301,6 +4301,10 @@
 .deck-tab:hover {
   color: var(--text-1);
 }
+.deck-tab:focus-visible {
+  outline: 1px solid rgb(var(--skin-rgb));
+  outline-offset: 2px;
+}
 .deck-tab-bg {
   background: rgba(255, 255, 255, 0.1);
   box-shadow: none;

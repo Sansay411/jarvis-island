@@ -36,9 +36,29 @@ const DECKS: Array<{ id: PeekDeck; label: string; icon: IconName }> = [
   { id: "tray", label: "Полка", icon: "tray" },
 ];
 
-export function PeekView() {
+function NookPlayer() {
   const media = useSystem((s) => s.media);
-  const withMedia = hasActiveMedia(media);
+  const active = hasActiveMedia(media);
+  return (
+    <div className={`nook-left${active ? "" : " is-now"}`}>
+      {active ? (
+        <>
+          <MediaCard media={media} />
+          <NowLine compact />
+        </>
+      ) : (
+        <>
+          <NowLine />
+          <IdlePlayer />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function PeekView() {
+  const withMedia = useSystem((s) => hasActiveMedia(s.media));
+  const mediaPlaying = useSystem((s) => s.media?.status === "playing");
   const peekDeck = useIsland((s) => s.peekDeck);
   const focusBannerDismissed = useIsland((s) => s.focusBannerDismissed);
   const forceFocusBanner = useIsland((s) => s.forceFocusBanner);
@@ -49,13 +69,14 @@ export function PeekView() {
   const togglePinned = useIsland((s) => s.togglePinned);
   const reduced = useReducedMotion();
 
-  const focus = useHub((s) => s.focus);
+  const focusActive = useHub((s) => s.focus.active);
+  const focusPaused = useHub((s) => s.focus.paused);
   const shelfCount = useHub((s) => s.shelf.length);
 
   const ttsSpeaking = useTts((s) => s.speaking);
   const stopTts = useTts((s) => s.stop);
 
-  const showFocusBanner = forceFocusBanner || (focus.active && !focusBannerDismissed);
+  const showFocusBanner = forceFocusBanner || (focusActive && !focusBannerDismissed);
 
   // Alt+1..5 switches decks rapidly.
   useEffect(() => {
@@ -93,7 +114,7 @@ export function PeekView() {
         {ambient && (
           <motion.div
             key="ambient"
-            className={`peek-ambient${media?.status === "playing" ? " is-playing" : ""}`}
+            className={`peek-ambient${mediaPlaying ? " is-playing" : ""}`}
             aria-hidden="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -129,8 +150,8 @@ export function PeekView() {
                 )}
                 <span className="deck-tab-inner">
                   <span>{d.label}</span>
-                  {d.id === "focus" && focus.active && (
-                    <span className={`deck-tab-dot${focus.paused ? " is-paused" : ""}`} aria-hidden="true" />
+                  {d.id === "focus" && focusActive && (
+                    <span className={`deck-tab-dot${focusPaused ? " is-paused" : ""}`} aria-hidden="true" />
                   )}
                   {d.id === "tray" && shelfCount > 0 && <span className="deck-tab-badge">{shelfCount}</span>}
                 </span>
@@ -235,19 +256,7 @@ export function PeekView() {
             >
               {peekDeck === "nook" && (
                 <div className="nook-split">
-                  <div className={`nook-left${withMedia ? "" : " is-now"}`}>
-                    {withMedia ? (
-                      <>
-                        <MediaCard media={media} />
-                        <NowLine compact />
-                      </>
-                    ) : (
-                      <>
-                        <NowLine />
-                        <IdlePlayer />
-                      </>
-                    )}
-                  </div>
+                  <NookPlayer />
 
                   <div className="nook-hairline" aria-hidden="true" />
 
