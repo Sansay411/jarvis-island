@@ -727,7 +727,7 @@ fn ffmpeg_action(p: &Path, action: &str, progress: Progress<'_>) -> AppResult<Pa
         _ => return Err(AppError::invalid("Неизвестное действие")),
     };
     let duration = if action == "frame" { None } else { probe.duration_s };
-    media::run(&args, duration, |x| progress(x))?;
+    media::run(&args, duration, progress)?;
     let out = verified(out)?;
     // The result must be readable media (and for copies: the same length).
     if action != "frame" {

@@ -126,7 +126,7 @@ impl Drop for Source {
     }
 }
 
-fn open_source(vm: &VoiceManager, device: &str) -> AppResult<(Source, Receiver<(u32, Vec<f32>)>, String)> {
+fn open_source(vm: &VoiceManager, device: &str) -> AppResult<(Source, audio::MicReceiver, String)> {
     if let Some(a) = vm.mic_audio() {
         if audio::resolve_input_device_name(device).as_deref() == Some(a.input_device.as_str()) {
             let (tx, rx) = std::sync::mpsc::sync_channel(64);

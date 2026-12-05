@@ -256,6 +256,8 @@ pub struct SecretPromptPayload {
     pub fields: Vec<SecretFieldPrompt>,
 }
 
+type SecretPromptReply = oneshot::Sender<Option<BTreeMap<String, String>>>;
+
 pub struct Hub {
     app: AppHandle,
     servers: RwLock<BTreeMap<String, Arc<Server>>>,
@@ -263,7 +265,7 @@ pub struct Hub {
     reloads: ReloadQueue,
     reload_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
     /// Pending secure key prompts waiting on the island dialog.
-    secret_prompts: Mutex<HashMap<String, oneshot::Sender<Option<BTreeMap<String, String>>>>>,
+    secret_prompts: Mutex<HashMap<String, SecretPromptReply>>,
     /// Devices, rooms and states of the connected Home Assistant.
     home: RwLock<Option<home::Snapshot>>,
     /// A refresh after a change is already on its way.

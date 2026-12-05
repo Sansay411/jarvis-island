@@ -5,6 +5,7 @@ import type { OverlayItem } from "./types";
 
 /** Lifetime of rings, arrows and captions without `seconds`. */
 export const DEFAULT_ITEM_SECONDS = 8;
+export const DEFAULT_CARD_SECONDS = 90;
 
 export interface ActiveItem {
   key: string;
@@ -13,10 +14,10 @@ export interface ActiveItem {
   expiresAt: number | null;
 }
 
-/** Milliseconds an item stays on screen; `null` for cards and waiting teach steps. */
+/** Milliseconds an item stays on screen; `null` for persistent items. */
 export function itemLifetimeMs(item: OverlayItem): number | null {
-  if (item.kind === "card" || item.persistent) return null;
-  const secs = typeof item.seconds === "number" ? item.seconds : DEFAULT_ITEM_SECONDS;
+  if (item.persistent) return null;
+  const secs = item.seconds ?? (item.kind === "card" ? DEFAULT_CARD_SECONDS : DEFAULT_ITEM_SECONDS);
   return Number.isFinite(secs) && secs > 0 ? Math.min(secs, 3600) * 1000 : null;
 }
 

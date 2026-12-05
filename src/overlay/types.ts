@@ -82,6 +82,8 @@ export interface OverlayCardItem {
   id: string;
   anchor?: RawBox;
   spec: CardSpec;
+  seconds?: number;
+  persistent?: boolean;
 }
 
 /** A hand-drawn mark the companion draws around a rect (physical pixels). */

@@ -355,7 +355,7 @@ pub(crate) fn rewrite_with(lessons: &[Lesson], tool: &str, args: &Value) -> Opti
             used.push(l.id);
         }
     }
-    (!used.is_empty()).then(|| (Value::Object(out), used))
+    (!used.is_empty()).then_some((Value::Object(out), used))
 }
 
 /// The user's request names it already («…и на кухне»): a success with this

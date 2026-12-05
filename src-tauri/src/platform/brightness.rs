@@ -2,6 +2,7 @@
 //!  * Internal panels: WMI `root\WMI` — `WmiMonitorBrightness` (read) and
 //!    `WmiMonitorBrightnessMethods.WmiSetBrightness` (write).
 //!  * External monitors: Monitor Configuration API over DDC/CI (dxva2).
+//!
 //! Not every monitor supports software brightness; unsupported displays are
 //! reported with `supported = false` instead of being silently skipped.
 

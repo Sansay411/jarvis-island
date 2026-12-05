@@ -379,6 +379,8 @@ pub fn probe_input(name: &str) -> Result<String, String> {
     }
 }
 
+type OpenedStreams = (Option<cpal::Stream>, cpal::Stream, u32, u32, f32, String, String);
+
 impl AudioIo {
     pub fn start(
         input_name: &str,
@@ -447,7 +449,7 @@ impl AudioIo {
                 }
                 let host = cpal::default_host();
                 let opened = std::time::Instant::now();
-                let result = (|| -> AppResult<(Option<cpal::Stream>, cpal::Stream, u32, u32, f32, String, String)> {
+                let result = (|| -> AppResult<OpenedStreams> {
                     let input = find_device(&host, &in_name, true).ok_or_else(|| AppError::not_found("Микрофон не найден"))?;
                     let output = find_device(&host, &out_name, false).ok_or_else(|| AppError::not_found("Устройство вывода звука не найдено"))?;
                     let in_dev_name = dev_name(&input);
@@ -796,8 +798,10 @@ pub struct MicCapture {
     pub sample_rate: u32,
 }
 
+pub type MicReceiver = std::sync::mpsc::Receiver<(u32, Vec<f32>)>;
+
 impl MicCapture {
-    pub fn start(input_name: &str) -> AppResult<(MicCapture, std::sync::mpsc::Receiver<(u32, Vec<f32>)>)> {
+    pub fn start(input_name: &str) -> AppResult<(MicCapture, MicReceiver)> {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
         let (data_tx, data_rx) = std::sync::mpsc::sync_channel::<(u32, Vec<f32>)>(64);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<(String, u32)>>();

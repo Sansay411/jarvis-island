@@ -142,7 +142,7 @@ fn build() -> AppResult<Vec<AppEntry>> {
         .or_else(|| lnk_targets.get(&name.to_lowercase()).cloned());
         out.push(AppEntry { name, id, exe, kind: if packaged { "packaged" } else { "desktop" } });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 

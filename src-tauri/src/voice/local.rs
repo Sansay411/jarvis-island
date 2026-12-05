@@ -203,7 +203,7 @@ fn same_words(heard: &str, request: &str) -> bool {
 /// The answer asks the user something back, so the microphone stays open for
 /// the reply. Anything else closes the exchange.
 fn asks_back(answer: &str) -> bool {
-    answer.trim_end().trim_end_matches(|c: char| c == ')' || c == '»' || c == '"').ends_with('?')
+    answer.trim_end().trim_end_matches([')', '»', '"']).ends_with('?')
 }
 
 fn short(t: &str, max: usize) -> String {
@@ -279,6 +279,7 @@ impl UttLevels {
 
 struct Pipeline {
     vm: Arc<VoiceManager>,
+    gemini_fallback: bool,
     /// In a conversation; otherwise only listening for the name.
     awake: bool,
     wake_enabled: bool,
@@ -576,8 +577,9 @@ impl Pipeline {
         });
         let agent = self.vm.app.state::<Arc<Agent>>().inner().clone();
         let done = self.ev_tx.clone();
+        let gemini_fallback = self.gemini_fallback;
         tauri::async_runtime::spawn(async move {
-            let res = agent.voice_turn(text, dtx, heard).await;
+            let res = agent.voice_turn(text, dtx, heard, gemini_fallback).await;
             let _ = done.send(Ev::TurnDone(seq, res));
         });
     }
@@ -757,6 +759,7 @@ impl VoiceManager {
         cancel: CancellationToken,
         mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
         dormant: bool,
+        fallback: Option<Option<String>>,
     ) -> AppResult<()> {
         let (asr, silero) = (models::asset("gigaam-v3").expect("catalog"), models::asset("silero-vad").expect("catalog"));
         if !asr.installed() || !silero.installed() {
@@ -765,7 +768,11 @@ impl VoiceManager {
         let model_path = asr.path();
         let mut vad = Vad::new(&silero.path())?;
         let store = &self.app.state::<crate::state::AppState>().store;
-        crate::ai::client_from_settings(&store.settings(), store)?;
+        let mut settings = store.settings();
+        if fallback.is_some() {
+            crate::ai::use_auto_provider(&mut settings);
+        }
+        crate::ai::client_from_settings(&settings, store)?;
 
         // Load the model while the microphone already listens. Waiting for
         // the name nobody is in a hurry (app start-up): load at background
@@ -851,6 +858,7 @@ impl VoiceManager {
 
         let mut pl = Pipeline {
             vm: Arc::clone(self),
+            gemini_fallback: fallback.is_some(),
             awake: !dormant,
             wake_enabled: cfg.wake_word,
             address_vy,
@@ -860,7 +868,7 @@ impl VoiceManager {
             ev_tx: ev_tx.clone(),
             synth_tx,
             model_path,
-            cloud_stt: cfg.cloud_stt,
+            cloud_stt: cfg.cloud_stt && fallback.is_none(),
             transcribing: 0,
             turn_seq: 0,
             turn_active: false,
@@ -901,6 +909,9 @@ impl VoiceManager {
             held: None,
             recent_said: VecDeque::new(),
         };
+        if let Some(Some(seed)) = fallback {
+            pl.start_turn(seed, Heard::Addressed);
+        }
         let mut level_tick = tokio::time::interval(Duration::from_millis(33));
         let mut last_mic=Instant::now();
         let mut stale_seen=0;
@@ -1503,7 +1514,7 @@ impl VoiceManager {
                         Ctl::RefreshSettings => {
                             let s = store.settings();
                             pl.wake_enabled = s.voice.wake_word;
-                            pl.cloud_stt = s.voice.cloud_stt;
+                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback;
                             pl.duck_media = s.voice.duck_media;
                             pl.address_vy = s.persona.address == "vy";
                             let speech = self.speech.clone();

@@ -894,10 +894,7 @@ mod tests {
             "Джарвис, короче, мы вчера с пацанами ходили в кино.",
             "Он сказал сначала... А Джарвис потом всё равно это сделал по-своему.",
         ] {
-            let want = match classify(t, &idle()) {
-                Intent::Unsure(w) => Intent::Unsure(w),
-                other => other,
-            };
+            let want = classify(t, &idle());
             assert!(matches!(want, Intent::Unsure(_)), "{t}: {want:?}");
         }
         assert_eq!(classify("Джарвис у меня вчера опять завис, прикинь.", &idle()), unsure("Джарвис у меня вчера опять завис, прикинь."));

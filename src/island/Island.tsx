@@ -379,11 +379,14 @@ export function Island() {
   const pinned = useIsland((s) => s.pinned);
   const inputFocused = useIsland((s) => s.inputFocused);
   const setIsland = useIsland((s) => s.set);
-  const media = useSystem((s) => s.media);
+  const withMedia = useSystem((s) => hasActiveMedia(s.media));
+  const mediaPlaying = useSystem((s) => s.media?.status === "playing");
   const artworkRgb = useSystem((s) => s.artworkRgb);
   const refreshControls = useSystem((s) => s.refreshControls);
   const agentMood = useAgentMood();
-  const reduced = useReducedMotion() || usePrefs((p) => p.reduceMotion);
+  const prefersReducedMotion = useReducedMotion();
+  const reduceMotion = usePrefs((p) => p.reduceMotion);
+  const reduced = prefersReducedMotion || reduceMotion;
   const skin = usePrefs((p) => p.skin);
 
   const filesOpen = useFiles((s) => s.open);
@@ -394,7 +397,7 @@ export function Island() {
   const alerting = useAlerts().length > 0;
   const timer = useNextTimer();
   const stopwatch = useStopwatch((s) => s.active);
-  const focus = useHub((s) => s.focus);
+  const focusActive = useHub((s) => s.focus.active);
   const ttsSpeaking = useTts((s) => s.speaking);
   const missionActive = useMissionActive();
   const watching = useMentor((s) => s.watching !== null);
@@ -505,11 +508,10 @@ export function Island() {
     if (mode === "workspace") setWorkspaceWarm(true);
   }, [mode]);
 
-  const withMedia = hasActiveMedia(media);
   const agentThinking = useAgent((s) => Boolean(s.activeTurn));
   const jobRows = Math.min(2, useRunningJobs().length);
   const confirmPending = useAgent((s) => s.items.some((it) => it.kind === "tool" && it.status === "awaiting"));
-  const showFocusBanner = forceFocusBanner || (focus.active && !focusBannerDismissed);
+  const showFocusBanner = forceFocusBanner || (focusActive && !focusBannerDismissed);
 
   const dims = useMemo(
     () =>
@@ -517,7 +519,7 @@ export function Island() {
         notch: notchGeometry,
         hasMedia: withMedia,
         hasActivity: jobRows > 0 || !!timer || stopwatch || missionActive || watching || xpGain || eventSoon,
-        hasFocus: focus.active,
+        hasFocus: focusActive,
         thinking: agentThinking,
         ttsSpeaking,
         missionActive: mode === "peek" && missionActive,
@@ -546,7 +548,7 @@ export function Island() {
       peekDeck,
       growthCard,
       showFocusBanner,
-      focus.active,
+      focusActive,
       ttsSpeaking,
       missionActive,
       confirmPending,
@@ -615,7 +617,7 @@ export function Island() {
 
   return (
     <div
-      className={`stage${notch.hasNotch ? " has-notch" : ""}${visible ? "" : " is-hidden"}${withMedia && media?.status === "playing" ? " is-music" : ""}`}
+      className={`stage${notch.hasNotch ? " has-notch" : ""}${visible ? "" : " is-hidden"}${withMedia && mediaPlaying ? " is-music" : ""}`}
       data-skin={skin}
       style={{
         ...skinCssVars(skin),
@@ -727,7 +729,7 @@ export function Island() {
             scale={lip ? 0.36 : 1}
             emote={currentEmote}
             emoteSeq={emoteSeq}
-            bob={media?.status === "playing" && !ttsSpeaking}
+            bob={mediaPlaying && !ttsSpeaking}
             sleepy={night}
             watch={timerFinale && (mode === "compact" || mode === "peek")}
             alarm={mode === "notice"}

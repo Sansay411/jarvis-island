@@ -30,13 +30,10 @@ pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(15 * 60)).await;
         loop {
-            match due(&app) {
-                Some(since) => match run(&app, &since).await {
-                    Ok(n) => tracing::info!(learned = n, "daily review done"),
-                    Err(e) => tracing::info!("daily review skipped: {e}"),
-                },
-                None => {}
-            }
+            if let Some(since) = due(&app) { match run(&app, &since).await {
+                Ok(n) => tracing::info!(learned = n, "daily review done"),
+                Err(e) => tracing::info!("daily review skipped: {e}"),
+            } }
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });

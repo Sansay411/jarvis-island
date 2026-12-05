@@ -1645,7 +1645,7 @@ mod live {
                 up.process(&pcm, &mut out);
                 let k = db_to_lin(-20.0) / rms_of(&out).max(1e-9);
                 clean.extend(out.iter().map(|s| s * k));
-                clean.extend(std::iter::repeat(0.0).take(72_000));
+                clean.extend(std::iter::repeat_n(0.0, 72_000));
             }
             for (label, atten, noise_db) in [("clean -20 dBFS", 0.0f32, -90.0f32), ("-25 dB, room -62", 25.0, -62.0), ("-25 dB, room -55", 25.0, -55.0), ("-25 dB, room -50", 25.0, -50.0)] {
                 let room = noise(clean.len(), noise_db, 7);

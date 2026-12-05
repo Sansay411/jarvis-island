@@ -40,6 +40,7 @@ pub const EVT_CURSOR: &str = "overlay:cursor";
 
 /// Lifetime of rings, arrows and captions without `seconds`.
 pub const DEFAULT_ITEM_SECONDS: f64 = 8.0;
+pub const DEFAULT_CARD_SECONDS: f64 = 90.0;
 
 /// Physical geometry and DPI scale of the monitor covered by the overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -170,32 +171,45 @@ pub fn css_to_physical_rect(x: f64, y: f64, width: f64, height: f64, mon: Overla
     }
 }
 
-/// A representative physical screen point of the first positioned item.
-pub fn target_point_from_items(items: &[Value]) -> Option<(i32, i32)> {
+/// Physical screen bounds of the first positioned item.
+fn target_rect_from_items(items: &[Value]) -> Option<display::Rect> {
     let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
-    let center = |v: &Value| -> Option<(i32, i32)> {
+    let rect = |v: &Value| -> Option<display::Rect> {
         let (x, y) = (num(v, "x")?, num(v, "y")?);
         let (w, h) = (num(v, "w").unwrap_or(0.0), num(v, "h").unwrap_or(0.0));
-        Some(((x + w / 2.0).round() as i32, (y + h / 2.0).round() as i32))
+        Some(display::Rect { x: x.round() as i32, y: y.round() as i32, width: w.round().max(1.0) as i32, height: h.round().max(1.0) as i32 })
     };
     items.iter().find_map(|item| match item.get("kind").and_then(Value::as_str).unwrap_or("") {
-        "ring" | "caption" | "mark" => center(item),
-        "arrow" => item.get("to").and_then(center),
-        "card" => item.get("anchor").and_then(center),
+        "ring" | "caption" | "mark" => rect(item),
+        "arrow" => item.get("to").and_then(rect),
+        "card" => item.get("anchor").and_then(rect),
         _ => None,
     })
 }
 
+fn rect_center(rect: display::Rect) -> (i32, i32) {
+    (rect.x.saturating_add(rect.width / 2), rect.y.saturating_add(rect.height / 2))
+}
+
+fn monitor_for_rect(monitors: &[MonitorInfo], rect: display::Rect) -> Option<OverlayMonitor> {
+    let (x, y) = rect_center(rect);
+    monitors.iter().filter_map(|m| rect.intersection(m.bounds).map(|r| (m, r)))
+        .max_by_key(|(m, r)| (i64::from(r.width) * i64::from(r.height), monitor_contains(m, x, y)))
+        .map(|(m, _)| OverlayMonitor::from(m))
+        .or_else(|| pick_monitor(monitors, Some((x, y))))
+}
+
 /// How long an item stays on screen; `None` = until replaced or closed.
-/// Cards and `persistent` items (a waiting teach step) never expire.
 pub fn item_lifetime(item: &Value) -> Option<Duration> {
-    if item.get("kind").and_then(Value::as_str) == Some("card") {
-        return None;
-    }
     if item.get("persistent").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    let secs = item.get("seconds").and_then(Value::as_f64).unwrap_or(DEFAULT_ITEM_SECONDS);
+    let default_seconds = if item.get("kind").and_then(Value::as_str) == Some("card") {
+        DEFAULT_CARD_SECONDS
+    } else {
+        DEFAULT_ITEM_SECONDS
+    };
+    let secs = item.get("seconds").and_then(Value::as_f64).unwrap_or(default_seconds);
     (secs > 0.0 && secs.is_finite()).then(|| Duration::from_secs_f64(secs.min(3600.0)))
 }
 
@@ -215,7 +229,7 @@ pub fn pick_monitor(monitors: &[MonitorInfo], target: Option<(i32, i32)>) -> Opt
         let nearest = monitors.iter().min_by_key(|m| {
             let cx = px.clamp(m.bounds.x, m.bounds.x + m.bounds.width - 1);
             let cy = py.clamp(m.bounds.y, m.bounds.y + m.bounds.height - 1);
-            let (dx, dy) = ((px - cx) as i64, (py - cy) as i64);
+            let (dx, dy) = (i128::from(px) - i128::from(cx), i128::from(py) - i128::from(cy));
             dx * dx + dy * dy
         });
         if let Some(m) = nearest {
@@ -262,6 +276,14 @@ impl StoredItem {
 
     fn alive(&self, at: Instant) -> bool {
         self.expires.is_none_or(|e| e > at)
+    }
+
+    fn payload_at(&self, at: Instant) -> Value {
+        let mut value = self.value.clone();
+        if let Some(remaining) = self.expires.and_then(|e| e.checked_duration_since(at)) {
+            value["seconds"] = json!(remaining.as_secs_f64());
+        }
+        value
     }
 }
 
@@ -363,9 +385,21 @@ fn poll_cursor() -> Option<(i32, i32, bool)> {
     None
 }
 
+#[cfg(windows)]
+fn escape_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    (unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) }) < 0
+}
+
+#[cfg(not(windows))]
+fn escape_down() -> bool {
+    false
+}
+
 fn tracker_loop(st: Arc<OverlayState>) {
     let mut machine = HitTrackerState::default();
     let mut applied_interactive = false;
+    let mut was_escape_down = escape_down();
 
     loop {
         let (app, rects, scale) = {
@@ -379,17 +413,26 @@ fn tracker_loop(st: Arc<OverlayState>) {
                     machine = HitTrackerState::default();
                 }
                 g = st.tracker_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                was_escape_down = escape_down();
             }
             (g.app.clone(), g.rects.clone(), g.scale)
         };
 
+        let escape = escape_down();
         if let (Some(app), Some((px, py, down))) = (app, poll_cursor()) {
+            if escape && !was_escape_down && !is_guide_active() {
+                let has_card = st.inner.lock().items.iter().any(|item| item.value["kind"] == "card");
+                if has_card {
+                    let _ = clear(&app);
+                }
+            }
             let want = machine.step(&rects, px, py, down, scale);
             if want != applied_interactive {
                 set_click_through(&app, !want);
                 applied_interactive = want;
             }
         }
+        was_escape_down = escape;
         std::thread::sleep(Duration::from_millis(33));
     }
 }
@@ -558,7 +601,7 @@ pub fn draw(app: &tauri::AppHandle, items: Vec<serde_json::Value>, replace: bool
     if replace && items.is_empty() {
         return clear(app);
     }
-    let target = target_point_from_items(&items);
+    let target = target_rect_from_items(&items);
     let monitors = display::list_monitors();
     let cursor = poll_cursor().map(|(x, y, _)| (x, y));
     let now = Instant::now();
@@ -567,7 +610,8 @@ pub fn draw(app: &tauri::AppHandle, items: Vec<serde_json::Value>, replace: bool
         let mut inner = state().inner.lock();
         inner.items.retain(|it| it.alive(now));
         let current = (inner.visible && !inner.items.is_empty()).then_some(inner.monitor);
-        let mon = choose_monitor(&monitors, target, if replace { None } else { current }, cursor);
+        let mon = target.and_then(|rect| monitor_for_rect(&monitors, rect))
+            .unwrap_or_else(|| choose_monitor(&monitors, None, if replace { None } else { current }, cursor));
         if replace {
             inner.items = items.iter().cloned().map(|v| StoredItem::new(v, now)).collect();
         } else {
@@ -584,7 +628,7 @@ pub fn draw(app: &tauri::AppHandle, items: Vec<serde_json::Value>, replace: bool
         // Moved to another monitor: everything is re-sent for the new origin.
         let moved = !replace && current.is_some_and(|c| c != mon);
         if moved {
-            (mon, inner.items.iter().map(|it| it.value.clone()).collect::<Vec<_>>(), true)
+            (mon, inner.items.iter().map(|it| it.payload_at(now)).collect::<Vec<_>>(), true)
         } else {
             (mon, items, replace)
         }
@@ -745,7 +789,7 @@ pub fn overlay_ready() -> OverlaySnapshot {
     let mut inner = state().inner.lock();
     inner.items.retain(|it| it.alive(now));
     OverlaySnapshot {
-        items: inner.items.iter().map(|it| it.value.clone()).collect(),
+        items: inner.items.iter().map(|it| it.payload_at(now)).collect(),
         monitor: inner.monitor,
         cursor: inner.cursor.clone(),
     }
@@ -864,6 +908,7 @@ mod tests {
 
     #[test]
     fn target_point_extracts_from_ring_arrow_caption_or_card() {
+        let target_point_from_items = |items: &[Value]| target_rect_from_items(items).map(rect_center);
         assert_eq!(target_point_from_items(&[json!({"kind": "ring", "x": 100, "y": 200, "w": 80, "h": 40})]), Some((140, 220)));
         assert_eq!(target_point_from_items(&[json!({"kind": "arrow", "to": {"x": 310, "y": 420}})]), Some((310, 420)));
         assert_eq!(
@@ -884,7 +929,29 @@ mod tests {
         assert_eq!(item_lifetime(&json!({"kind": "arrow", "seconds": 2.5})), Some(Duration::from_millis(2500)));
         assert_eq!(item_lifetime(&json!({"kind": "ring", "persistent": true})), None);
         assert_eq!(item_lifetime(&json!({"kind": "caption", "seconds": 0})), None);
-        assert_eq!(item_lifetime(&json!({"kind": "card", "id": "c", "seconds": 3})), None);
+        assert_eq!(item_lifetime(&json!({"kind": "card", "id": "c"})), Some(Duration::from_secs(90)));
+        assert_eq!(item_lifetime(&json!({"kind": "card", "id": "c", "seconds": 3})), Some(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn mixed_dpi_target_uses_largest_visible_overlap_not_center() {
+        let displays = [
+            mon(1, 0, 0, 2560, 1440, 1.5, true),
+            mon(2, -1920, -900, 1920, 1080, 1.25, false),
+        ];
+        let target = display::Rect { x: -800, y: -700, width: 1700, height: 1450 };
+        assert_eq!(pick_monitor(&displays, Some(rect_center(target))).unwrap().origin_x, 0);
+        let selected = monitor_for_rect(&displays, target).unwrap();
+        assert_eq!((selected.origin_x, selected.origin_y, selected.scale), (-1920, -900, 1.25));
+        assert_eq!(physical_to_css_point(-800.0, -700.0, selected), (896.0, 160.0));
+    }
+
+    #[test]
+    fn reemitting_a_card_only_sends_its_remaining_lifetime() {
+        let now = Instant::now();
+        let card = StoredItem::new(json!({"kind": "card", "id": "c"}), now);
+        assert_eq!(card.payload_at(now + Duration::from_secs(89))["seconds"], json!(1.0));
+        assert!(!card.alive(now + Duration::from_secs(90)));
     }
 
     #[test]
