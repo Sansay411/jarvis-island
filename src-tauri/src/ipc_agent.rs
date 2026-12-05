@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::agent::{Agent, AgentStatus, HistoryItem, SendResult};
-use crate::ai::{self, types::{ChatMessage, Role}};
+use crate::ai::{self, types::{ChatMessage, Completion, Role}};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::{
@@ -25,8 +25,8 @@ pub fn agent_status(agent: State<'_, Arc<Agent>>) -> AgentStatus {
 }
 
 #[tauri::command]
-pub fn agent_send(agent: State<'_, Arc<Agent>>, text: String, attachments: Vec<String>) -> AppResult<SendResult> {
-    agent.send(text, attachments)
+pub fn agent_send(agent: State<'_, Arc<Agent>>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
+    agent.send(text, attachments, turn_id)
 }
 
 #[tauri::command]
@@ -73,6 +73,7 @@ pub struct SettingsView {
     pub has_elevenlabs_key: bool,
     pub has_yandex_key: bool,
     pub has_gemini_key: bool,
+    pub gemini_usage: Option<crate::voice::gemini_live::Usage>,
     pub log_path: Option<String>,
     pub data_path: Option<String>,
 }
@@ -97,6 +98,7 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView 
         has_elevenlabs_key: crate::voice::elevenlabs::configured(),
         has_yandex_key: crate::voice::yandex::key().is_some(),
         has_gemini_key: crate::ai::gemini::configured(),
+        gemini_usage: app.state::<Arc<crate::voice::VoiceManager>>().gemini_usage.lock().clone(),
         log_path: log_file,
         data_path: app.path().app_local_data_dir().ok().map(|p| p.display().to_string()),
     }
@@ -214,7 +216,7 @@ pub struct ProviderTest {
     pub ok: bool,
     pub latency_ms: u64,
     pub model: String,
-    pub reply: String,
+    pub reply: Option<String>,
 }
 
 /// Send a tiny request to verify endpoint, key and model.
@@ -225,13 +227,26 @@ pub async fn provider_test(state: State<'_, AppState>) -> AppResult<ProviderTest
     let started = Instant::now();
     let cancel = tokio_util::sync::CancellationToken::new();
     let msgs = vec![ChatMessage::text(Role::User, "Ответь одним словом: «готов».")];
-    let c = client.complete(&msgs, &[], &cancel, Some(16), |_| {}).await?;
+    let gemini = ai::gemini::is_gemini_url(&client.base_url);
+    let budget = if gemini { 256 } else { 16 };
+    let c = client.complete(&msgs, &[], &cancel, Some(budget), |_| {}).await?;
     Ok(ProviderTest {
         ok: true,
         latency_ms: started.elapsed().as_millis() as u64,
         model: client.model.clone(),
-        reply: c.message.joined_text().chars().take(80).collect(),
+        reply: provider_probe_reply(&c, !gemini)?,
     })
+}
+
+fn provider_probe_reply(completion: &Completion, allow_length: bool) -> AppResult<Option<String>> {
+    let reply = completion.message.joined_text();
+    if !reply.trim().is_empty() {
+        return Ok(Some(reply.chars().take(80).collect()));
+    }
+    if allow_length && completion.finish_reason.as_deref() == Some("length") {
+        return Ok(None);
+    }
+    Err(AppError::Provider("Модель не вернула текст в ответ на проверочный запрос".into()))
 }
 
 fn effective_probe_url(preset: &str, base_url: &str) -> String {
@@ -523,6 +538,22 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_probe_accepts_a_token_limited_reasoning_reply_but_not_an_empty_stop() {
+        let mut completion = Completion {
+            message: ChatMessage::text(Role::Assistant, ""),
+            usage: None,
+            finish_reason: Some("length".into()),
+            first_token_ms: None,
+        };
+        assert_eq!(provider_probe_reply(&completion, true).unwrap(), None);
+        assert!(provider_probe_reply(&completion, false).is_err());
+        completion.finish_reason = Some("stop".into());
+        assert!(provider_probe_reply(&completion, true).is_err());
+        completion.message = ChatMessage::text(Role::Assistant, "готов");
+        assert_eq!(provider_probe_reply(&completion, true).unwrap().as_deref(), Some("готов"));
+    }
 
     #[test]
     fn welcome_greeting_uses_name_and_address() {

@@ -63,7 +63,7 @@ export interface Settings {
   };
   voice: {
     enabled: boolean;
-    engine: "local" | "realtime" | "gemini-live";
+    engine: "auto" | "local" | "realtime" | "gemini-live";
     liveModel?: string;
     liveVoice?: string;
     sttModel: string;
@@ -133,8 +133,26 @@ interface SettingsView {
   hasElevenlabsKey: boolean;
   hasYandexKey: boolean;
   hasGeminiKey?: boolean;
+  geminiUsage?: GeminiUsage | null;
   logPath: string | null;
   dataPath: string | null;
+}
+
+interface GeminiUsage {
+  promptTokenCount: number;
+  responseTokenCount: number;
+  thoughtsTokenCount: number;
+  totalTokenCount: number;
+  promptTokensDetails: { modality: string; tokenCount: number }[];
+  responseTokensDetails: { modality: string; tokenCount: number }[];
+}
+
+const modalityNames: Record<string, string> = { TEXT: "текст", AUDIO: "звук", IMAGE: "снимки", VIDEO: "видео" };
+
+function liveTokenBreakdown(tokens: number, details: GeminiUsage["promptTokensDetails"]) {
+  return details.length
+    ? `${tokens} (${details.map(({ modality, tokenCount }) => `${modalityNames[modality] ?? modality}: ${tokenCount}`).join(", ")})`
+    : String(tokens);
 }
 
 interface Memory {
@@ -187,15 +205,15 @@ type Tone = "ok" | "error" | "info";
 const FALLBACK_SETTINGS_VIEW: SettingsView = {
   settings: {
     provider: {
-      preset: "jarvis-cloud",
-      baseUrl: "https://jarvis-cloud.credo-x5.workers.dev",
+      preset: "auto",
+      baseUrl: "",
       model: "deepseek-flash",
       visionModel: "",
       temperature: 0.3,
     },
     voice: {
       enabled: true,
-      engine: "local",
+      engine: "auto",
       sttModel: "gigaam-v3",
       ttsVoice: "yandex:kirill",
       ttsRate: 1.0,
@@ -252,6 +270,14 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
     brain: { enabled: false, root: "" },
   },
   presets: [
+    {
+      id: "auto",
+      label: "Авто — Gemini с ключом, иначе Jarvis Cloud",
+      baseUrl: "https://jarvis-cloud.credo-x5.workers.dev",
+      defaultModel: "deepseek-flash",
+      needsKey: false,
+      dashscope: false,
+    },
     {
       id: "jarvis-cloud",
       label: "Jarvis Cloud (встроенно)",
@@ -368,8 +394,8 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
       voice: {
         ...v.settings.voice,
         // Qwen realtime left the settings (2026-11-23); Gemini Live is the live engine now.
-        engine: v.settings.voice.engine === "gemini-live" ? "gemini-live" : "local",
-        liveModel: v.settings.voice.liveModel || "gemini-3.8-live",
+        engine: v.settings.voice.engine === "gemini-live" || v.settings.voice.engine === "auto" ? v.settings.voice.engine : "local",
+        liveModel: v.settings.voice.liveModel || "gemini-4-live",
         liveVoice: v.settings.voice.liveVoice || "Charon",
         ttsVoice: v.settings.voice.ttsVoice || "yandex:kirill",
         ttsRate: typeof v.settings.voice.ttsRate === "number" ? v.settings.voice.ttsRate : 1.0,
@@ -393,6 +419,7 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
 /** Sections, with one plain line under each title. */
 /** Gemini Live models (src-tauri/src/voice/gemini_live.rs `MODELS`). */
 const LIVE_MODELS = [
+  { id: "gemini-4-live", label: "Gemini 4 Live" },
   { id: "gemini-3.8-live", label: "Gemini 3.8 Live — умнее, ответ ≈0,6 с" },
   { id: "gemini-3.1-flash-live-preview", label: "Gemini 3.1 Flash Live — быстрее и дешевле" },
   { id: "gemini-2.5-flash-native-audio-latest", label: "Gemini 2.5 Native Audio — прошлое поколение" },
@@ -1233,9 +1260,13 @@ export default function SettingsApp({
     const offLearn = listen("learn:changed", () => {
       void invoke<Memory[]>("memories_list").then(setMemories).catch(() => {});
     });
+    const offGeminiUsage = listen<GeminiUsage>("voice:gemini-usage", ({ payload }) => {
+      setView((current) => current && { ...current, geminiUsage: payload });
+    });
     return () => {
       void offSettings.then((f) => f());
       void offLearn.then((f) => f());
+      void offGeminiUsage.then((f) => f());
     };
   }, []);
 
@@ -1331,8 +1362,10 @@ export default function SettingsApp({
     notify("info", "Проверяю подключение…");
     try {
       if (dirty && hasTauri()) await invoke("settings_save", { settings: draft });
-      const r = await invoke<{ latencyMs: number; model: string; reply: string }>("provider_test");
-      notify("ok", `Модель ${r.model} ответила «${r.reply}» за ${r.latencyMs} мс`);
+      const r = await invoke<{ latencyMs: number; model: string; reply: string | null }>("provider_test");
+      notify("ok", r.reply === null
+        ? `Подключение к ${r.model} подтверждено (${r.latencyMs} мс): модель израсходовала лимит проверки на рассуждение.`
+        : `Модель ${r.model} ответила «${r.reply}» за ${r.latencyMs} мс`);
       await load();
     } catch (e) {
       notify("error", errorMessage(e));
@@ -1689,29 +1722,32 @@ export default function SettingsApp({
                 <Row
                   label="Как разговаривать"
                   hint={
-                    draft.voice.engine === "gemini-live"
+                    draft.voice.engine === "auto"
+                      ? "С ключом используется Gemini Live, без ключа речь распознаётся на компьютере."
+                      : draft.voice.engine === "gemini-live"
                       ? "Gemini Live: живой разговор голосом с ответом за долю секунды, перебивать можно в любой момент. Быстрые действия делает сам, сложные отдаёт главному агенту. Нужен ключ Gemini; звук уходит в Google."
                       : "Обычный: речь распознаётся на компьютере, отвечает выбранная модель, говорит выбранный голос."
                   }
                 >
                   <Segmented
                     label="Как разговаривать"
-                    value={draft.voice.engine === "gemini-live" ? "gemini-live" : "local"}
+                    value={draft.voice.engine === "realtime" ? "local" : draft.voice.engine}
                     options={[
+                      { id: "auto", label: "Авто" },
                       { id: "local", label: "Обычный" },
                       { id: "gemini-live", label: "Gemini Live" },
                     ]}
                     onChange={(engine) => set((s) => ({ ...s, voice: { ...s.voice, engine } }))}
                   />
                 </Row>
-                {draft.voice.engine === "gemini-live" && (
+                {(draft.voice.engine === "gemini-live" || (draft.voice.engine === "auto" && view.hasGeminiKey)) && (
                   <>
                     {!view.hasGeminiKey && (
                       <p className="error-text">Добавьте ключ Gemini ниже, в «Облачных голосах», или в разделе «Модель».</p>
                     )}
                     <Row label="Модель Live">
                       <select
-                        value={draft.voice.liveModel ?? "gemini-3.8-live"}
+                        value={draft.voice.liveModel ?? "gemini-4-live"}
                         onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, liveModel: e.target.value } }))}
                       >
                         {LIVE_MODELS.map((m) => (
@@ -1735,6 +1771,15 @@ export default function SettingsApp({
                     </Row>
                   </>
                 )}
+                {view.geminiUsage && (
+                  <Row label="Токены Gemini Live" hint="Последний отчёт Google, не остаток квоты.">
+                    <div>
+                      Вход: {liveTokenBreakdown(view.geminiUsage.promptTokenCount, view.geminiUsage.promptTokensDetails)}<br />
+                      Ответ: {liveTokenBreakdown(view.geminiUsage.responseTokenCount, view.geminiUsage.responseTokensDetails)}<br />
+                      Рассуждение: {view.geminiUsage.thoughtsTokenCount} · Всего: {view.geminiUsage.totalTokenCount}
+                    </div>
+                  </Row>
+                )}
                 {draft.voice.engine !== "realtime" && (
                   <Row
                     label="Откликаться на имя"
@@ -1747,7 +1792,7 @@ export default function SettingsApp({
                     />
                   </Row>
                 )}
-                {draft.voice.engine === "local" && (
+                {(draft.voice.engine === "local" || (draft.voice.engine === "auto" && !view.hasGeminiKey)) && (
                   <Row label="Приглушать музыку" hint="Пока вы говорите с Джарвисом, остальные приложения звучат тише.">
                     <Switch
                       label="Приглушать музыку"
@@ -1963,7 +2008,7 @@ export default function SettingsApp({
               onTest={() => void test()}
               qaMock={qaModelMock}
               renderKeyField={(baseUrl) =>
-                draft.provider.preset === "gemini" ? (
+                draft.provider.preset === "gemini" || draft.provider.preset === "auto" ? (
                   <KeyField
                     kind="gemini"
                     has={!!view.hasGeminiKey}

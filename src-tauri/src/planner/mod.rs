@@ -423,6 +423,11 @@ impl Planner {
     }
 }
 
+/// Today's date in local time.
+pub fn today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,9 +533,4 @@ mod tests {
         assert_eq!(normalize_category(Some("Work")), "work");
         assert_eq!(normalize_category(Some("что-то")), "personal");
     }
-}
-
-/// Today's date in local time.
-pub fn today() -> NaiveDate {
-    Local::now().date_naive()
 }

@@ -202,7 +202,7 @@ async fn focus_session(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
         "status" => {
             let st = hub.focus_get()?;
             let summary = if st.active {
-                let mins_left = (st.remaining_sec + 59) / 60;
+                let mins_left = st.remaining_sec.div_ceil(60);
                 if st.paused {
                     format!("Фокус «{}» на паузе (осталось {} мин)", st.title, mins_left)
                 } else {

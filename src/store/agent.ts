@@ -164,15 +164,17 @@ export const useAgent = create<AgentStore>((set, get) => ({
       return;
     }
     const optimisticId = uid();
+    const turnId = crypto.randomUUID();
+    sentTurnIds.add(turnId);
     if (area) useArea.setState({ pending: null });
     set((s) => ({ items: [...s.items, { kind: "user", id: optimisticId, text, attachments, area }] }));
     try {
-      const res = await invoke<SendResult>("agent_send", { text, attachments });
-      if (res && !finishedTurns.includes(res.turnId)) {
-        sentTurnIds.add(res.turnId);
+      const res = await invoke<SendResult>("agent_send", { text, attachments, turnId });
+      if (res && sentTurnIds.has(turnId) && !finishedTurns.includes(res.turnId)) {
         set({ activeTurn: res.turnId, phase: "thinking" });
       }
     } catch (e) {
+      sentTurnIds.delete(turnId);
       if (area && !useArea.getState().pending) {
         useArea.setState({ pending: area });
       }

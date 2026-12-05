@@ -730,7 +730,7 @@ impl WindowsSpeaker {
         let all: Vec<_> = SpeechSynthesizer::AllVoices().map_err(platform)?.into_iter().collect();
         let chosen = all
             .iter()
-            .find(|v| !voice_id.is_empty() && v.Id().map(|id| id.to_string() == voice_id).unwrap_or(false))
+            .find(|v| !voice_id.is_empty() && v.Id().map(|id| id == voice_id).unwrap_or(false))
             .or_else(|| all.iter().find(|v| v.Language().map(|l| l.to_string().eq_ignore_ascii_case("ru-RU")).unwrap_or(false)));
         let voice = match chosen {
             Some(v) => {

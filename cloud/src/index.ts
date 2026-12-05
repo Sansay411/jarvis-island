@@ -13,7 +13,7 @@ const SPEECHKIT_TTS = "https://tts.api.ml.yandexcloud.kz/tts/v3/utteranceSynthes
 const SPEECHKIT_STT = "https://stt.api.ml.yandexcloud.kz/stt/v3";
 const MODELS = ["deepseek-flash"];
 const MAX_OUTPUT = 8192;
-// DeepSeek Flash's advertised 1M-token context, rounded up for reservation.
+// DeepSeek Flash's advertised maximum context.
 const MAX_PROMPT_TOKENS = 1_048_576;
 const MAX_CHAT_BODY = 12 * 1024 * 1024;
 const MAX_TOOL_BODY = 64 * 1024;
@@ -155,21 +155,29 @@ async function chat(req: Request, env: Env, ctx: ExecutionContext, id: string, n
   if (size > MAX_CHAT_BODY) return fail(413, "Запрос к модели слишком большой.");
   let body: Record<string, unknown>;
   try {
-    body = await req.json();
+    const parsed = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return fail(400, "Некорректный JSON.");
+    }
+    body = { ...parsed };
   } catch {
     return fail(400, "Некорректный JSON.");
   }
   if (!MODELS.includes(String(body.model))) body.model = MODELS[0];
   const asked = Number(body.max_tokens ?? body.max_completion_tokens ?? MAX_OUTPUT);
-  const maxTokens = Math.min(Number.isFinite(asked) && asked > 0 ? asked : MAX_OUTPUT, MAX_OUTPUT);
+  const maxTokens = Number.isFinite(asked) && asked >= 1 ? Math.min(Math.floor(asked), MAX_OUTPUT) : MAX_OUTPUT;
   body.max_tokens = maxTokens;
   delete body.max_completion_tokens;
   delete body.n;
   const stream = body.stream === true;
   if (stream) body.stream_options = { include_usage: true };
 
+  const payload = JSON.stringify(body);
+  const framing = 128 + 16 * (Array.isArray(body.messages) ? body.messages.length : 0);
+  // UTF-8 bytes give a conservative estimate without a model tokenizer.
+  const promptTokens = Math.min(MAX_PROMPT_TOKENS, new TextEncoder().encode(payload).byteLength + framing);
   const p = prices(env);
-  const reserved = chatCost({ prompt_tokens: MAX_PROMPT_TOKENS, completion_tokens: Math.ceil(maxTokens) }, {
+  const reserved = chatCost({ prompt_tokens: promptTokens, completion_tokens: maxTokens }, {
     ...p, inMiss: Math.max(p.inHit, p.inMiss, 0), out: Math.max(p.out, 0),
   });
   const today = day(now);
@@ -179,7 +187,7 @@ async function chat(req: Request, env: Env, ctx: ExecutionContext, id: string, n
   const upstream = await fetch(`${DEEPSEEK}/v1/chat/completions`, {
     method: "POST",
     headers: { authorization: `Bearer ${env.DEEPSEEK_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: payload,
   });
   if (!upstream.ok) {
     await refund(env.DB, today, charges);
@@ -188,8 +196,14 @@ async function chat(req: Request, env: Env, ctx: ExecutionContext, id: string, n
     return fail(code, code === 503 ? "Jarvis Cloud временно недоступен." : `Модель ответила ошибкой ${upstream.status}.`);
   }
   const settle = async (u: TokenUsage | null) => {
+    // Without trustworthy usage, keep the estimated reservation; output may include unseen reasoning.
     if (!u || ![u.prompt_tokens, u.completion_tokens].every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) return;
-    const actual = chatCost(u, p);
+    const cached = u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens;
+    const actual = chatCost({
+      prompt_tokens: u.prompt_tokens,
+      completion_tokens: u.completion_tokens,
+      prompt_cache_hit_tokens: typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 ? cached : 0,
+    }, p);
     if (Number.isFinite(actual) && actual >= 0) {
       await adjust(env.DB, today, [["global", "usd", actual - reserved]]);
     }

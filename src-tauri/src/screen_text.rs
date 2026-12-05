@@ -6,6 +6,7 @@
 //!    mark goes around exactly those words (`find`);
 //!  * by coordinates: a guessed box is pulled onto the UI Automation element
 //!    or the recognised text lines under it (`snap`).
+//!
 //! The matching here is pure and tested; `read` captures and recognises.
 
 use crate::error::AppResult;

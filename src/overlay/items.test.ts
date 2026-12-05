@@ -7,7 +7,8 @@ describe("overlay items", () => {
     expect(itemLifetimeMs({ kind: "arrow", to: { x: 1, y: 1 }, seconds: 2.5 })).toBe(2500);
     expect(itemLifetimeMs({ kind: "ring", x: 0, y: 0, w: 10, h: 10, persistent: true })).toBeNull();
     expect(itemLifetimeMs({ kind: "caption", text: "a", seconds: 0 })).toBeNull();
-    expect(itemLifetimeMs({ kind: "card", id: "c", spec: { title: "Карточка", blocks: [] } })).toBeNull();
+    expect(itemLifetimeMs({ kind: "card", id: "c", spec: { title: "Карточка", blocks: [] } })).toBe(90000);
+    expect(itemLifetimeMs({ kind: "card", id: "c", seconds: 2.5, spec: { title: "Карточка", blocks: [] } })).toBe(2500);
   });
 
   it("replaces, updates by id and appends", () => {
@@ -27,5 +28,6 @@ describe("overlay items", () => {
     const kept = wrapItem({ kind: "card", id: "c", spec: { title: "Карточка", blocks: [] } }, 1000);
     expect(liveItems([timed, kept], 1500)).toHaveLength(2);
     expect(liveItems([timed, kept], 2000)).toEqual([kept]);
+    expect(liveItems([timed, kept], 91000)).toEqual([]);
   });
 });

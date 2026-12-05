@@ -111,13 +111,14 @@ try {
   check("clipboard history: model saw the result", /^Проверил: (Записей из истории буфера|История буфера пуста)/.test(text(final)), text(final));
 
   // Request shape sent to the provider.
-  const reqs = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const reqs = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    .filter((q) => q.url.endsWith("/chat/completions"));
   check("single tool: zero network requests", reqs.every((q) => q.body.messages.filter((m) => m.role === "user").at(-1)?.content !== "какая сейчас громкость"), "");
   const first = reqs[0].body;
   check("request: streaming + tools", first.stream === true && Array.isArray(first.tools) && first.tools.length >= 20, `${first.tools?.length} tools`);
   // The context block rides on the user's turn (the system prompt stays stable).
   const lastUser = String(first.messages.filter((m) => m.role === "user").at(-1)?.content ?? "");
-  check("request: system prompt, context on the user turn", first.messages[0].role === "system" && lastUser.includes("[Контекст запроса]") && lastUser.includes("Foreground window"), "");
+  check("request: system prompt, context on the user turn", first.messages[0].role === "system" && lastUser.includes("[Контекст запроса]\n- Local time:"), "");
   check("request: no auth header for keyless preset", reqs.every((q) => q.auth === null), "");
 } catch (e) {
   results.push({ name: "harness", ok: false, detail: String(e) });

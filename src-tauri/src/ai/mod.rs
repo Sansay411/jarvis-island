@@ -72,6 +72,11 @@ pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, requi
 /// presets that need no key, so switching providers (or pointing at a local
 /// server) can't leak it elsewhere.
 pub fn client_from_settings(s: &Settings, store: &Store) -> AppResult<OpenAiCompatible> {
+    if s.provider.preset == "auto" {
+        let key = gemini::key();
+        let preset = settings::preset(auto_preset(key.is_some()));
+        return Ok(OpenAiCompatible::new(preset.base_url.into(), key, preset.default_model.into(), false, s.provider.temperature));
+    }
     let preset = settings::preset(&s.provider.preset);
     let base_url = s.provider.effective_base_url();
     if base_url.is_empty() {
@@ -98,6 +103,14 @@ pub fn client_from_settings(s: &Settings, store: &Store) -> AppResult<OpenAiComp
     Ok(OpenAiCompatible::new(base_url, key, s.provider.model.trim().to_string(), preset.dashscope, s.provider.temperature))
 }
 
+fn auto_preset(has_gemini_key: bool) -> &'static str {
+    if has_gemini_key { "gemini" } else { "jarvis-cloud" }
+}
+
+pub fn use_auto_provider(s: &mut Settings) {
+    s.provider = settings::ProviderSettings { temperature: s.provider.temperature, ..Default::default() };
+}
+
 /// Whether a failed request means the model can't serve right now (limit,
 /// key, balance, provider down, model gone), so a backup model should take
 /// the step. Cancels and request problems a backup wouldn't fix are not.
@@ -106,7 +119,7 @@ pub fn unavailable(e: &AppError) -> bool {
         AppError::RateLimited(_) | AppError::Network(_) | AppError::Timeout(_) => true,
         AppError::Provider(m) => {
             let m = m.to_lowercase();
-            ["ключ", "временно", "средств", "лимит", "не найдены", "недоступ", "high demand", "quota", "exhausted", "overloaded"]
+            ["ключ", "временно", "средств", "лимит", "не найдены", "недоступ", "high demand", "quota", "exhausted", "overloaded", "429", "rate limit"]
                 .iter()
                 .any(|k| m.contains(k))
         }
@@ -114,11 +127,35 @@ pub fn unavailable(e: &AppError) -> bool {
     }
 }
 
+pub(crate) fn can_fallback(s: &Settings, client: &OpenAiCompatible, error: &AppError) -> bool {
+    unavailable(error)
+        || (s.provider.preset == "auto" && gemini::is_gemini_url(&client.base_url)
+            && matches!(error, AppError::Provider(_) | AppError::Unsupported(_)))
+}
+
+pub(crate) fn gemini_vision_client(active: &OpenAiCompatible, vision_model: &str) -> Option<OpenAiCompatible> {
+    gemini::is_gemini_url(&active.base_url).then(|| {
+        if vision_model.is_empty() { active.clone() } else { active.with_model(vision_model) }
+    })
+}
+
+pub(crate) fn vision_model(settings: &Settings) -> &str {
+    if settings.provider.preset == "auto" { "" } else { settings.provider.vision_model.trim() }
+}
+
 /// Clients for the backup models in `s.provider.fallbacks`, in order:
 /// each built like the main one (so keys stay bound to their origins),
 /// skipping the ones that can't be built and the main model itself.
 pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible) -> Vec<(String, OpenAiCompatible)> {
     let mut out: Vec<(String, OpenAiCompatible)> = Vec::new();
+    if s.provider.preset == "auto" {
+        let cloud = settings::preset("jarvis-cloud");
+        if primary.base_url != cloud.base_url {
+            let client = OpenAiCompatible::new(cloud.base_url.into(), None, cloud.default_model.into(), false, s.provider.temperature);
+            out.push(("Jarvis Cloud".into(), client));
+        }
+        return out;
+    }
     for fb in s.provider.fallbacks.iter().take(3) {
         let preset = settings::preset(&fb.preset);
         if preset.id != fb.preset {
@@ -147,6 +184,42 @@ pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible)
 #[cfg(test)]
 mod tests {
     use super::origin_of;
+
+    #[test]
+    fn auto_uses_gemini_only_with_its_key() {
+        assert_eq!(super::auto_preset(true), "gemini");
+        assert_eq!(super::auto_preset(false), "jarvis-cloud");
+        let store = crate::store::Store::in_memory().unwrap();
+        let settings = crate::store::settings::Settings::default();
+        let primary = super::OpenAiCompatible::new(super::gemini::OPENAI_BASE.into(), None, "gemini-3.1-flash-lite".into(), false, 0.3);
+        let backups = super::fallback_clients(&settings, &store, &primary);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].1.base_url, crate::cloud::API);
+        assert!(super::fallback_clients(&settings, &store, &backups[0].1).is_empty());
+        let bad_schema = crate::error::AppError::Provider("Запрос отклонён (HTTP 400): invalid schema".into());
+        assert!(super::can_fallback(&settings, &primary, &bad_schema));
+        assert!(!super::can_fallback(&settings, &backups[0].1, &bad_schema));
+        assert!(!super::can_fallback(&settings, &primary, &crate::error::AppError::Cancelled));
+    }
+
+    #[test]
+    fn auto_ignores_a_stored_vision_model_override() {
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.vision_model = " qwen-vl ".into();
+        assert_eq!(super::vision_model(&settings), "");
+        settings.provider.preset = "ollama".into();
+        assert_eq!(super::vision_model(&settings), "qwen-vl");
+    }
+
+    #[test]
+    fn crop_analysis_only_uses_the_active_gemini_client() {
+        let client = |base: &str| super::OpenAiCompatible::new(base.into(), None, "default".into(), false, 0.3);
+        assert!(super::gemini_vision_client(&client("http://localhost:11434/v1"), "local-vision").is_none());
+        assert!(super::gemini_vision_client(&client(crate::cloud::API), "").is_none());
+        let gemini = client(super::gemini::OPENAI_BASE);
+        assert_eq!(super::gemini_vision_client(&gemini, "").unwrap().model, "default");
+        assert_eq!(super::gemini_vision_client(&gemini, "other").unwrap().model, "other");
+    }
 
     #[test]
     fn unavailable_errors_switch_to_a_backup() {

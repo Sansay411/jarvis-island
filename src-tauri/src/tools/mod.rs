@@ -93,12 +93,19 @@ impl ToolOutput {
 }
 
 #[derive(Clone)]
+pub(crate) enum ToolVision {
+    Unsupported,
+    Gemini(Box<crate::ai::OpenAiCompatible>),
+}
+
+#[derive(Clone)]
 pub struct ToolCtx {
     pub app: AppHandle,
     pub cancel: CancellationToken,
     pub task_id: String,
     /// Paths the user attached to the current conversation turn.
     pub attachments: Arc<Vec<String>>,
+    pub(crate) vision: Option<ToolVision>,
     /// Streams progress lines (e.g. process output) to the UI.
     pub progress: crate::platform::supervisor::LineSink,
 }

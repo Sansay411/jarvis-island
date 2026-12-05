@@ -28,7 +28,7 @@ use crate::ai::{self, OpenAiCompatible};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::settings::Settings;
-use crate::tools::{Registry, Risk, ToolCtx, ToolOutput};
+use crate::tools::{Registry, Risk, ToolCtx, ToolOutput, ToolVision};
 use events::{AgentEvent, EVT_AGENT};
 
 /// Messages of history sent to the model (older ones stay in SQLite).
@@ -385,6 +385,17 @@ impl Agent {
         &self.registry
     }
 
+    pub(crate) fn fallback_notice(&self, provider: &str) {
+        self.emit(AgentEvent::Notice { text: format!("Переключаюсь на {provider}."), tone: "warn" });
+    }
+
+    pub(crate) fn text_only_voice_notice(&self) {
+        self.emit(AgentEvent::Notice {
+            text: "Gemini Live сейчас недоступен. Продолжайте в чате. Чтобы сохранить голосовой режим при сбоях, можно скачать модели распознавания в Настройках → Голос.".into(),
+            tone: "warn",
+        });
+    }
+
     fn warn_once(&self, base_url: &str, model: &str, text: String) {
         let key = (base_url.trim().trim_end_matches('/').to_lowercase(), model.trim().to_string());
         if self.inner.lock().warned_models.insert(key) {
@@ -578,9 +589,13 @@ impl Agent {
     /// `deltas` for speech as it is generated. Resolves with the final answer.
     /// `heard`: how sure the pipeline is that the words were for JARVIS; when
     /// unsure, the reply may be `SILENT`.
-    pub async fn voice_turn(self: &Arc<Self>, text: String, deltas: mpsc::UnboundedSender<String>, heard: Heard) -> AppResult<String> {
+    pub async fn voice_turn(self: &Arc<Self>, text: String, deltas: mpsc::UnboundedSender<String>, heard: Heard, gemini_fallback: bool) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true)?;
+        let mut settings = self.state().store.settings();
+        if gemini_fallback {
+            ai::use_auto_provider(&mut settings);
+        }
+        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings, None)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -622,7 +637,7 @@ impl Agent {
             Some(t) => self.effective_risk(&turn, &scope, &t.name, t.risk, &args).await,
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
-        match self.execute_one(&turn, &call, args, scope, risk).await {
+        match self.execute_one(&turn, &call, args, scope, risk, None).await {
             Ok(out) => truncate_chars(&json!({ "ok": out.ok, "summary": out.summary, "data": out.data }).to_string(), 6000),
             Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
         }
@@ -653,8 +668,14 @@ impl Agent {
         }
     }
 
-    pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>) -> AppResult<SendResult> {
-        self.start_turn(text, attachments, None, false, None, None, Heard::Addressed, true)
+    pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
+        self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id)
+    }
+
+    pub(crate) fn continue_voice_in_text(self: &Arc<Self>, text: String) -> AppResult<SendResult> {
+        let mut settings = self.state().store.settings();
+        ai::use_auto_provider(&mut settings);
+        self.start_turn_with_settings(text, Vec::new(), None, false, None, None, Heard::Addressed, true, settings, None)
     }
 
     /// A request from another program (`jarvis.exe --ask`). Anyone on this
@@ -682,6 +703,23 @@ impl Agent {
         heard: Heard,
         consume_area: bool,
     ) -> AppResult<SendResult> {
+        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings(), None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_turn_with_settings(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<String>,
+        waiter: Option<oneshot::Sender<AppResult<String>>>,
+        voice: bool,
+        deltas: Option<mpsc::UnboundedSender<String>>,
+        autonomy_override: Option<bool>,
+        heard: Heard,
+        consume_area: bool,
+        mut settings: Settings,
+        turn_id: Option<uuid::Uuid>,
+    ) -> AppResult<SendResult> {
         let mut text = text.trim().to_string();
         let area_mgr = self.app.try_state::<Arc<crate::area::AreaManager>>();
         let has_pending_area = consume_area && !heard.may_be_silent() && area_mgr.as_ref().is_some_and(|m| m.has_pending());
@@ -692,7 +730,6 @@ impl Agent {
                 return Err(AppError::invalid("Пустое сообщение"));
             }
         }
-        let mut settings = self.state().store.settings();
         if let Some(full) = autonomy_override {
             settings.agent.full_control = full;
         }
@@ -723,7 +760,7 @@ impl Agent {
                 return Err(AppError::invalid("Джарвис уже выполняет задачу — дождитесь или остановите её"));
             }
             let t = Turn {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: turn_id.unwrap_or_else(uuid::Uuid::new_v4).to_string(),
                 cancel: CancellationToken::new(),
                 attachments: Arc::new(attachments),
                 area,
@@ -1011,7 +1048,7 @@ impl Agent {
         }
         let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra, turn.voice);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
-        let vision_model = turn.settings.provider.vision_model.trim().to_string();
+        let vision_model = ai::vision_model(&turn.settings);
         let persist = turn.settings.privacy.store_history;
         // The request as said, and calls that failed on earlier steps: a retry
         // that works under another name teaches an alias (`learn_from`).
@@ -1041,7 +1078,7 @@ impl Agent {
                         request.tool_calls.push(call.clone());
                         self.push_history(conversation_id, request, None, None, persist);
                         self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
-                        let results = self.execute_calls(turn, &[call]).await?;
+                        let results = self.execute_calls(turn, &[call], None).await?;
                         self.learn_from(turn, &text, &mut failed, &results);
                         for (call, result) in results {
                             let title = self.title_for(&call);
@@ -1094,7 +1131,7 @@ impl Agent {
                 home: home.as_ref(),
                 voice: turn.voice,
             });
-            if names.iter().any(|n| *n == "brain_search") {
+            if names.contains(&"brain_search") {
                 system.push_str(&crate::brain::prompt_block(&turn.settings));
             }
             system
@@ -1104,8 +1141,9 @@ impl Agent {
         let mut guard = loop_guard::LoopGuard::default();
         let mut stuck = false;
 
+        let mut has_explanation_crop = false;
         loop {
-            if *steps >= max_steps + 1 {
+            if *steps > max_steps {
                 return Err(AppError::internal(format!(
                     "Остановился после {} шагов, чтобы не зациклиться. Уточните задачу или разбейте её на части.",
                     steps
@@ -1142,7 +1180,7 @@ impl Agent {
                 return Ok(false);
             }
             let vision_no_tools = if use_vision && !on_backup {
-                self.probe_local_model(&turn.settings.provider.preset, &client.base_url, &vision_model)
+                self.probe_local_model(&turn.settings.provider.preset, &client.base_url, vision_model)
                     .await
                     .is_some_and(|p| p.tools == ai::probe::Capability::No)
             } else {
@@ -1157,7 +1195,7 @@ impl Agent {
                 Some(2560)
             };
             let completion = loop {
-                let model = if use_vision && !on_backup { client.with_model(&vision_model) } else { client.clone() };
+                let model = if use_vision && !on_backup { client.with_model(vision_model) } else { client.clone() };
                 let turn_id = turn.id.clone();
                 let app = self.app.clone();
                 let deltas = turn.deltas.clone();
@@ -1189,6 +1227,27 @@ impl Agent {
                     .await;
                 match res {
                     Ok(c) => break c,
+                    Err(AppError::Unsupported(_)) if has_images && has_explanation_crop
+                        && !ai::gemini::is_gemini_url(&model.base_url) =>
+                    {
+                        let hint = crate::tools::screen::EXPLANATION_VISION_HINT;
+                        if let Some(tx) = &turn.deltas {
+                            let _ = tx.send(hint.into());
+                        }
+                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: hint.into() });
+                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, hint), None, None, persist);
+                        return Ok(false);
+                    }
+                    Err(e) if ai::can_fallback(&turn.settings, &model, &e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
+                        let queue = backups.get_or_insert_with(|| {
+                            ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
+                        });
+                        let Some((label, next)) = queue.next() else { return Err(e) };
+                        tracing::warn!(from = %model.model, to = %next.model, "model failed, switching to backup: {e}");
+                        self.fallback_notice(&label);
+                        client = next;
+                        on_backup = true;
+                    }
                     Err(AppError::Provider(msg)) if has_images && msg.to_lowercase().contains("vision") || has_images && msg.to_lowercase().contains("image") => {
                         return Err(AppError::Provider(format!(
                             "Модель «{}» не принимает изображения. Выберите модель с картинками или заполните поле «Модель для экрана» в Настройках → «Модель».",
@@ -1200,16 +1259,6 @@ impl Agent {
                             "Модель «{}» не поддерживает вызов инструментов — выберите модель с поддержкой tools в Настройках → «Модель».",
                             model.model
                         )));
-                    }
-                    Err(e) if ai::unavailable(&e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
-                        let queue = backups.get_or_insert_with(|| {
-                            ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
-                        });
-                        let Some((label, next)) = queue.next() else { return Err(e) };
-                        tracing::warn!(from = %model.model, to = %next.model, "model unavailable, switching to backup: {e}");
-                        self.emit(AgentEvent::Notice { text: format!("{e} Переключаюсь на запасную модель — {label}."), tone: "warn" });
-                        client = next;
-                        on_backup = true;
                     }
                     Err(e) => return Err(e),
                 }
@@ -1231,7 +1280,21 @@ impl Agent {
             }
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
 
-            let results = self.execute_calls(turn, &calls).await?;
+            let vision = if let Some(gemini) = ai::gemini_vision_client(&client, if on_backup { "" } else { vision_model }) {
+                Some(ToolVision::Gemini(Box::new(gemini)))
+            } else if !on_backup && calls.iter().any(|call| call.name == "screen_capture") {
+                let no_vision = if vision_model.is_empty() {
+                    local_probe.as_ref().is_some_and(|p| p.vision == ai::probe::Capability::No)
+                } else {
+                    self.probe_local_model(&turn.settings.provider.preset, &client.base_url, vision_model)
+                        .await
+                        .is_some_and(|p| p.vision == ai::probe::Capability::No)
+                };
+                no_vision.then_some(ToolVision::Unsupported)
+            } else {
+                None
+            };
+            let results = self.execute_calls(turn, &calls, vision.as_ref()).await?;
             self.learn_from(turn, &request, &mut failed, &results);
             let mut images = Vec::new();
             let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
@@ -1253,6 +1316,12 @@ impl Agent {
                     .then_some("Повторный одинаковый вызов: смени подход, параметры или инструмент.");
                 let (content, title, ok) = match res {
                     Ok(out) => {
+                        if !out.images.is_empty()
+                            && call.name == "screen_capture"
+                            && serde_json::from_str::<Value>(&call.arguments).is_ok_and(|args| args["explanation_question"].is_string())
+                        {
+                            has_explanation_crop = true;
+                        }
                         images.extend(out.images.iter().cloned().map(|u| (call.name.clone(), u)));
                         let mut body = json!({ "ok": out.ok, "summary": out.summary, "data": out.data });
                         if let Some(note) = loop_note {
@@ -1334,15 +1403,19 @@ impl Agent {
         messages.push(ChatMessage::text(Role::System, prompt::smalltalk_system_prompt(&turn.settings, turn.voice)));
         messages.extend(tail);
 
-        let turn_id = turn.id.clone();
-        let app = self.app.clone();
-        let deltas = turn.deltas.clone();
-        let completion = client
-            .complete(&messages, &[], &turn.cancel, Some(220), move |d| match d {
+        let mut backups = None;
+        let mut active = client.clone();
+        let completion = loop {
+            let turn_id = turn.id.clone();
+            let app = self.app.clone();
+            let deltas = turn.deltas.clone();
+            let mut produced = false;
+            let result = active.complete(&messages, &[], &turn.cancel, Some(220), |d| match d {
                 StreamDelta::Text(t) => {
                     if t.is_empty() {
                         return;
                     }
+                    produced = true;
                     if let Some(tx) = &deltas {
                         let _ = tx.send(t.clone());
                     }
@@ -1353,7 +1426,19 @@ impl Agent {
                 }
                 StreamDelta::ToolCallStarted { .. } => {}
             })
-            .await?;
+            .await;
+            match result {
+                Ok(completion) => break completion,
+                Err(error) if !produced && !turn.cancel.is_cancelled() && ai::can_fallback(&turn.settings, &active, &error) => {
+                    let queue = backups.get_or_insert_with(|| ai::fallback_clients(&turn.settings, &self.state().store, client).into_iter());
+                    let Some((label, next)) = queue.next() else { return Err(error) };
+                    tracing::warn!(from = %active.model, to = %next.model, "smalltalk model failed, switching to backup: {error}");
+                    self.fallback_notice(&label);
+                    active = next;
+                }
+                Err(error) => return Err(error),
+            }
+        };
 
         self.push_history(conversation_id, completion.message, None, None, turn.settings.privacy.store_history);
         Ok(false)
@@ -1477,7 +1562,7 @@ impl Agent {
         }
     }
 
-    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall]) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
+    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], vision: Option<&ToolVision>) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
         // Parse and assess everything first.
         let mut prepared = Vec::new();
         for call in calls {
@@ -1523,7 +1608,7 @@ impl Agent {
                 if wave.len() == 1 {
                     let (call, args, risk, _) = wave.pop().unwrap();
                     let (a, scope) = args.unwrap();
-                    let res = self.execute_one(turn, &call, a, scope, risk).await;
+                    let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
                     if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
                         return Err(AppError::Cancelled);
                     }
@@ -1531,7 +1616,7 @@ impl Agent {
                 } else {
                     let futs = wave.into_iter().map(|(call, args, risk, _)| async move {
                         let (a, scope) = args.unwrap();
-                        let res = self.execute_one(turn, &call, a, scope, risk).await;
+                        let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
                         (call, res)
                     });
                     let wave_out = futures_util::future::join_all(futs).await;
@@ -1543,7 +1628,7 @@ impl Agent {
             } else {
                 let (call, args, risk, _) = iter.next().unwrap();
                 let res = match args {
-                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk).await,
+                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk, vision).await,
                     Err(e) => Err(e),
                 };
                 if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
@@ -1642,7 +1727,7 @@ impl Agent {
         Ok(approved)
     }
 
-    async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk) -> AppResult<ToolOutput> {
+    async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk, vision: Option<&ToolVision>) -> AppResult<ToolOutput> {
         let Some(tool) = self.registry.describe(&call.name, &args) else {
             return Err(AppError::not_found(format!("Инструмента «{}» нет. Доступные: {}", call.name, self.registry.names().join(", "))));
         };
@@ -1692,6 +1777,7 @@ impl Agent {
             cancel: turn.cancel.clone(),
             task_id: turn.id.clone(),
             attachments: turn.attachments.clone(),
+            vision: vision.cloned(),
             progress: Arc::new(move |line: &str| {
                 let _ = app.emit(
                     EVT_AGENT,

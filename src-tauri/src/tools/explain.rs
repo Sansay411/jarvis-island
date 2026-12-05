@@ -18,6 +18,7 @@ static NEXT_CARD: AtomicU64 = AtomicU64::new(1);
 /// - `{ snapshot_id, element_id }` (UI Automation element from `ui_inspect`)
 /// - `{ x, y, w?, h?, space: "image", capture_id? }` (screenshot pixels from `screen_capture`)
 /// - `{ x, y, w?, h?, space?: "screen" }` (physical screen pixels)
+///
 /// Returns `(Option<AnchorRect>, Option<String>)` where the second value is a
 /// non-fatal warning when the anchor reference was stale or incomplete.
 fn resolve_anchor(raw: Option<&Value>) -> (Option<AnchorRect>, Option<String>) {

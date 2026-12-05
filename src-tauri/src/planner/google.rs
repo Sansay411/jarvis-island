@@ -58,6 +58,8 @@ struct RunState {
     connect: Option<CancellationToken>,
 }
 
+type LocalEventRow = (String, String, i64, String, String, String, String, String, i64, String, String, i64);
+
 #[derive(Default)]
 pub struct Google {
     access: Mutex<Option<(String, Instant)>>,
@@ -676,7 +678,7 @@ pub fn apply_remote(planner: &Planner, remote: &[Remote], from: &str, to: &str) 
         let mut seen = HashSet::new();
         for r in remote {
             seen.insert(r.google_id.clone());
-            let local: Option<(String, String, i64, String, String, String, String, String, i64, String, String, i64)> = tx
+            let local: Option<LocalEventRow> = tx
                 .query_row(
                     "SELECT id, sync_state, deleted, title, notes, location, start_at, end_at, all_day, color, category, done FROM planner_events WHERE google_id = ?1",
                     params![r.google_id],
@@ -834,10 +836,10 @@ mod tests {
         assert_eq!(p.get(&local.id).unwrap().title, "Встреча с Аней");
 
         // Deleted in Google (g2 missing from the window): deleted here.
-        apply_remote(&p, &[r1.clone()], "2026-11-01", "2026-12-31").unwrap();
+        apply_remote(&p, std::slice::from_ref(&r1), "2026-11-01", "2026-12-31").unwrap();
         assert!(p.list("2026-11-24", "2026-11-25").unwrap().is_empty());
         // Outside the window nothing is touched.
-        apply_remote(&p, &[r2.clone()], "2026-11-01", "2026-12-31").unwrap();
+        apply_remote(&p, std::slice::from_ref(&r2), "2026-11-01", "2026-12-31").unwrap();
         apply_remote(&p, &[], "2027-01-01", "2027-02-01").unwrap();
         assert_eq!(p.list("2026-11-24", "2026-11-25").unwrap().len(), 1);
     }

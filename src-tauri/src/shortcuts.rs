@@ -80,22 +80,6 @@ pub fn emit_command(app: &AppHandle, action: &str) {
     if let Some(action) = action { dispatch(app, action); }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cold_launch_commands_are_delivered_once_when_listeners_exist() {
-        let mut queue = StartupQueue::default();
-        assert!(queue.submit(LaunchAction::Command("open-workspace".into())).is_none());
-        assert!(queue.submit(LaunchAction::Cli(vec!["--settings".into()])).is_none());
-        let pending = queue.ready();
-        assert!(matches!(&pending[0], LaunchAction::Command(s) if s == "open-workspace"));
-        assert!(matches!(&pending[1], LaunchAction::Cli(args) if args == &["--settings"]));
-        assert!(queue.ready().is_empty());
-        assert!(queue.submit(LaunchAction::Command("toggle-workspace".into())).is_some());
-    }
-}
-
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, shortcut, event| {
@@ -179,4 +163,20 @@ pub fn apply(app: &AppHandle, cfg: &ShortcutSettings) -> Vec<String> {
 
 pub fn problems() -> Vec<String> {
     PROBLEMS.lock().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cold_launch_commands_are_delivered_once_when_listeners_exist() {
+        let mut queue = StartupQueue::default();
+        assert!(queue.submit(LaunchAction::Command("open-workspace".into())).is_none());
+        assert!(queue.submit(LaunchAction::Cli(vec!["--settings".into()])).is_none());
+        let pending = queue.ready();
+        assert!(matches!(&pending[0], LaunchAction::Command(s) if s == "open-workspace"));
+        assert!(matches!(&pending[1], LaunchAction::Cli(args) if args == &["--settings"]));
+        assert!(queue.ready().is_empty());
+        assert!(queue.submit(LaunchAction::Command("toggle-workspace".into())).is_some());
+    }
 }

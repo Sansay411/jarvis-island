@@ -174,7 +174,7 @@ fn score_term(term: &str, entry: &CatalogEntry) -> u32 {
         if term_len >= 2 && cand.starts_with(term) {
             best = best.max(92);
         }
-        for word in cand.split(|c: char| c == ' ' || c == '-' || c == '_') {
+        for word in cand.split([' ', '-', '_']) {
             if word.is_empty() {
                 continue;
             }

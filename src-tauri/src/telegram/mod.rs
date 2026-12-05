@@ -257,7 +257,7 @@ pub fn parse_add(text: &str, today: NaiveDate) -> (NaiveDate, Option<NaiveTime>,
             } else {
                 rest.push(words[i]);
             }
-        } else if let Some(d) = NaiveDate::parse_from_str(&format!("{w}.{}", today.year()), "%d.%m.%Y").ok() {
+        } else if let Ok(d) = NaiveDate::parse_from_str(&format!("{w}.{}", today.year()), "%d.%m.%Y") {
             date = if d < today { d.with_year(today.year() + 1).unwrap_or(d) } else { d };
         } else if w != "в" || next.as_deref().and_then(|n| NaiveTime::parse_from_str(n, "%H:%M").ok()).is_none() {
             rest.push(words[i]);

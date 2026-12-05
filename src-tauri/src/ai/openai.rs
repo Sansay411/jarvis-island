@@ -207,6 +207,21 @@ fn retryable(e: &AppError) -> bool {
     }
 }
 
+fn cloud_chat_auth_error(status: reqwest::StatusCode, body: &str) -> Option<(AppError, bool)> {
+    if !matches!(status.as_u16(), 401 | 403) {
+        return None;
+    }
+    let device_token_rejected = status.as_u16() == 401
+        && serde_json::from_str::<Value>(body)
+            .is_ok_and(|error| error.pointer("/error/code").and_then(Value::as_str) == Some("jarvis_token"));
+    let message = if device_token_rejected {
+        "Jarvis Cloud временно не принял токен устройства".into()
+    } else {
+        format!("Модель Jarvis Cloud недоступна: запрос не прошёл авторизацию (HTTP {}).", status.as_u16())
+    };
+    Some((AppError::Provider(message), device_token_rejected))
+}
+
 fn compact_text(s: &str, max_chars: usize) -> String {
     let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max_chars {
@@ -231,6 +246,12 @@ fn compact_schema(v: &Value, is_explain_card: bool) -> Value {
                     continue;
                 }
                 if k == "required" && val.as_array().is_some_and(Vec::is_empty) {
+                    continue;
+                }
+                if let Some(properties) = val.as_object().filter(|_| k == "properties") {
+                    out.insert(k.clone(), Value::Object(properties.iter().map(|(name, schema)| {
+                        (name.clone(), compact_schema(schema, is_explain_card))
+                    }).collect()));
                     continue;
                 }
                 if k == "description" {
@@ -375,7 +396,14 @@ impl OpenAiCompatible {
             "temperature": self.temperature,
         });
         if !tools.is_empty() {
-            body["tools"] = Value::Array(tool_wire_json(tools));
+            let mut wired = tool_wire_json(tools);
+            if super::gemini::is_gemini_url(&self.base_url) {
+                for tool in &mut wired {
+                    let params = &mut tool["function"]["parameters"];
+                    *params = super::gemini::sanitize_tool_schema(params);
+                }
+            }
+            body["tools"] = Value::Array(wired);
             // Qwen does not support tool_choice "required"; "auto" is the default.
             body["parallel_tool_calls"] = Value::Bool(true);
         }
@@ -493,10 +521,6 @@ impl OpenAiCompatible {
             }
             return Err(AppError::RateLimited(secs.clamp(1, 120)));
         }
-        if status.as_u16() == 401 && self.is_cloud() {
-            crate::cloud::forget_token();
-            return Err(AppError::Provider("Jarvis Cloud временно не принял токен устройства, получаю новый".into()));
-        }
         if !status.is_success() {
             // The error body is only for the message: read at most 64 KB and
             // never wait on it longer than 15 seconds or past a cancel.
@@ -514,7 +538,16 @@ impl OpenAiCompatible {
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
                 _ = tokio::time::timeout(Duration::from_secs(15), read) => {}
             }
-            return Err(error_from_response(status, &String::from_utf8_lossy(&body), &self.model));
+            let body = String::from_utf8_lossy(&body);
+            if self.is_cloud() {
+                if let Some((error, device_token_rejected)) = cloud_chat_auth_error(status, &body) {
+                    if device_token_rejected {
+                        crate::cloud::forget_token();
+                    }
+                    return Err(error);
+                }
+            }
+            return Err(error_from_response(status, &body, &self.model));
         }
 
         let mut stream = resp.bytes_stream().eventsource();
@@ -645,7 +678,8 @@ impl OpenAiCompatible {
             .collect();
 
         if let Some(u) = &usage {
-            let hit_pct = if u.prompt_tokens > 0 { (u.cached_tokens * 100) / u.prompt_tokens } else { 0 };
+            let hit_pct = (u.prompt_tokens > 0).then(|| u.cached_tokens * 100)
+                .and_then(|cached| cached.checked_div(u.prompt_tokens)).unwrap_or(0);
             tracing::info!(
                 model = %self.model,
                 prompt = u.prompt_tokens,
@@ -859,6 +893,41 @@ mod tests {
     }
 
     #[test]
+    fn cloud_chat_refreshes_only_explicit_device_token_refusals() {
+        let (error, refresh) = cloud_chat_auth_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":{"code":"jarvis_token"}}"#,
+        ).unwrap();
+        assert!(refresh);
+        assert!(retryable(&error));
+
+        let store = crate::store::Store::in_memory().unwrap();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.preset = "jarvis-cloud".into();
+        settings.provider.fallbacks = vec![crate::store::settings::FallbackModel {
+            preset: "ollama".into(),
+            model: "local-backup".into(),
+        }];
+        let active = crate::ai::client_from_settings(&settings, &store).unwrap();
+        let backups = crate::ai::fallback_clients(&settings, &store, &active);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].1.model, "local-backup");
+
+        for (status, body) in [
+            (reqwest::StatusCode::UNAUTHORIZED, r#"{"error":{"code":"jarvis_error","message":"Модель ответила ошибкой 401."}}"#),
+            (reqwest::StatusCode::FORBIDDEN, r#"{"error":{"code":"jarvis_error"}}"#),
+            (reqwest::StatusCode::UNAUTHORIZED, ""),
+        ] {
+            let (error, refresh) = cloud_chat_auth_error(status, body).unwrap();
+            assert!(!refresh);
+            assert!(!retryable(&error));
+            assert!(crate::ai::can_fallback(&settings, &active, &error));
+            assert!(error.to_string().contains("запрос не прошёл авторизацию"));
+        }
+        assert!(cloud_chat_auth_error(reqwest::StatusCode::BAD_REQUEST, "").is_none());
+    }
+
+    #[test]
     fn errors_are_user_readable_and_keyless() {
         let e = error_from_response(reqwest::StatusCode::UNAUTHORIZED, "{\"error\":{\"message\":\"Incorrect API key sk-123\"}}", "m");
         assert!(!e.to_string().contains("sk-123"));
@@ -871,6 +940,37 @@ mod tests {
         );
         assert!(matches!(e, AppError::Unsupported(_)));
         assert!(e.to_string().contains("Модель для изображений"));
+    }
+
+    #[test]
+    fn gemini_wire_schema_keeps_registered_required_properties() {
+        fn required_paths(schema: &Value, path: &str) -> Vec<String> {
+            let mut paths = Vec::new();
+            if let Some(required) = schema["required"].as_array() {
+                for name in required.iter().map(|name| name.as_str().unwrap()) {
+                    assert!(schema["properties"].get(name).is_some(), "{path}: missing {name}");
+                    paths.push(format!("{path}.{name}"));
+                }
+            }
+            if let Some(properties) = schema["properties"].as_object() {
+                for (name, child) in properties {
+                    paths.extend(required_paths(child, &format!("{path}.{name}")));
+                }
+            }
+            if let Some(child) = schema.get("items") {
+                paths.extend(required_paths(child, &format!("{path}[]")));
+            }
+            paths
+        }
+        let specs = crate::tools::builtin_specs();
+        let client = OpenAiCompatible::new(super::super::gemini::OPENAI_BASE.into(), None, "gemini-3.1-flash-lite".into(), false, 0.3);
+        let body = client.body(&[], &specs, None);
+        for (spec, wired) in specs.iter().zip(body["tools"].as_array().unwrap()) {
+            assert_eq!(required_paths(&spec.parameters, &spec.name), required_paths(&wired["function"]["parameters"], &spec.name));
+        }
+        assert!(body["tools"].as_array().unwrap().iter().any(|wire| {
+            wire["function"]["name"] == "explain_card" && wire["function"]["parameters"]["properties"]["title"]["type"] == "string"
+        }));
     }
 
     #[test]

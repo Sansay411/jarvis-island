@@ -70,6 +70,18 @@ pub const EVT_MODEL: &str = "voice:model";
 pub const EVT_TTS_STATE: &str = "tts:state";
 pub const EVT_TTS_REQUEST: &str = "tts:request";
 
+fn use_gemini_live(engine: &str, has_key: bool) -> bool {
+    engine == gemini_live::ENGINE || engine == "auto" && has_key
+}
+
+fn local_speech_ready(installed: impl Fn(&str) -> bool) -> bool {
+    ["gigaam-v3", "silero-vad"].into_iter().all(installed)
+}
+
+fn has_local_speech_models() -> bool {
+    local_speech_ready(|id| models::asset(id).is_some_and(|asset| asset.installed()))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsSpeakOutcome {
@@ -309,6 +321,9 @@ fn relaunch(app: &AppHandle) {
 
 const TTS_AUDIO_IDLE_KEEP: Duration = Duration::from_secs(90);
 
+type StandaloneAudio = (String, Instant, Arc<AudioOutput>);
+type StandaloneAudioSlot = Arc<Mutex<Option<StandaloneAudio>>>;
+
 pub struct VoiceManager {
     app: AppHandle,
     session: Mutex<Option<Session>>,
@@ -316,6 +331,7 @@ pub struct VoiceManager {
     awake: std::sync::atomic::AtomicBool,
     state: Mutex<VoiceState>,
     pub metrics: Mutex<VoiceMetrics>,
+    pub(crate) gemini_usage: Mutex<Option<gemini_live::Usage>>,
     stt: Arc<local::SttEngine>,
     speech: Arc<tts::SpeechEngine>,
     download: Mutex<Option<CancellationToken>>,
@@ -329,7 +345,7 @@ pub struct VoiceManager {
     /// Monotonic generation counter for universal standalone TTS (`tts_speak` / `speak_aloud`).
     tts_gen: Arc<AtomicU64>,
     tts_status: Arc<Mutex<TtsStatusPayload>>,
-    tts_audio: Arc<Mutex<Option<(String, Instant, Arc<AudioOutput>)>>>,
+    tts_audio: StandaloneAudioSlot,
     /// The open microphone of the running session (Settings' meter and
     /// test listen through it instead of opening the device again).
     mic_audio: Mutex<std::sync::Weak<audio::AudioIo>>,
@@ -349,6 +365,7 @@ impl VoiceManager {
             awake: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(VoiceState::Idle),
             metrics: Mutex::new(VoiceMetrics::default()),
+            gemini_usage: Mutex::new(None),
             stt: Arc::new(local::SttEngine::default()),
             speech: Arc::new(tts::SpeechEngine::default()),
             download: Mutex::new(None),
@@ -441,7 +458,7 @@ impl VoiceManager {
     /// Conversations are Gemini Live calls (the name listener stays local).
     pub fn live_mode(&self) -> bool {
         let v = self.app.state::<AppState>().store.settings().voice;
-        v.enabled && v.engine == gemini_live::ENGINE
+        v.enabled && use_gemini_live(&v.engine, v.engine == "auto" && crate::ai::gemini::configured())
     }
 
     /// The name was heard while waiting for it in Gemini Live mode: close the
@@ -913,13 +930,8 @@ impl VoiceManager {
         if !v.enabled {
             return Ok(false);
         }
-        if v.engine == "local" {
-            let ready = ["gigaam-v3", "silero-vad"]
-                .iter()
-                .all(|id| models::asset(id).is_some_and(|a| a.installed()));
-            if !ready {
-                return Ok(false);
-            }
+        if v.engine == "local" && !has_local_speech_models() {
+            return Ok(false);
         }
         self.stop_speaking();
         let ctl = self.session.lock().as_ref().and_then(|s| s.ctl.clone());
@@ -984,12 +996,9 @@ impl VoiceManager {
         }
         let has_session = self.session.lock().is_some();
         if self.wake_word_on() {
-            if !has_session {
-                let ready = ["gigaam-v3", "silero-vad"].iter().all(|id| models::asset(id).is_some_and(|a| a.installed()));
-                if ready {
-                    if let Err(e) = self.start(true) {
-                        tracing::warn!("wake word listener not started: {e}");
-                    }
+            if !has_session && has_local_speech_models() {
+                if let Err(e) = self.start(true) {
+                    tracing::warn!("wake word listener not started: {e}");
                 }
             }
         } else if has_session && !self.is_active() {
@@ -1003,15 +1012,16 @@ impl VoiceManager {
         if !settings.voice.enabled {
             return Err(AppError::invalid("Голосовой режим выключен в настройках"));
         }
-        let live = settings.voice.engine == gemini_live::ENGINE && !dormant;
-        let live_key = if live {
+        let auto_key = (settings.voice.engine == "auto" && !dormant).then(crate::ai::gemini::key).flatten();
+        let live = !dormant && use_gemini_live(&settings.voice.engine, auto_key.is_some());
+        let live_key = if live && settings.voice.engine != "auto" {
             Some(crate::ai::gemini::key().ok_or_else(|| {
                 AppError::invalid("Для Gemini Live нужен ключ Gemini — Настройки → Голос → «Облачные голоса» или Настройки → Модель")
             })?)
         } else {
-            None
+            auto_key
         };
-        let live_seed = if live { self.live_seed.lock().take() } else { None };
+        let mut live_seed = if live { self.live_seed.lock().take() } else { None };
         let realtime = settings.voice.engine == "realtime";
         let key = if realtime {
             if settings.voice.reuse_llm_key {
@@ -1038,7 +1048,7 @@ impl VoiceManager {
             *s = Some(Session {
                 id: session_id,
                 cancel: c.clone(),
-                ctl: (!realtime && !live).then_some(ctl_tx),
+                ctl: (!realtime && !live).then(|| ctl_tx.clone()),
                 input_device: settings.voice.input_device.clone(),
                 output_device: settings.voice.output_device.clone(),
                 engine: settings.voice.engine.clone(),
@@ -1053,9 +1063,42 @@ impl VoiceManager {
         let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let res = match (live_key, key) {
-                (Some(key), _) => me.run_gemini_live(settings.voice.clone(), key, live_seed, cancel.clone()).await,
+                (Some(key), _) => {
+                    match me.run_gemini_live(settings.voice.clone(), key, &mut live_seed, cancel.clone()).await {
+                        Err(e) if crate::ai::unavailable(&e) && !cancel.is_cancelled() => {
+                            let speech_ready = has_local_speech_models();
+                            {
+                                let mut session = me.session.lock();
+                                let Some(current) = session.as_mut().filter(|s| s.id == session_id) else { return };
+                                if speech_ready {
+                                    current.ctl = Some(ctl_tx);
+                                }
+                            }
+                            let agent = me.app.state::<Arc<crate::agent::Agent>>();
+                            if speech_ready {
+                                tracing::warn!("Gemini Live unavailable; switching to local speech with Gemini text: {e}");
+                                agent.fallback_notice("Gemini (текстовая модель)");
+                                me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, false, Some(live_seed)).await
+                            } else if cancel.is_cancelled() {
+                                Err(AppError::Cancelled)
+                            } else {
+                                tracing::warn!("Gemini Live unavailable; continuing in text without local speech models: {e}");
+                                me.app.state::<AppState>().island.set_user_hidden(false);
+                                crate::shortcuts::emit_command(&me.app, "open-workspace");
+                                agent.text_only_voice_notice();
+                                if let Some(seed) = live_seed.filter(|seed| !seed.trim().is_empty()) {
+                                    if let Err(error) = agent.continue_voice_in_text(seed) {
+                                        agent.post_report(format!("Не удалось продолжить голосовой запрос в чате: {error}"), false);
+                                    }
+                                }
+                                Ok(())
+                            }
+                        }
+                        result => result,
+                    }
+                }
                 (None, Some(key)) => me.run_realtime(settings.voice.clone(), key, cancel.clone()).await,
-                (None, None) => me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, dormant).await,
+                (None, None) => me.run_local(settings.voice.clone(), cancel.clone(), ctl_rx, dormant, None).await,
             };
             if !finish_session(&me.session,session_id) { return; }
             let was_awake = me.awake.swap(false, std::sync::atomic::Ordering::Relaxed);
@@ -1362,51 +1405,6 @@ impl VoiceManager {
     }
 }
 
-#[cfg(test)]
-mod key_tests {
-    use super::reusable_voice_key;
-
-    #[test]
-    fn only_a_microphone_that_did_not_open_triggers_the_audio_probe() {
-        use super::{is_mic_failure, AppError};
-        assert!(is_mic_failure(&AppError::Platform("Не удалось открыть микрофон: Failed to initialize audio client".into())));
-        assert!(is_mic_failure(&AppError::Timeout("Микрофон «fifine» не отвечает".into())));
-        assert!(is_mic_failure(&AppError::Timeout("Это аудиоустройство всё ещё не ответило".into())));
-        assert!(!is_mic_failure(&AppError::InvalidInput("Голосовой режим выключен в настройках".into())));
-        assert!(!is_mic_failure(&AppError::Network("ElevenLabs".into())));
-    }
-
-    #[test]
-    fn audio_self_restart_happens_at_most_once_per_ten_minutes() {
-        let dir = std::env::temp_dir().join(format!("jarvis-restart-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let marker = dir.join("audio-restart.txt");
-        let _ = std::fs::remove_file(&marker);
-        assert!(super::restart_allowed(&marker));
-        assert!(!super::restart_allowed(&marker));
-        std::fs::write(&marker, "1000").unwrap();
-        assert!(super::restart_allowed(&marker));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn old_session_finishing_cannot_remove_a_new_microphone_session() {
-        let slot=super::Mutex::new(Some(super::Session {id:2,engine:"local".into(),input_device:String::new(),output_device:String::new(),cancel:Default::default(),ctl:None}));
-        assert!(!super::finish_session(&slot,1));
-        assert_eq!(slot.lock().as_ref().map(|s|s.id),Some(2));
-        assert!(super::finish_session(&slot,2));
-        assert!(slot.lock().is_none());
-    }
-    #[test]
-    fn deepseek_key_is_never_forwarded_to_qwen_realtime() {
-        let url = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime";
-        assert!(!reusable_voice_key("https://api.deepseek.com", url));
-        assert!(!reusable_voice_key("", url));
-        assert!(reusable_voice_key("https://dashscope-intl.aliyuncs.com", url));
-        assert!(!reusable_voice_key("https://dashscope.aliyuncs.com", url));
-    }
-}
-
 /// Cut a recording already in memory into phrases with Silero and recognise
 /// each with `recognise` (tools and tests; files go through `transcribe_stream`).
 pub fn transcribe_segments(
@@ -1487,5 +1485,67 @@ impl SegmentTranscriber {
             self.push(chunk, recognise)?;
         }
         Ok(self.out)
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::reusable_voice_key;
+
+    #[test]
+    fn live_speech_fallback_requires_both_local_assets() {
+        assert!(super::local_speech_ready(|_| true));
+        assert!(!super::local_speech_ready(|id| id == "gigaam-v3"));
+        assert!(!super::local_speech_ready(|id| id == "silero-vad"));
+        assert!(!super::local_speech_ready(|_| false));
+    }
+
+    #[test]
+    fn auto_voice_uses_live_only_with_a_key() {
+        assert!(super::use_gemini_live("auto", true));
+        assert!(!super::use_gemini_live("auto", false));
+        assert!(!super::use_gemini_live("local", true));
+        assert!(super::use_gemini_live("gemini-live", true));
+        assert_eq!(super::gemini_live::DEFAULT_MODEL, "gemini-4-live");
+    }
+
+    #[test]
+    fn only_a_microphone_that_did_not_open_triggers_the_audio_probe() {
+        use super::{is_mic_failure, AppError};
+        assert!(is_mic_failure(&AppError::Platform("Не удалось открыть микрофон: Failed to initialize audio client".into())));
+        assert!(is_mic_failure(&AppError::Timeout("Микрофон «fifine» не отвечает".into())));
+        assert!(is_mic_failure(&AppError::Timeout("Это аудиоустройство всё ещё не ответило".into())));
+        assert!(!is_mic_failure(&AppError::InvalidInput("Голосовой режим выключен в настройках".into())));
+        assert!(!is_mic_failure(&AppError::Network("ElevenLabs".into())));
+    }
+
+    #[test]
+    fn audio_self_restart_happens_at_most_once_per_ten_minutes() {
+        let dir = std::env::temp_dir().join(format!("jarvis-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("audio-restart.txt");
+        let _ = std::fs::remove_file(&marker);
+        assert!(super::restart_allowed(&marker));
+        assert!(!super::restart_allowed(&marker));
+        std::fs::write(&marker, "1000").unwrap();
+        assert!(super::restart_allowed(&marker));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_session_finishing_cannot_remove_a_new_microphone_session() {
+        let slot=super::Mutex::new(Some(super::Session {id:2,engine:"local".into(),input_device:String::new(),output_device:String::new(),cancel:Default::default(),ctl:None}));
+        assert!(!super::finish_session(&slot,1));
+        assert_eq!(slot.lock().as_ref().map(|s|s.id),Some(2));
+        assert!(super::finish_session(&slot,2));
+        assert!(slot.lock().is_none());
+    }
+    #[test]
+    fn deepseek_key_is_never_forwarded_to_qwen_realtime() {
+        let url = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime";
+        assert!(!reusable_voice_key("https://api.deepseek.com", url));
+        assert!(!reusable_voice_key("", url));
+        assert!(reusable_voice_key("https://dashscope-intl.aliyuncs.com", url));
+        assert!(!reusable_voice_key("https://dashscope.aliyuncs.com", url));
     }
 }

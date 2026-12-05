@@ -153,12 +153,15 @@ fn number_words(n: u64, g: Gender) -> String {
     out.join(" ")
 }
 
+type UnitMatch = (&'static str, &'static str, &'static str, Gender, bool);
+type UnitEntry = (&'static [&'static str], &'static str, &'static str, &'static str, Gender, bool);
+
 /// Unit or noun after a number: (forms 1/2–4/5+, gender), matched by prefix.
-fn unit_after(word: &str) -> Option<(&'static str, &'static str, &'static str, Gender, bool)> {
+fn unit_after(word: &str) -> Option<UnitMatch> {
     let w = word.to_lowercase();
     let w = w.trim_end_matches(['.', ',', '!', '?', ';', ':']);
     // (forms, gender, replace the word itself — abbreviations are expanded)
-    let table: &[(&[&str], &str, &str, &str, Gender, bool)] = &[
+    let table: &[UnitEntry] = &[
         (&["%"], "процент", "процента", "процентов", Gender::Masc, true),
         (&["мб", "mb"], "мегабайт", "мегабайта", "мегабайт", Gender::Masc, true),
         (&["гб", "gb"], "гигабайт", "гигабайта", "гигабайт", Gender::Masc, true),

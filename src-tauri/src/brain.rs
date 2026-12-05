@@ -134,9 +134,11 @@ fn overview(root: &Path) -> String {
     dirs.join(", ")
 }
 
+type CacheKey = (PathBuf, Option<SystemTime>, Option<SystemTime>, Option<SystemTime>);
+
 #[derive(Default)]
 struct Cached {
-    key: Option<(PathBuf, Option<SystemTime>, Option<SystemTime>, Option<SystemTime>)>,
+    key: Option<CacheKey>,
     block: String,
 }
 
@@ -267,7 +269,7 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<Hit> {
             hits.push(Hit { path: rel, score: score + matched.len() as u32 * 3, lines });
         }
     }
-    hits.sort_by(|a, b| b.score.cmp(&a.score));
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
     hits.truncate(limit.clamp(1, 30));
     hits
 }

@@ -43,6 +43,14 @@ pub const PRESETS: &[ProviderPreset] = &[
         dashscope: false,
     },
     ProviderPreset {
+        id: "auto",
+        label: "Авто — Gemini с ключом, иначе Jarvis Cloud",
+        base_url: crate::cloud::API,
+        default_model: "deepseek-flash",
+        needs_key: false,
+        dashscope: false,
+    },
+    ProviderPreset {
         id: "dashscope-intl",
         label: "Qwen — Model Studio, Сингапур",
         base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -134,7 +142,7 @@ pub struct ProviderSettings {
 
 impl Default for ProviderSettings {
     fn default() -> Self {
-        let p = &PRESETS[0];
+        let p = preset("auto");
         ProviderSettings {
             preset: p.id.into(),
             base_url: String::new(),
@@ -157,6 +165,7 @@ impl ProviderSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct VoiceSettings {
     pub enabled: bool,
+    /// "auto": Gemini Live with a Gemini key, otherwise local voice.
     /// "local": GigaAM on this PC + the chat model + neural speech.
     /// "gemini-live": a live speech-to-speech call with Gemini (own key).
     /// "realtime": Qwen Omni Realtime (DashScope key, legacy).
@@ -204,7 +213,7 @@ impl Default for VoiceSettings {
     fn default() -> Self {
         VoiceSettings {
             enabled: true,
-            engine: "local".into(),
+            engine: "auto".into(),
             live_model: crate::voice::gemini_live::DEFAULT_MODEL.into(),
             live_voice: "Charon".into(),
             stt_model: "gigaam-v3".into(),

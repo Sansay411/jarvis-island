@@ -154,7 +154,7 @@ describe("cloud quota", () => {
     const upstream = vi.fn(async () => Response.json({ usage: { prompt_tokens: 10, completion_tokens: 2 } }));
     upstream.mockResolvedValueOnce(new Response(stream));
     vi.stubGlobal("fetch", upstream);
-    const caps = { BUDGET_USD: "0.4" };
+    const caps = { BUDGET_USD: "0.015" };
     const pending = await call("chat/completions", first, JSON.stringify({ stream: true }), caps);
     expect(pending.status).toBe(200);
     await expectLimit(await call("chat/completions", second, "{}", caps), /бюджет/);
@@ -166,6 +166,29 @@ describe("cloud quota", () => {
     expect((await call("chat/completions", second, "{}", caps)).status).toBe(200);
     await Promise.all(background);
     expect(used(first, "chat")).toBe(1);
+    expect(used(second, "chat")).toBe(1);
+  });
+
+  it("retains only the size-based reservation when chat usage is missing", async () => {
+    const upstream = vi.fn(async () => Response.json({ choices: [] }));
+    vi.stubGlobal("fetch", upstream);
+    const payload = (content: string) => JSON.stringify({ messages: [{ role: "user", content }], max_tokens: 10 });
+    const caps = { BUDGET_USD: "0.001" };
+    const short = payload("hello");
+    expect((await call("chat/completions", first, short, caps)).status).toBe(200);
+    await Promise.all(background);
+    const smallCharge = Number(used("global", "usd"));
+    expect(smallCharge).toBeGreaterThan(0);
+    expect(smallCharge).toBeLessThan(0.001);
+    expect(used(first, "chat")).toBe(1);
+
+    const long = payload("я".repeat(1000));
+    expect((await call("chat/completions", second, long, caps)).status).toBe(200);
+    await Promise.all(background);
+    const additional = Number(used("global", "usd")) - smallCharge;
+    expect(additional - smallCharge).toBeCloseTo((2000 - 5) * 0.3 / 1e6, 12);
+    await expectLimit(await call("chat/completions", second, long, caps), /бюджет/);
+    expect(upstream).toHaveBeenCalledTimes(2);
     expect(used(second, "chat")).toBe(1);
   });
 

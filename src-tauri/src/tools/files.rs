@@ -107,7 +107,7 @@ fn search(a: SearchArgs) -> AppResult<Value> {
             hits.push((modified, e.path(), meta.len()));
         }
     }
-    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
     let total = hits.len();
     let files: Vec<Value> = hits
         .into_iter()
@@ -318,75 +318,6 @@ async fn file_write(_: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     platform::blocking(move || write_file_impl(a)).await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{file_read_extension, is_protected_path, write_file_impl, WriteArgs, IMAGE_EXTS};
-    use serde_json::json;
-    use std::path::Path;
-
-    #[test]
-    fn read_classifies_an_extensionless_target_by_the_original_extension() {
-        let ext = file_read_extension(Path::new("image"), &json!({ "_requested_extension": "PNG" }));
-        assert!(IMAGE_EXTS.contains(&ext.as_str()));
-    }
-
-    #[test]
-    fn file_write_handles_write_append_replace_and_guards_system_paths() {
-        assert!(is_protected_path(Path::new(r"C:\Windows\System32\drivers\etc\hosts")));
-        assert!(is_protected_path(Path::new(r"C:\Program Files\App\config.json")));
-        assert!(!is_protected_path(Path::new(r"E:\Jarvis\notes.md")));
-
-        let dir = std::env::temp_dir().join(format!("jarvis-fwrite-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let file = dir.join("sub").join("draft.txt");
-
-        let w = write_file_impl(WriteArgs {
-            path: file.to_string_lossy().into_owned(),
-            content: "первая строка".into(),
-            mode: "write".into(),
-            old_text: None,
-            create_dirs: true,
-        })
-        .unwrap();
-        assert!(w.ok);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка");
-
-        let a = write_file_impl(WriteArgs {
-            path: file.to_string_lossy().into_owned(),
-            content: "вторая строка".into(),
-            mode: "append".into(),
-            old_text: None,
-            create_dirs: true,
-        })
-        .unwrap();
-        assert!(a.ok);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка\nвторая строка");
-
-        let r = write_file_impl(WriteArgs {
-            path: file.to_string_lossy().into_owned(),
-            content: "обновлённая строка".into(),
-            mode: "replace".into(),
-            old_text: Some("вторая строка".into()),
-            create_dirs: false,
-        })
-        .unwrap();
-        assert!(r.ok);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка\nобновлённая строка");
-
-        let miss = write_file_impl(WriteArgs {
-            path: file.to_string_lossy().into_owned(),
-            content: "x".into(),
-            mode: "replace".into(),
-            old_text: Some("несуществующий фрагмент".into()),
-            create_dirs: false,
-        })
-        .unwrap();
-        assert!(!miss.ok);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 async fn clipboard_read(_: ToolCtx, _: Value) -> AppResult<ToolOutput> {
     let c = platform::blocking(clipboard::read).await?;
     let summary = match (&c.text, c.files.len()) {
@@ -491,4 +422,73 @@ pub fn tools() -> Vec<Tool> {
             handler: handler(clipboard_write),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{file_read_extension, is_protected_path, write_file_impl, WriteArgs, IMAGE_EXTS};
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn read_classifies_an_extensionless_target_by_the_original_extension() {
+        let ext = file_read_extension(Path::new("image"), &json!({ "_requested_extension": "PNG" }));
+        assert!(IMAGE_EXTS.contains(&ext.as_str()));
+    }
+
+    #[test]
+    fn file_write_handles_write_append_replace_and_guards_system_paths() {
+        assert!(is_protected_path(Path::new(r"C:\Windows\System32\drivers\etc\hosts")));
+        assert!(is_protected_path(Path::new(r"C:\Program Files\App\config.json")));
+        assert!(!is_protected_path(Path::new(r"E:\Jarvis\notes.md")));
+
+        let dir = std::env::temp_dir().join(format!("jarvis-fwrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("sub").join("draft.txt");
+
+        let w = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "первая строка".into(),
+            mode: "write".into(),
+            old_text: None,
+            create_dirs: true,
+        })
+        .unwrap();
+        assert!(w.ok);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка");
+
+        let a = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "вторая строка".into(),
+            mode: "append".into(),
+            old_text: None,
+            create_dirs: true,
+        })
+        .unwrap();
+        assert!(a.ok);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка\nвторая строка");
+
+        let r = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "обновлённая строка".into(),
+            mode: "replace".into(),
+            old_text: Some("вторая строка".into()),
+            create_dirs: false,
+        })
+        .unwrap();
+        assert!(r.ok);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "первая строка\nобновлённая строка");
+
+        let miss = write_file_impl(WriteArgs {
+            path: file.to_string_lossy().into_owned(),
+            content: "x".into(),
+            mode: "replace".into(),
+            old_text: Some("несуществующий фрагмент".into()),
+            create_dirs: false,
+        })
+        .unwrap();
+        assert!(!miss.ok);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
