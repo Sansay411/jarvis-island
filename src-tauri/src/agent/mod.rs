@@ -28,7 +28,7 @@ use crate::ai::{self, OpenAiCompatible};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::settings::Settings;
-use crate::tools::{Registry, Risk, ToolCtx, ToolOutput};
+use crate::tools::{Registry, Risk, ToolCtx, ToolOutput, ToolVision};
 use events::{AgentEvent, EVT_AGENT};
 
 /// Messages of history sent to the model (older ones stay in SQLite).
@@ -1128,6 +1128,7 @@ impl Agent {
         let mut guard = loop_guard::LoopGuard::default();
         let mut stuck = false;
 
+        let mut has_explanation_crop = false;
         loop {
             if *steps > max_steps {
                 return Err(AppError::internal(format!(
@@ -1213,6 +1214,17 @@ impl Agent {
                     .await;
                 match res {
                     Ok(c) => break c,
+                    Err(AppError::Unsupported(_)) if has_images && has_explanation_crop
+                        && !ai::gemini::is_gemini_url(&model.base_url) =>
+                    {
+                        let hint = crate::tools::screen::EXPLANATION_VISION_HINT;
+                        if let Some(tx) = &turn.deltas {
+                            let _ = tx.send(hint.into());
+                        }
+                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: hint.into() });
+                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, hint), None, None, persist);
+                        return Ok(false);
+                    }
                     Err(e) if ai::can_fallback(&turn.settings, &model, &e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
                         let queue = backups.get_or_insert_with(|| {
                             ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
@@ -1255,8 +1267,21 @@ impl Agent {
             }
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
 
-            let gemini_vision = ai::gemini_vision_client(&client, if on_backup { "" } else { vision_model });
-            let results = self.execute_calls(turn, &calls, gemini_vision.as_ref()).await?;
+            let vision = if let Some(gemini) = ai::gemini_vision_client(&client, if on_backup { "" } else { vision_model }) {
+                Some(ToolVision::Gemini(Box::new(gemini)))
+            } else if !on_backup && calls.iter().any(|call| call.name == "screen_capture") {
+                let no_vision = if vision_model.is_empty() {
+                    local_probe.as_ref().is_some_and(|p| p.vision == ai::probe::Capability::No)
+                } else {
+                    self.probe_local_model(&turn.settings.provider.preset, &client.base_url, vision_model)
+                        .await
+                        .is_some_and(|p| p.vision == ai::probe::Capability::No)
+                };
+                no_vision.then_some(ToolVision::Unsupported)
+            } else {
+                None
+            };
+            let results = self.execute_calls(turn, &calls, vision.as_ref()).await?;
             self.learn_from(turn, &request, &mut failed, &results);
             let mut images = Vec::new();
             let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
@@ -1278,6 +1303,12 @@ impl Agent {
                     .then_some("Повторный одинаковый вызов: смени подход, параметры или инструмент.");
                 let (content, title, ok) = match res {
                     Ok(out) => {
+                        if !out.images.is_empty()
+                            && call.name == "screen_capture"
+                            && serde_json::from_str::<Value>(&call.arguments).is_ok_and(|args| args["explanation_question"].is_string())
+                        {
+                            has_explanation_crop = true;
+                        }
                         images.extend(out.images.iter().cloned().map(|u| (call.name.clone(), u)));
                         let mut body = json!({ "ok": out.ok, "summary": out.summary, "data": out.data });
                         if let Some(note) = loop_note {
@@ -1518,7 +1549,7 @@ impl Agent {
         }
     }
 
-    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], gemini_vision: Option<&OpenAiCompatible>) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
+    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], vision: Option<&ToolVision>) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
         // Parse and assess everything first.
         let mut prepared = Vec::new();
         for call in calls {
@@ -1564,7 +1595,7 @@ impl Agent {
                 if wave.len() == 1 {
                     let (call, args, risk, _) = wave.pop().unwrap();
                     let (a, scope) = args.unwrap();
-                    let res = self.execute_one(turn, &call, a, scope, risk, gemini_vision).await;
+                    let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
                     if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
                         return Err(AppError::Cancelled);
                     }
@@ -1572,7 +1603,7 @@ impl Agent {
                 } else {
                     let futs = wave.into_iter().map(|(call, args, risk, _)| async move {
                         let (a, scope) = args.unwrap();
-                        let res = self.execute_one(turn, &call, a, scope, risk, gemini_vision).await;
+                        let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
                         (call, res)
                     });
                     let wave_out = futures_util::future::join_all(futs).await;
@@ -1584,7 +1615,7 @@ impl Agent {
             } else {
                 let (call, args, risk, _) = iter.next().unwrap();
                 let res = match args {
-                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk, gemini_vision).await,
+                    Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk, vision).await,
                     Err(e) => Err(e),
                 };
                 if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
@@ -1683,7 +1714,7 @@ impl Agent {
         Ok(approved)
     }
 
-    async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk, gemini_vision: Option<&OpenAiCompatible>) -> AppResult<ToolOutput> {
+    async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk, vision: Option<&ToolVision>) -> AppResult<ToolOutput> {
         let Some(tool) = self.registry.describe(&call.name, &args) else {
             return Err(AppError::not_found(format!("Инструмента «{}» нет. Доступные: {}", call.name, self.registry.names().join(", "))));
         };
@@ -1733,7 +1764,7 @@ impl Agent {
             cancel: turn.cancel.clone(),
             task_id: turn.id.clone(),
             attachments: turn.attachments.clone(),
-            gemini_vision: gemini_vision.cloned(),
+            vision: vision.cloned(),
             progress: Arc::new(move |line: &str| {
                 let _ = app.emit(
                     EVT_AGENT,

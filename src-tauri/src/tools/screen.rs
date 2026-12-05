@@ -182,12 +182,15 @@ async fn screen_capture(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
             return Err(AppError::invalid("Для объяснения укажите target=region и границы нужной области"));
         }
         let region = a.region.ok_or_else(|| AppError::invalid("Для объяснения нужна область экрана"))?;
+        if let Some(result) = unsupported_explanation(ctx.vision.as_ref()) {
+            return Ok(result);
+        }
         let enc = platform::blocking(move || {
             let rect = explanation_crop(region, &display::list_monitors())
                 .ok_or_else(|| AppError::invalid("Область объяснения не попадает ни на один экран"))?;
             capture::encode(capture::capture_rect(rect, Some(island))?, 1024)
         }).await?;
-        if let Some(client) = &ctx.gemini_vision {
+        if let Some(super::ToolVision::Gemini(client)) = &ctx.vision {
             return explain_crop(enc, question, client, &ctx.cancel).await;
         }
         enc
@@ -215,6 +218,16 @@ async fn screen_capture(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     );
     out.images.push(enc.data_url);
     Ok(out)
+}
+
+pub(crate) const EXPLANATION_VISION_HINT: &str =
+    "выбранная модель не поддерживает зрение — переключитесь на Gemini/Авто для объяснений";
+
+fn unsupported_explanation(vision: Option<&super::ToolVision>) -> Option<ToolOutput> {
+    matches!(vision, Some(super::ToolVision::Unsupported)).then(|| ToolOutput::fail(
+        EXPLANATION_VISION_HINT,
+        json!({"code": "vision_unsupported"}),
+    ))
 }
 
 fn explanation_crop(region: Rect, monitors: &[display::MonitorInfo]) -> Option<Rect> {
@@ -1019,6 +1032,15 @@ pub fn tools() -> Vec<Tool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_explanation_returns_an_actionable_result_without_an_image() {
+        let result = unsupported_explanation(Some(&super::super::ToolVision::Unsupported)).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.summary, "выбранная модель не поддерживает зрение — переключитесь на Gemini/Авто для объяснений");
+        assert!(result.images.is_empty());
+        assert!(unsupported_explanation(None).is_none());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
