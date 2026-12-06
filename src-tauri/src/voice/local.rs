@@ -952,7 +952,7 @@ impl VoiceManager {
                     }
                     mic_testing = false;
                     // Our own voice through speakers must be louder to count.
-                    vad.echo_guard = pl.audio.is_playing() && !pl.audio.headphones;
+                    vad.echo_guard = pl.audio.is_playing() && !pl.audio.headphones();
                     vad.wake_preview = !pl.awake && pl.wake_enabled && pl.resting_since.is_none();
                     vad.endpoint_preview = pl.awake;
                     vad.quick_preview = pl.awake || (pl.wake_enabled && pl.resting_since.is_none());
@@ -1079,7 +1079,7 @@ impl VoiceManager {
                         // holds it — holding on every noise made the reply stutter
                         // (three pauses in six seconds, 2026-11-18).
                         if pl.awake && pl.held.is_none() && pl.audio.is_playing() && !pl.ack_only() {
-                            let interrupting = pl.audio.headphones
+                            let interrupting = pl.audio.headphones()
                                 || is_stop(&t.text)
                                 || intent::interrupts_reply(&t.text)
                                 || super::wake::addressed(&t.text).is_some();
@@ -1166,7 +1166,7 @@ impl VoiceManager {
                                 let mut t = t;
                                 // Through speakers a loud line of the reply can open the
                                 // detector by itself: that is JARVIS hearing JARVIS.
-                                if pl.held.is_some() && !pl.audio.headphones && is_echo(&t.text, &pl.recent_said) {
+                                if pl.held.is_some() && !pl.audio.headphones() && is_echo(&t.text, &pl.recent_said) {
                                     tracing::info!(words, "barge-in: own voice heard back, not an interruption");
                                     pl.release("echo");
                                     pl.refresh_state(&vad);
@@ -1206,7 +1206,7 @@ impl VoiceManager {
                                         turn_active: pl.turn_active,
                                         continues,
                                         turn_age: pl.turn_started.map_or(Duration::ZERO, |s| s.elapsed()),
-                                        headphones: pl.audio.headphones,
+                                        headphones: pl.audio.headphones(),
                                         media_playing: crate::platform::media::is_playing(),
                                         media_chain: pl.last_media_at.is_some_and(|t| t.elapsed() < MEDIA_CHAIN),
                                         asked: pl.last_answer.trim_end().ends_with('?') && pl.turn_finished.is_some_and(|t| t.elapsed() < SLEEP_AFTER),
@@ -1292,7 +1292,7 @@ impl VoiceManager {
                                         Intent::Request(text) => t.text = text,
                                     }
                                 }
-                                if pl.awake && reply_busy && !is_reply_interruption(&t.text, continues, pl.audio.headphones) {
+                                if pl.awake && reply_busy && !is_reply_interruption(&t.text, continues, pl.audio.headphones()) {
                                     tracing::info!("ignored non-speech during reply");
                                     pl.refresh_state(&vad);
                                     continue;
@@ -1359,7 +1359,7 @@ impl VoiceManager {
                                         // music when JARVIS himself has nothing going on.
                                         None if !reply_busy
                                             && (intent::player_command(&t.text).is_some() || intent::device_word(&t.text))
-                                            && (pl.audio.headphones || !is_echo(&t.text, &pl.recent_said))
+                                            && (pl.audio.headphones() || !is_echo(&t.text, &pl.recent_said))
                                             && !pl.vm.app.state::<Arc<Agent>>().is_busy() =>
                                         {
                                             let command = intent::player_command(&t.text).unwrap_or_else(|| t.text.clone());

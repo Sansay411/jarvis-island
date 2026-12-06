@@ -44,6 +44,46 @@ const CHUNK: usize = 512; // Silero window: 32 ms at 16 kHz
 // «Джарвис…»; older audio is still discarded (never seconds of old commands).
 const MIC_QUEUE: usize = 32;
 const MAX_MIC_DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
+const RAW_MIC_FRAMES: usize = 480;
+const RAW_MIC_QUEUE: usize = 96;
+const MAX_RAW_MIC_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+struct RawMicBlock {
+    samples: [f32; RAW_MIC_FRAMES],
+    captured_at: std::time::Instant,
+}
+
+struct RawMicInput {
+    samples: [f32; RAW_MIC_FRAMES],
+    len: usize,
+    tx: std::sync::mpsc::SyncSender<RawMicBlock>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl RawMicInput {
+    fn push(&mut self, frames: &mut dyn Iterator<Item = f32>, channels: usize) {
+        let mut sum = 0.0;
+        let mut count = 0;
+        for sample in frames {
+            sum += sample;
+            count += 1;
+            if count != channels {
+                continue;
+            }
+            self.samples[self.len] = sum / channels as f32;
+            self.len += 1;
+            sum = 0.0;
+            count = 0;
+            if self.len == RAW_MIC_FRAMES {
+                let block = RawMicBlock { samples: self.samples, captured_at: std::time::Instant::now() };
+                if matches!(self.tx.try_send(block), Err(std::sync::mpsc::TrySendError::Full(_))) {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                self.len = 0;
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Levels {
@@ -203,21 +243,59 @@ impl ConditionerControl {
 
 enum Cmd {
     Stop,
+    SpeakerInvalidated,
+}
+
+struct Playback {
+    queue: VecDeque<f32>,
+    resampler: Resampler,
+    rate: u32,
+    ready: bool,
+}
+
+impl Playback {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::with_capacity(SPEAKER_RATE as usize * 4),
+            resampler: Resampler::new(SPEAKER_RATE, SPEAKER_RATE),
+            rate: SPEAKER_RATE,
+            ready: true,
+        }
+    }
+
+    fn reset(&mut self, rate: u32) {
+        self.queue.clear();
+        self.rate = rate;
+        self.resampler = Resampler::new(SPEAKER_RATE, rate);
+        self.ready = true;
+    }
+
+    fn enqueue(&mut self, pcm: &[i16], max_seconds: usize) {
+        if !self.ready || pcm.is_empty() {
+            return;
+        }
+        let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
+        let mut out = Vec::with_capacity(input.len() * self.rate as usize / SPEAKER_RATE as usize + 8);
+        self.resampler.process(&input, &mut out);
+        let cap = self.rate as usize * max_seconds;
+        let offset = out.len().saturating_sub(cap);
+        let excess = (self.queue.len() + out.len() - offset).saturating_sub(cap);
+        self.queue.drain(..excess);
+        self.queue.extend(out.into_iter().skip(offset));
+    }
 }
 
 pub struct AudioIo {
     cmd: std::sync::mpsc::Sender<Cmd>,
-    playback: Arc<Mutex<VecDeque<f32>>>,
-    out_rate: u32,
+    playback: Arc<Mutex<Playback>>,
     pub in_rate: u32,
     pub start_gain_db: f32,
     pub levels: Arc<Levels>,
-    play_resampler: Mutex<Resampler>,
     pub input_device: String,
     pub output_device: String,
     /// Output goes to headphones: JARVIS cannot hear itself, so no echo
     /// gating — the user may interrupt at normal loudness.
-    pub headphones: bool,
+    headphones: Arc<AtomicBool>,
     /// Held: the speaker plays silence and keeps the queue, so a reply can
     /// stop the instant the user starts talking and go on if it was only
     /// the room (barge-in).
@@ -379,7 +457,107 @@ pub fn probe_input(name: &str) -> Result<String, String> {
     }
 }
 
-type OpenedStreams = (Option<cpal::Stream>, cpal::Stream, u32, u32, f32, String, String);
+type OpenedStreams = (Option<cpal::Stream>, cpal::Stream, u32, f32, String, String);
+
+struct Speaker {
+    playback: Arc<Mutex<Playback>>,
+    levels: Arc<Levels>,
+    speaking: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    headphones: Arc<AtomicBool>,
+    cmd: std::sync::mpsc::Sender<Cmd>,
+}
+
+impl Speaker {
+    fn open(&self, output: &cpal::Device) -> AppResult<(cpal::Stream, String)> {
+        let name = dev_name(output);
+        let cfg = output.default_output_config().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
+        let conf = cfg.config();
+        let channels = usize::from(conf.channels).max(1);
+        let rate = conf.sample_rate;
+        let (playback, levels, speaking, paused) =
+            (self.playback.clone(), self.levels.clone(), self.speaking.clone(), self.paused.clone());
+        let fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
+            let mut playback = if paused.load(Ordering::Acquire) { None } else { playback.try_lock() };
+            let mut sq = 0.0;
+            for frame in 0..frames {
+                let sample = playback.as_mut().and_then(|p| p.queue.pop_front()).unwrap_or(0.0);
+                sq += sample * sample;
+                for channel in 0..channels {
+                    buf(frame * channels + channel, sample);
+                }
+            }
+            let playing = playback.as_ref().is_some_and(|p| !p.queue.is_empty());
+            let level = if frames > 0 { (sq / frames as f32).sqrt() } else { 0.0 };
+            Levels::set(&levels.output, perceptual(level));
+            speaking.store(playing || level > 0.001, Ordering::Relaxed);
+        };
+        let cmd = self.cmd.clone();
+        let invalidated = AtomicBool::new(false);
+        let on_error = move |error: cpal::Error| {
+            if matches!(error.kind(), cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable) {
+                if !invalidated.swap(true, Ordering::Relaxed) {
+                    let _ = cmd.send(Cmd::SpeakerInvalidated);
+                }
+            } else {
+                tracing::warn!("speaker stream error: {error}");
+            }
+        };
+        let stream = match cfg.sample_format() {
+            SampleFormat::F32 => output.build_output_stream::<f32, _, _>(
+                conf, move |buf: &mut [f32], _| {
+                    let frames = buf.len() / channels;
+                    fill(&mut |i, s| buf[i] = s, frames);
+                }, on_error, None,
+            ),
+            SampleFormat::I16 => output.build_output_stream::<i16, _, _>(
+                conf, move |buf: &mut [i16], _| {
+                    let frames = buf.len() / channels;
+                    fill(&mut |i, s| buf[i] = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, frames);
+                }, on_error, None,
+            ),
+            other => return Err(AppError::unsupported(format!("Формат вывода {other:?} не поддерживается"))),
+        }.map_err(|e| AppError::platform(format!("Не удалось открыть вывод звука: {e}")))?;
+        stream.play().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
+        self.playback.lock().reset(rate);
+        self.headphones.store(is_headphones(&name), Ordering::Relaxed);
+        Ok((stream, name))
+    }
+
+    fn run(
+        &self, host: &cpal::Host, output_name: &str, cmd: std::sync::mpsc::Receiver<Cmd>, mut stream: cpal::Stream,
+    ) {
+        while let Ok(Cmd::SpeakerInvalidated) = cmd.recv() {
+            drop(stream);
+            {
+                let mut playback = self.playback.lock();
+                playback.ready = false;
+                playback.queue.clear();
+            }
+            self.speaking.store(false, Ordering::Relaxed);
+            Levels::set(&self.levels.output, 0.0);
+            tracing::warn!("speaker stream invalidated; reopening output device");
+            loop {
+                match cmd.recv_timeout(std::time::Duration::from_millis(500)) {
+                    Ok(Cmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Ok(Cmd::SpeakerInvalidated) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if let Some(output) = find_device(host, output_name, false) {
+                    if let Ok((opened, name)) = self.open(&output) {
+                        tracing::info!(output = %name, "speaker stream reopened");
+                        stream = opened;
+                        break;
+                    }
+                }
+                // Do not log continuously while an audio endpoint is unplugged.
+                if matches!(cmd.recv_timeout(std::time::Duration::from_secs(2)), Ok(Cmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) {
+                    return;
+                }
+            }
+        }
+    }
+}
 
 impl AudioIo {
     pub fn start(
@@ -393,11 +571,12 @@ impl AudioIo {
         ))?;
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
         let (mic_tx, mic_rx) = mpsc::channel::<CapturedChunk>(MIC_QUEUE);
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<(u32, u32, f32, String, String)>>();
-        let playback = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(SPEAKER_RATE as usize * 4)));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<(u32, f32, String, String)>>();
+        let playback = Arc::new(Mutex::new(Playback::new()));
         let levels = Arc::new(Levels::default());
         let speaking = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
+        let headphones = Arc::new(AtomicBool::new(false));
         let cond_ctl = Arc::new(ConditionerControl::new(cond_cfg));
 
         // Debug builds only: JARVIS_VOICE_INPUT_WAV=a.wav;b.wav replaces the
@@ -421,6 +600,7 @@ impl AudioIo {
         let stage = Arc::new(Mutex::new(String::from("Список аудиоустройств")));
         let stage_t = stage.clone();
         let (pb, lv, sp, pz, ctl_t) = (playback.clone(), levels.clone(), speaking.clone(), paused.clone(), cond_ctl.clone());
+        let speaker = Speaker { playback: pb.clone(), levels: lv.clone(), speaking: sp.clone(), paused: pz.clone(), headphones: headphones.clone(), cmd: cmd_tx.clone() };
         let (in_name, out_name) = (input_name.to_string(), output_name.to_string());
         std::thread::Builder::new()
             .name("voice-audio".into())
@@ -428,7 +608,9 @@ impl AudioIo {
                 if null_output {
                     drop(opening);
                     let start_gain = start_gain_for(cond_cfg, &learned_gains, TEST_INPUT_NAME);
-                    let _ = ready_tx.send(Ok((MIC_RATE, SPEAKER_RATE, start_gain, TEST_INPUT_NAME.into(), "без устройства (тест)".into())));
+                    if ready_tx.send(Ok((MIC_RATE, start_gain, TEST_INPUT_NAME.into(), "без устройства (тест)".into()))).is_err() {
+                        return;
+                    }
                     let frames = SPEAKER_RATE as usize / 50; // 20 ms
                     while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = cmd_rx.recv_timeout(std::time::Duration::from_millis(20)) {
                         if pz.load(Ordering::Acquire) {
@@ -436,11 +618,12 @@ impl AudioIo {
                             sp.store(false, Ordering::Relaxed);
                             continue;
                         }
-                        let mut q = pb.lock();
+                        let mut playback = pb.lock();
+                        let q = &mut playback.queue;
                         let n = frames.min(q.len());
                         let sq: f32 = q.drain(..n).map(|s| s * s).sum();
                         let playing = !q.is_empty();
-                        drop(q);
+                        drop(playback);
                         let level = (sq / frames as f32).sqrt();
                         Levels::set(&lv.output, perceptual(level));
                         sp.store(playing || level > 0.001, Ordering::Relaxed);
@@ -456,60 +639,73 @@ impl AudioIo {
                     let out_dev_name = dev_name(&output);
                     *stage_t.lock() = format!("Микрофон «{in_dev_name}»");
                     let in_cfg = input.default_input_config().map_err(|e| AppError::platform(format!("Микрофон: {e}")))?;
-                    *stage_t.lock() = format!("Вывод звука «{out_dev_name}»");
-                    let out_cfg = output.default_output_config().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
-
                     // ---- microphone ----
                     let in_conf: StreamConfig = in_cfg.config();
                     let in_ch = in_conf.channels as usize;
                     let in_rate = in_conf.sample_rate;
                     let start_gain = start_gain_for(cond_cfg, &learned_gains, &in_dev_name);
-                    let mut cond = Conditioner::new(in_rate, cond_cfg, start_gain);
-                    let mut seen_gen = ctl_t.gen.load(Ordering::Acquire);
-                    let mut mono = Vec::with_capacity(4096);
-                    let mut vad_16k = Vec::with_capacity(2048);
-                    let mut stt_16k = Vec::with_capacity(2048);
-                    let mut chunker = Chunker::default();
                     let lv_in = lv.clone();
                     let sp_in = sp.clone();
                     let ctl_in = ctl_t.clone();
-                    let phones_in = is_headphones(&out_dev_name);
-                    let mut on_input = move |frame_iter: &mut dyn Iterator<Item = f32>| {
-                        mono.clear();
-                        let mut acc = 0.0;
-                        let mut n = 0;
-                        for s in frame_iter {
-                            acc += s;
-                            n += 1;
-                            if n == in_ch {
-                                mono.push(acc / in_ch as f32);
-                                acc = 0.0;
-                                n = 0;
-                            }
-                        }
-                        if mono.is_empty() {
-                            return;
-                        }
-                        ctl_in.push_tap(in_rate, &mono);
-                        ctl_in.sync(&mut cond, &mut seen_gen);
+                    let phones_in = speaker.headphones.clone();
+                    let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<RawMicBlock>(RAW_MIC_QUEUE);
+                    let dropped = Arc::new(AtomicU64::new(0));
+                    let xruns = Arc::new(AtomicU64::new(0));
+                    let mut raw = RawMicInput { samples: [0.0; RAW_MIC_FRAMES], len: 0, tx: raw_tx, dropped: dropped.clone() };
+                    let mut on_input = move |samples: &mut dyn Iterator<Item = f32>| raw.push(samples, in_ch);
+                    if !test_mode {
+                        let xruns = xruns.clone();
+                        let mut seen_gen = ctl_in.gen.load(Ordering::Acquire);
+                        std::thread::Builder::new().name("voice-mic-dsp".into()).spawn(move || {
+                            let mut cond = Conditioner::new(in_rate, cond_cfg, start_gain);
+                            let mut vad_16k = Vec::with_capacity(2048);
+                            let mut stt_16k = Vec::with_capacity(2048);
+                            let mut chunker = Chunker::default();
+                            let mut last_report = std::time::Instant::now();
+                            while let Ok(block) = raw_rx.recv() {
+                                if mic_tx.is_closed() {
+                                    break;
+                                }
+                                if last_report.elapsed() >= std::time::Duration::from_secs(10) {
+                                    let dropped = dropped.swap(0, Ordering::Relaxed);
+                                    let xruns = xruns.swap(0, Ordering::Relaxed);
+                                    if dropped != 0 || xruns != 0 {
+                                        tracing::warn!(dropped, xruns, "microphone capture interruptions");
+                                    }
+                                    last_report = std::time::Instant::now();
+                                }
+                                if block.captured_at.elapsed() > MAX_RAW_MIC_DELAY {
+                                    chunker = Chunker::default();
+                                    continue;
+                                }
+                                ctl_in.push_tap(in_rate, &block.samples);
+                                ctl_in.sync(&mut cond, &mut seen_gen);
 
-                        let echo_active = !phones_in && sp_in.load(Ordering::Relaxed);
-                        vad_16k.clear();
-                        stt_16k.clear();
-                        let tel = cond.process(&mono, echo_active, &mut vad_16k, &mut stt_16k);
-                        Levels::set(&lv_in.input, perceptual(conditioner::db_to_lin(tel.post_db)));
-                        // Echo gate: while JARVIS speaks through speakers, quiet
-                        // pickup is replaced by silence so the detector does not
-                        // interrupt on our own voice; real barge-in is louder.
-                        // Compared after the gain (frozen while JARVIS speaks),
-                        // so a quiet microphone is judged like a normal one.
-                        let out_level = f32::from_bits(lv_in.output.load(Ordering::Relaxed));
-                        let gated = echo_active && perceptual(conditioner::db_to_lin(tel.dry_db)) < out_level * 0.85;
-                        chunker.push(&cond, &tel, &vad_16k, &stt_16k, gated, |chunk| {
-                            let _ = mic_tx.try_send(CapturedChunk { chunk, captured_at: std::time::Instant::now() });
-                        });
+                                let echo_active = !phones_in.load(Ordering::Relaxed) && sp_in.load(Ordering::Relaxed);
+                                vad_16k.clear();
+                                stt_16k.clear();
+                                let tel = cond.process(&block.samples, echo_active, &mut vad_16k, &mut stt_16k);
+                                Levels::set(&lv_in.input, perceptual(conditioner::db_to_lin(tel.post_db)));
+                                // Echo gate: while JARVIS speaks through speakers, quiet
+                                // pickup is replaced by silence so the detector does not
+                                // interrupt on our own voice; real barge-in is louder.
+                                // Compared after the gain (frozen while JARVIS speaks),
+                                // so a quiet microphone is judged like a normal one.
+                                let out_level = f32::from_bits(lv_in.output.load(Ordering::Relaxed));
+                                let gated = echo_active && perceptual(conditioner::db_to_lin(tel.dry_db)) < out_level * 0.85;
+                                chunker.push(&cond, &tel, &vad_16k, &stt_16k, gated, |chunk| {
+                                    let _ = mic_tx.try_send(CapturedChunk { chunk, captured_at: block.captured_at });
+                                });
+                            }
+                        }).map_err(|e| AppError::internal(format!("mic DSP thread: {e}")))?;
+                    }
+                    let err = move |e: cpal::Error| {
+                        if e.kind() == cpal::ErrorKind::Xrun {
+                            xruns.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            tracing::warn!("mic stream error: {e}");
+                        }
                     };
-                    let err = |e| tracing::warn!("mic stream error: {e}");
                     *stage_t.lock() = format!("Микрофон «{in_dev_name}»");
                     // In test mode the WAV feeder replaces the microphone entirely.
                     let in_stream = if test_mode { None } else { Some(match in_cfg.sample_format() {
@@ -522,70 +718,16 @@ impl AudioIo {
 
                     // ---- speaker ----
                     *stage_t.lock() = format!("Вывод звука «{out_dev_name}»");
-                    let out_conf: StreamConfig = out_cfg.config();
-                    let out_ch = out_conf.channels as usize;
-                    let out_rate = out_conf.sample_rate;
-                    let (pb_out, lv_out, sp_out, pz_out) = (pb.clone(), lv.clone(), sp.clone(), pz.clone());
-                    let fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
-                        if pz_out.load(Ordering::Acquire) {
-                            // Held: silence, nothing consumed; the echo gate is
-                            // open so the user's words reach the recogniser whole.
-                            for i in 0..frames * out_ch {
-                                buf(i, 0.0);
-                            }
-                            Levels::set(&lv_out.output, 0.0);
-                            sp_out.store(false, Ordering::Relaxed);
-                            return;
-                        }
-                        let mut q = pb_out.lock();
-                        let mut sq = 0.0f32;
-                        for f in 0..frames {
-                            let s = q.pop_front().unwrap_or(0.0);
-                            sq += s * s;
-                            for c in 0..out_ch {
-                                buf(f * out_ch + c, s);
-                            }
-                        }
-                        let playing = !q.is_empty();
-                        drop(q);
-                        let level = if frames > 0 { (sq / frames as f32).sqrt() } else { 0.0 };
-                        Levels::set(&lv_out.output, perceptual(level));
-                        sp_out.store(playing || level > 0.001, Ordering::Relaxed);
-                    };
-                    let err_out = |e| tracing::warn!("speaker stream error: {e}");
-                    let out_stream = match out_cfg.sample_format() {
-                        SampleFormat::F32 => output.build_output_stream::<f32, _, _>(
-                            out_conf,
-                            move |d: &mut [f32], _| {
-                                let frames = d.len() / out_ch;
-                                fill(&mut |i, s| d[i] = s, frames)
-                            },
-                            err_out,
-                            None,
-                        ),
-                        SampleFormat::I16 => output.build_output_stream::<i16, _, _>(
-                            out_conf,
-                            move |d: &mut [i16], _| {
-                                let frames = d.len() / out_ch;
-                                fill(&mut |i, s| d[i] = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, frames)
-                            },
-                            err_out,
-                            None,
-                        ),
-                        other => return Err(AppError::unsupported(format!("Формат вывода {other:?} не поддерживается"))),
-                    }
-                    .map_err(|e| AppError::platform(format!("Не удалось открыть вывод звука: {e}")))?;
-
+                    let (out_stream, out_dev_name) = speaker.open(&output)?;
                     if let Some(s) = &in_stream {
                         s.play().map_err(|e| AppError::platform(format!("Микрофон: {e}")))?;
                     }
-                    out_stream.play().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
-                    Ok((in_stream, out_stream, in_rate, out_rate, start_gain, in_dev_name, out_dev_name))
+                    Ok((in_stream, out_stream, in_rate, start_gain, in_dev_name, out_dev_name))
                 })();
                 // Devices answered (opened or failed): another attempt may start.
                 drop(opening);
                 match result {
-                    Ok((in_stream, out_stream, in_rate, out_rate, start_gain, in_dev, out_dev)) => {
+                    Ok((in_stream, out_stream, in_rate, start_gain, in_dev, out_dev)) => {
                         // Logged even when the caller already gave up waiting:
                         // shows how slow a device really was.
                         tracing::info!(
@@ -598,11 +740,10 @@ impl AudioIo {
                             output = %out_dev,
                             "audio devices opened"
                         );
-                        let _ = ready_tx.send(Ok((in_rate, out_rate, start_gain, in_dev, out_dev)));
-                        // Keep streams alive until told to stop.
-                        let _ = cmd_rx.recv();
+                        if ready_tx.send(Ok((in_rate, start_gain, in_dev, out_dev))).is_ok() {
+                            speaker.run(&host, &out_name, cmd_rx, out_stream);
+                        }
                         drop(in_stream);
-                        drop(out_stream);
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -612,7 +753,7 @@ impl AudioIo {
             })
             .map_err(|e| AppError::internal(format!("audio thread: {e}")))?;
 
-        let (in_rate, out_rate, start_gain_db, input_device, output_device) = ready_rx
+        let (in_rate, start_gain_db, input_device, output_device) = ready_rx
             // The fifine USB microphone has taken 5–21 s to open (after
             // reconnecting, after idle); the island shows «Запускаю» meanwhile.
             .recv_timeout(std::time::Duration::from_secs(30))
@@ -621,12 +762,10 @@ impl AudioIo {
             Arc::new(AudioIo {
                 cmd: cmd_tx,
                 playback,
-                out_rate,
                 in_rate,
                 start_gain_db,
                 levels,
-                play_resampler: Mutex::new(Resampler::new(SPEAKER_RATE, out_rate)),
-                headphones: is_headphones(&output_device),
+                headphones,
                 input_device,
                 output_device,
                 paused,
@@ -654,16 +793,12 @@ impl AudioIo {
 
     /// Queue model audio (PCM16 mono at 24 kHz).
     pub fn play_pcm16(&self, pcm: &[i16]) {
-        let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
-        let mut out = Vec::with_capacity(input.len() * self.out_rate as usize / SPEAKER_RATE as usize + 8);
-        self.play_resampler.lock().process(&input, &mut out);
-        let mut q = self.playback.lock();
-        q.extend(out);
         // Hard cap (~90 s) so a runaway stream can't grow memory unbounded.
-        let cap = self.out_rate as usize * 90;
-        while q.len() > cap {
-            q.pop_front();
-        }
+        self.playback.lock().enqueue(pcm, 90);
+    }
+
+    pub fn headphones(&self) -> bool {
+        self.headphones.load(Ordering::Relaxed)
     }
 
     /// A soft two-note cue (~150 ms) played the moment JARVIS hears its
@@ -706,7 +841,7 @@ impl AudioIo {
 
     /// Barge-in: drop everything not yet played.
     pub fn clear_playback(&self) {
-        self.playback.lock().clear();
+        self.playback.lock().queue.clear();
         self.paused.store(false, Ordering::Release);
     }
 
@@ -720,7 +855,7 @@ impl AudioIo {
     }
 
     pub fn is_playing(&self) -> bool {
-        !self.playback.lock().is_empty()
+        !self.playback.lock().queue.is_empty()
     }
 
     pub fn stop(&self) {
@@ -892,10 +1027,8 @@ impl Drop for AudioIo {
 /// without a microphone play crystal-clear 24 kHz neural speech in ~10 ms.
 pub struct AudioOutput {
     cmd: std::sync::mpsc::Sender<Cmd>,
-    playback: Arc<Mutex<VecDeque<f32>>>,
-    out_rate: u32,
+    playback: Arc<Mutex<Playback>>,
     pub levels: Arc<Levels>,
-    play_resampler: Mutex<Resampler>,
     pub output_device: String,
     speaking: Arc<AtomicBool>,
 }
@@ -903,29 +1036,36 @@ pub struct AudioOutput {
 impl AudioOutput {
     pub fn start(output_name: &str) -> AppResult<Arc<AudioOutput>> {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<(u32, String)>>();
-        let playback = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(SPEAKER_RATE as usize * 4)));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<String>>();
+        let playback = Arc::new(Mutex::new(Playback::new()));
         let levels = Arc::new(Levels::default());
         let speaking = Arc::new(AtomicBool::new(false));
 
         let null_output = cfg!(debug_assertions) && std::env::var("JARVIS_VOICE_OUTPUT").is_ok_and(|v| v == "null");
         let (pb, lv, sp) = (playback.clone(), levels.clone(), speaking.clone());
+        let speaker = Speaker {
+            playback: pb.clone(), levels: lv.clone(), speaking: sp.clone(),
+            paused: Arc::new(AtomicBool::new(false)), headphones: Arc::new(AtomicBool::new(false)), cmd: cmd_tx.clone(),
+        };
         let out_name = output_name.to_string();
 
         std::thread::Builder::new()
             .name("tts-audio-out".into())
             .spawn(move || {
                 if null_output {
-                    let _ = ready_tx.send(Ok((SPEAKER_RATE, "без устройства (тест)".into())));
+                    if ready_tx.send(Ok("без устройства (тест)".into())).is_err() {
+                        return;
+                    }
                     let frames = SPEAKER_RATE as usize / 50;
                     while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                         cmd_rx.recv_timeout(std::time::Duration::from_millis(20))
                     {
-                        let mut q = pb.lock();
+                        let mut playback = pb.lock();
+                        let q = &mut playback.queue;
                         let n = frames.min(q.len());
                         let sq: f32 = q.drain(..n).map(|s| s * s).sum();
                         let playing = !q.is_empty();
-                        drop(q);
+                        drop(playback);
                         let level = (sq / frames as f32).sqrt();
                         Levels::set(&lv.output, perceptual(level));
                         sp.store(playing || level > 0.001, Ordering::Relaxed);
@@ -934,67 +1074,15 @@ impl AudioOutput {
                 }
 
                 let host = cpal::default_host();
-                let res = (|| -> AppResult<(cpal::Stream, u32, String)> {
-                    let output = find_device(&host, &out_name, false)
-                        .ok_or_else(|| AppError::not_found("Устройство вывода звука не найдено"))?;
-                    let out_cfg = output
-                        .default_output_config()
-                        .map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
-                    let out_conf: StreamConfig = out_cfg.config();
-                    let out_ch = out_conf.channels as usize;
-                    let out_rate = out_conf.sample_rate;
-                    let (pb_out, lv_out, sp_out) = (pb.clone(), lv.clone(), sp.clone());
-
-                    let fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
-                        let mut q = pb_out.lock();
-                        let mut sq = 0.0f32;
-                        for f in 0..frames {
-                            let s = q.pop_front().unwrap_or(0.0);
-                            sq += s * s;
-                            for c in 0..out_ch {
-                                buf(f * out_ch + c, s);
-                            }
-                        }
-                        let playing = !q.is_empty();
-                        drop(q);
-                        let level = if frames > 0 { (sq / frames as f32).sqrt() } else { 0.0 };
-                        Levels::set(&lv_out.output, perceptual(level));
-                        sp_out.store(playing || level > 0.001, Ordering::Relaxed);
-                    };
-
-                    let err_out = |e| tracing::warn!("tts speaker stream error: {e}");
-                    let out_stream = match out_cfg.sample_format() {
-                        SampleFormat::F32 => output.build_output_stream::<f32, _, _>(
-                            out_conf,
-                            move |d: &mut [f32], _| {
-                                let frames = d.len() / out_ch.max(1);
-                                fill(&mut |i, s| d[i] = s, frames)
-                            },
-                            err_out,
-                            None,
-                        ),
-                        SampleFormat::I16 => output.build_output_stream::<i16, _, _>(
-                            out_conf,
-                            move |d: &mut [i16], _| {
-                                let frames = d.len() / out_ch.max(1);
-                                fill(&mut |i, s| d[i] = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, frames)
-                            },
-                            err_out,
-                            None,
-                        ),
-                        other => return Err(AppError::unsupported(format!("Формат вывода {other:?} не поддерживается"))),
-                    }
-                    .map_err(|e| AppError::platform(format!("Не удалось открыть вывод звука: {e}")))?;
-
-                    out_stream.play().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
-                    Ok((out_stream, out_rate, dev_name(&output)))
-                })();
+                let res = find_device(&host, &out_name, false)
+                    .ok_or_else(|| AppError::not_found("Устройство вывода звука не найдено"))
+                    .and_then(|output| speaker.open(&output));
 
                 match res {
-                    Ok((stream, out_rate, out_dev)) => {
-                        let _ = ready_tx.send(Ok((out_rate, out_dev)));
-                        let _ = cmd_rx.recv();
-                        drop(stream);
+                    Ok((stream, out_dev)) => {
+                        if ready_tx.send(Ok(out_dev)).is_ok() {
+                            speaker.run(&host, &out_name, cmd_rx, stream);
+                        }
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -1003,16 +1091,14 @@ impl AudioOutput {
             })
             .map_err(|e| AppError::internal(format!("tts audio thread: {e}")))?;
 
-        let (out_rate, output_device) = ready_rx
+        let output_device = ready_rx
             .recv_timeout(std::time::Duration::from_secs(8))
             .map_err(|_| AppError::Timeout("Устройство вывода звука не отвечает".into()))??;
 
         Ok(Arc::new(AudioOutput {
             cmd: cmd_tx,
             playback,
-            out_rate,
             levels,
-            play_resampler: Mutex::new(Resampler::new(SPEAKER_RATE, out_rate)),
             output_device,
             speaking,
         }))
@@ -1022,26 +1108,21 @@ impl AudioOutput {
         if pcm.is_empty() {
             return;
         }
-        let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
-        let mut out = Vec::with_capacity(input.len() * self.out_rate as usize / SPEAKER_RATE as usize + 8);
-        self.play_resampler.lock().process(&input, &mut out);
-        let mut q = self.playback.lock();
-        q.extend(out);
-        let cap = self.out_rate as usize * 120;
-        while q.len() > cap {
-            q.pop_front();
+        let mut playback = self.playback.lock();
+        if playback.ready {
+            playback.enqueue(pcm, 120);
+            self.speaking.store(true, Ordering::Relaxed);
         }
-        self.speaking.store(true, Ordering::Relaxed);
     }
 
     pub fn clear_playback(&self) {
-        self.playback.lock().clear();
+        self.playback.lock().queue.clear();
         Levels::set(&self.levels.output, 0.0);
         self.speaking.store(false, Ordering::Relaxed);
     }
 
     pub fn is_playing(&self) -> bool {
-        !self.playback.lock().is_empty() || self.speaking.load(Ordering::Relaxed)
+        !self.playback.lock().queue.is_empty() || self.speaking.load(Ordering::Relaxed)
     }
 
     pub fn stop(&self) {
@@ -1070,6 +1151,39 @@ mod tests {
         assert!(devices.acquire("USB", "speakers").is_some());
     }
     use super::*;
+
+    #[test]
+    fn raw_mic_downmixes_across_callbacks_and_drops_when_full() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut input = RawMicInput { samples: [0.0; RAW_MIC_FRAMES], len: 0, tx, dropped: dropped.clone() };
+        let mut half = [0.25, 0.75].into_iter().cycle().take(RAW_MIC_FRAMES);
+        input.push(&mut half, 2);
+        assert!(rx.try_recv().is_err());
+        input.push(&mut std::iter::repeat_n(0.0, RAW_MIC_FRAMES * 3), 2);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        let samples = rx.try_recv().unwrap().samples;
+        assert!(samples[..RAW_MIC_FRAMES / 2].iter().all(|&s| s == 0.5));
+        assert!(samples[RAW_MIC_FRAMES / 2..].iter().all(|&s| s == 0.0));
+        assert!(rx.try_recv().is_err());
+        input.push(&mut std::iter::repeat_n(0.25, RAW_MIC_FRAMES * 2), 2);
+        assert_eq!(rx.try_recv().unwrap().samples, [0.25; RAW_MIC_FRAMES]);
+    }
+
+    #[test]
+    fn output_recovery_drops_stale_audio_and_resamples_at_new_rate() {
+        let mut playback = Playback::new();
+        playback.enqueue(&[2048; 240], 1);
+        let initial_frames = playback.queue.len();
+        playback.ready = false;
+        playback.enqueue(&[4096; 240], 1);
+        assert_eq!(playback.queue.len(), initial_frames);
+        playback.reset(48_000);
+        assert!(playback.queue.is_empty());
+        playback.enqueue(&[8192; 240], 1);
+        assert!((playback.queue.len() as i64 - 480).abs() <= 2);
+        assert_eq!(playback.queue.back(), Some(&0.25));
+    }
 
     #[tokio::test]
     async fn delayed_audio_is_discarded_instead_of_replayed_seconds_later() {
