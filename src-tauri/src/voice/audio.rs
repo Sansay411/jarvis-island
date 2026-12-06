@@ -7,7 +7,7 @@
 //! levels of both directions are published for the island's visualiser.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -243,7 +243,7 @@ impl ConditionerControl {
 
 enum Cmd {
     Stop,
-    SpeakerInvalidated(u64),
+    SpeakerInvalidated(Arc<SpeakerState>),
 }
 
 struct Playback {
@@ -290,14 +290,8 @@ impl Playback {
         self.ready = true;
     }
 
-    fn suspend_if_idle(&mut self, speaking: bool) -> bool {
-        if !self.ready || speaking || !self.queue.is_empty() {
-            return false;
-        }
-        self.ready = false;
-        self.rate = SPEAKER_RATE;
-        self.resampler = Resampler::new(SPEAKER_RATE, SPEAKER_RATE);
-        true
+    fn is_idle(&self, speaking: bool) -> bool {
+        self.ready && !speaking && self.queue.is_empty()
     }
 
     fn enqueue(&mut self, pcm: &[i16], max_seconds: usize) {
@@ -509,7 +503,36 @@ type OpenedStreams = (Option<cpal::Stream>, OpenedSpeaker, u32, f32, String);
 struct OpenedSpeaker {
     _stream: cpal::Stream,
     name: String,
-    generation: u64,
+    rate: u32,
+    state: Arc<SpeakerState>,
+}
+
+#[derive(Default)]
+struct SpeakerState(AtomicU8);
+
+impl SpeakerState {
+    const PENDING: u8 = 0;
+    const ACTIVE: u8 = 1;
+    const INACTIVE: u8 = 2;
+
+    fn is_active(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::ACTIVE
+    }
+
+    fn promote(&self, fallback: Option<&Self>) -> bool {
+        if self.0.compare_exchange(Self::PENDING, Self::ACTIVE, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return false;
+        }
+        if fallback.is_some_and(|old| !old.deactivate()) {
+            self.deactivate();
+            return false;
+        }
+        true
+    }
+
+    fn deactivate(&self) -> bool {
+        self.0.swap(Self::INACTIVE, Ordering::AcqRel) == Self::ACTIVE
+    }
 }
 
 struct Speaker {
@@ -524,45 +547,53 @@ struct Speaker {
 
 impl Speaker {
     fn open(&self, output: &cpal::Device) -> AppResult<OpenedSpeaker> {
+        let opened = self.start(output)?;
+        if self.activate(&opened, None) {
+            Ok(opened)
+        } else {
+            Err(AppError::platform("Поток вывода звука недоступен"))
+        }
+    }
+
+    fn start(&self, output: &cpal::Device) -> AppResult<OpenedSpeaker> {
         let name = dev_name(output);
         let cfg = output.default_output_config().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
         let conf = cfg.config();
         let channels = usize::from(conf.channels).max(1);
         let rate = conf.sample_rate;
-        let generation = self.generation.load(Ordering::Acquire);
-        let active_generation = self.generation.clone();
-        let armed = Arc::new(AtomicBool::new(false));
-        let armed_callback = armed.clone();
+        let state = Arc::new(SpeakerState::default());
+        let fill_state = state.clone();
         let (playback, levels, speaking, paused) =
             (self.playback.clone(), self.levels.clone(), self.speaking.clone(), self.paused.clone());
         let fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
-            let mut playback = playback.try_lock().filter(|p| {
-                armed_callback.load(Ordering::Acquire)
-                    && active_generation.load(Ordering::Acquire) == generation
-                    && p.ready
-                    && !paused.load(Ordering::Acquire)
-            });
+            let Some(mut playback) = playback.try_lock().filter(|p| fill_state.is_active() && p.ready) else {
+                for i in 0..frames * channels {
+                    buf(i, 0.0);
+                }
+                return;
+            };
+            let paused = paused.load(Ordering::Acquire);
             let mut sq = 0.0;
             for frame in 0..frames {
-                let sample = playback.as_mut().and_then(|p| p.queue.pop_front()).unwrap_or(0.0);
+                let sample = if paused { 0.0 } else { playback.queue.pop_front().unwrap_or(0.0) };
                 sq += sample * sample;
                 for channel in 0..channels {
                     buf(frame * channels + channel, sample);
                 }
             }
-            let playing = playback.as_ref().is_some_and(|p| !p.queue.is_empty());
+            let playing = !paused && !playback.queue.is_empty();
             let level = if frames > 0 { (sq / frames as f32).sqrt() } else { 0.0 };
             Levels::set(&levels.output, perceptual(level));
             speaking.store(playing || level > 0.001, Ordering::Relaxed);
         };
         let cmd = self.cmd.clone();
-        let invalidated = AtomicBool::new(false);
+        let error_state = state.clone();
         let failed_generation = self.generation.clone();
         let on_error = move |error: cpal::Error| {
             if matches!(error.kind(), cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable) {
-                if !invalidated.swap(true, Ordering::Relaxed) {
+                if error_state.deactivate() {
                     failed_generation.fetch_add(1, Ordering::AcqRel);
-                    let _ = cmd.send(Cmd::SpeakerInvalidated(generation));
+                    let _ = cmd.send(Cmd::SpeakerInvalidated(error_state.clone()));
                 }
             } else {
                 tracing::warn!("speaker stream error: {error}");
@@ -584,15 +615,23 @@ impl Speaker {
             other => return Err(AppError::unsupported(format!("Формат вывода {other:?} не поддерживается"))),
         }.map_err(|e| AppError::platform(format!("Не удалось открыть вывод звука: {e}")))?;
         stream.play().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
+        Ok(OpenedSpeaker { _stream: stream, name, rate, state })
+    }
+
+    fn activate(&self, opened: &OpenedSpeaker, fallback: Option<&OpenedSpeaker>) -> bool {
         let mut playback = self.playback.lock();
-        let current = self.generation.load(Ordering::Acquire);
-        playback.invalidate(current);
-        if current == generation {
-            playback.resume(rate);
-            self.headphones.store(is_headphones(&name), Ordering::Relaxed);
-            armed.store(true, Ordering::Release);
+        if fallback.is_some_and(|old| !old.state.is_active() || !playback.is_idle(self.speaking.load(Ordering::Relaxed))) {
+            return false;
         }
-        Ok(OpenedSpeaker { _stream: stream, name, generation })
+        if !opened.state.promote(fallback.map(|old| old.state.as_ref())) {
+            return false;
+        }
+        playback.invalidate(self.generation.load(Ordering::Acquire));
+        if opened.state.is_active() {
+            playback.resume(opened.rate);
+            self.headphones.store(is_headphones(&opened.name), Ordering::Relaxed);
+        }
+        true
     }
 
     fn run(
@@ -611,8 +650,8 @@ impl Speaker {
             };
             match event {
                 Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(Cmd::SpeakerInvalidated(generation)) => {
-                    if active.as_ref().is_some_and(|s| s.generation == generation) {
+                Ok(Cmd::SpeakerInvalidated(state)) => {
+                    if active.as_ref().is_some_and(|s| Arc::ptr_eq(&s.state, &state)) {
                         drop(active.take());
                         self.playback.lock().invalidate(self.generation.load(Ordering::Acquire));
                         self.speaking.store(false, Ordering::Relaxed);
@@ -623,17 +662,20 @@ impl Speaker {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     retry = Duration::from_secs(2);
-                    let selected = if active.is_some() {
-                        let Some(output) = preferred_output(host, preferred) else { continue };
-                        if !self.playback.lock().suspend_if_idle(self.speaking.load(Ordering::Relaxed)) {
+                    if let Some(fallback) = &active {
+                        if !self.playback.lock().is_idle(self.speaking.load(Ordering::Relaxed)) {
                             continue;
                         }
-                        drop(active.take());
-                        Some(output)
-                    } else {
-                        preferred_output(host, preferred)
-                    };
-                    active = selected.and_then(|output| self.open(&output).ok());
+                        let Some(output) = preferred_output(host, preferred) else { continue };
+                        if let Ok(opened) = self.start(&output) {
+                            if self.activate(&opened, Some(fallback)) {
+                                tracing::info!(output = %opened.name, "preferred speaker stream restored");
+                                active = Some(opened);
+                            }
+                        }
+                        continue;
+                    }
+                    active = preferred_output(host, preferred).and_then(|output| self.open(&output).ok());
                     if active.is_none() {
                         active = host.default_output_device().and_then(|output| self.open(&output).ok());
                     }
@@ -1289,14 +1331,30 @@ mod tests {
         let mut playback = Playback::new();
         playback.resume(48_000);
         playback.enqueue(&[8192; 240], 1);
-        assert!(!playback.suspend_if_idle(false));
+        assert!(!playback.is_idle(false));
         playback.queue.clear();
-        assert!(!playback.suspend_if_idle(true));
-        assert!(playback.suspend_if_idle(false));
-        playback.enqueue(&[8192; 240], 1);
+        assert!(!playback.is_idle(true));
+        assert!(playback.is_idle(false));
         playback.resume(44_100);
+        playback.enqueue(&[8192; 240], 1);
         assert!((playback.queue.len() as i64 - 441).abs() <= 2);
         assert_eq!(playback.queue.back(), Some(&0.25));
+    }
+
+    #[test]
+    fn failed_preferred_stream_cannot_be_promoted_over_working_fallback() {
+        let fallback = SpeakerState::default();
+        assert!(fallback.promote(None));
+        let failed = SpeakerState::default();
+        assert!(!failed.deactivate());
+        assert!(!failed.promote(Some(&fallback)));
+        assert!(fallback.is_active());
+
+        let replacement = SpeakerState::default();
+        assert!(replacement.promote(Some(&fallback)));
+        assert!(!fallback.is_active());
+        assert!(!fallback.deactivate());
+        assert!(replacement.is_active());
     }
 
     #[tokio::test]
