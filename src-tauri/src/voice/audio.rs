@@ -243,7 +243,7 @@ impl ConditionerControl {
 
 enum Cmd {
     Stop,
-    SpeakerInvalidated,
+    SpeakerInvalidated(u64),
 }
 
 struct Playback {
@@ -288,6 +288,16 @@ impl Playback {
         self.rate = rate;
         self.resampler = resampler;
         self.ready = true;
+    }
+
+    fn suspend_if_idle(&mut self, speaking: bool) -> bool {
+        if !self.ready || speaking || !self.queue.is_empty() {
+            return false;
+        }
+        self.ready = false;
+        self.rate = SPEAKER_RATE;
+        self.resampler = Resampler::new(SPEAKER_RATE, SPEAKER_RATE);
+        true
     }
 
     fn enqueue(&mut self, pcm: &[i16], max_seconds: usize) {
@@ -454,6 +464,17 @@ fn find_device(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Devic
         .or_else(|| if input { host.default_input_device() } else { host.default_output_device() })
 }
 
+fn using_fallback(preferred: &str, active: &str) -> bool {
+    !preferred.trim().is_empty() && preferred != active
+}
+
+fn preferred_output(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    host.output_devices().ok()?.find(|device| dev_name(device) == name)
+}
+
 /// Open the microphone and capture for a moment, nothing else. Run in a
 /// fresh process (`jarvis.exe --probe-mic NAME`) it tells a microphone that
 /// is really broken from an audio stack wedged inside the running app: after
@@ -483,7 +504,13 @@ pub fn probe_input(name: &str) -> Result<String, String> {
     }
 }
 
-type OpenedStreams = (Option<cpal::Stream>, cpal::Stream, u32, f32, String, String);
+type OpenedStreams = (Option<cpal::Stream>, OpenedSpeaker, u32, f32, String);
+
+struct OpenedSpeaker {
+    _stream: cpal::Stream,
+    name: String,
+    generation: u64,
+}
 
 struct Speaker {
     playback: Arc<Mutex<Playback>>,
@@ -496,7 +523,7 @@ struct Speaker {
 }
 
 impl Speaker {
-    fn open(&self, output: &cpal::Device) -> AppResult<(cpal::Stream, String)> {
+    fn open(&self, output: &cpal::Device) -> AppResult<OpenedSpeaker> {
         let name = dev_name(output);
         let cfg = output.default_output_config().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
         let conf = cfg.config();
@@ -535,7 +562,7 @@ impl Speaker {
             if matches!(error.kind(), cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable) {
                 if !invalidated.swap(true, Ordering::Relaxed) {
                     failed_generation.fetch_add(1, Ordering::AcqRel);
-                    let _ = cmd.send(Cmd::SpeakerInvalidated);
+                    let _ = cmd.send(Cmd::SpeakerInvalidated(generation));
                 }
             } else {
                 tracing::warn!("speaker stream error: {error}");
@@ -565,34 +592,54 @@ impl Speaker {
             self.headphones.store(is_headphones(&name), Ordering::Relaxed);
             armed.store(true, Ordering::Release);
         }
-        Ok((stream, name))
+        Ok(OpenedSpeaker { _stream: stream, name, generation })
     }
 
     fn run(
-        &self, host: &cpal::Host, output_name: &str, cmd: std::sync::mpsc::Receiver<Cmd>, mut stream: cpal::Stream,
+        &self, host: &cpal::Host, preferred: &str, cmd: std::sync::mpsc::Receiver<Cmd>, stream: OpenedSpeaker,
     ) {
-        while let Ok(Cmd::SpeakerInvalidated) = cmd.recv() {
-            drop(stream);
-            self.playback.lock().invalidate(self.generation.load(Ordering::Acquire));
-            self.speaking.store(false, Ordering::Relaxed);
-            Levels::set(&self.levels.output, 0.0);
-            tracing::warn!("speaker stream invalidated; reopening output device");
-            loop {
-                match cmd.recv_timeout(std::time::Duration::from_millis(500)) {
-                    Ok(Cmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                    Ok(Cmd::SpeakerInvalidated) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                if let Some(output) = find_device(host, output_name, false) {
-                    if let Ok((opened, name)) = self.open(&output) {
-                        tracing::info!(output = %name, "speaker stream reopened");
-                        stream = opened;
-                        break;
+        use std::sync::mpsc::RecvTimeoutError;
+        use std::time::Duration;
+
+        let mut active = Some(stream);
+        let mut retry = Duration::from_secs(2);
+        loop {
+            let event = if active.as_ref().is_some_and(|s| !using_fallback(preferred, &s.name)) {
+                cmd.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                cmd.recv_timeout(retry)
+            };
+            match event {
+                Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Cmd::SpeakerInvalidated(generation)) => {
+                    if active.as_ref().is_some_and(|s| s.generation == generation) {
+                        drop(active.take());
+                        self.playback.lock().invalidate(self.generation.load(Ordering::Acquire));
+                        self.speaking.store(false, Ordering::Relaxed);
+                        Levels::set(&self.levels.output, 0.0);
+                        tracing::warn!("speaker stream invalidated; reopening output device");
+                        retry = Duration::from_millis(500);
                     }
                 }
-                // Do not log continuously while an audio endpoint is unplugged.
-                if matches!(cmd.recv_timeout(std::time::Duration::from_secs(2)), Ok(Cmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) {
-                    return;
+                Err(RecvTimeoutError::Timeout) => {
+                    retry = Duration::from_secs(2);
+                    let selected = if active.is_some() {
+                        let Some(output) = preferred_output(host, preferred) else { continue };
+                        if !self.playback.lock().suspend_if_idle(self.speaking.load(Ordering::Relaxed)) {
+                            continue;
+                        }
+                        drop(active.take());
+                        Some(output)
+                    } else {
+                        preferred_output(host, preferred)
+                    };
+                    active = selected.and_then(|output| self.open(&output).ok());
+                    if active.is_none() {
+                        active = host.default_output_device().and_then(|output| self.open(&output).ok());
+                    }
+                    if let Some(opened) = &active {
+                        tracing::info!(output = %opened.name, "speaker stream reopened");
+                    }
                 }
             }
         }
@@ -759,16 +806,16 @@ impl AudioIo {
 
                     // ---- speaker ----
                     *stage_t.lock() = format!("Вывод звука «{out_dev_name}»");
-                    let (out_stream, out_dev_name) = speaker.open(&output)?;
+                    let out_stream = speaker.open(&output)?;
                     if let Some(s) = &in_stream {
                         s.play().map_err(|e| AppError::platform(format!("Микрофон: {e}")))?;
                     }
-                    Ok((in_stream, out_stream, in_rate, start_gain, in_dev_name, out_dev_name))
+                    Ok((in_stream, out_stream, in_rate, start_gain, in_dev_name))
                 })();
                 // Devices answered (opened or failed): another attempt may start.
                 drop(opening);
                 match result {
-                    Ok((in_stream, out_stream, in_rate, start_gain, in_dev, out_dev)) => {
+                    Ok((in_stream, out_stream, in_rate, start_gain, in_dev)) => {
                         // Logged even when the caller already gave up waiting:
                         // shows how slow a device really was.
                         tracing::info!(
@@ -778,10 +825,10 @@ impl AudioIo {
                             gain_mode = cond_cfg.gain.label(),
                             noise = cond_cfg.noise.label(),
                             input = %in_dev,
-                            output = %out_dev,
+                            output = %out_stream.name,
                             "audio devices opened"
                         );
-                        if ready_tx.send(Ok((in_rate, start_gain, in_dev, out_dev))).is_ok() {
+                        if ready_tx.send(Ok((in_rate, start_gain, in_dev, out_stream.name.clone()))).is_ok() {
                             speaker.run(&host, &out_name, cmd_rx, out_stream);
                         }
                         drop(in_stream);
@@ -1125,8 +1172,8 @@ impl AudioOutput {
                     .and_then(|output| speaker.open(&output));
 
                 match res {
-                    Ok((stream, out_dev)) => {
-                        if ready_tx.send(Ok(out_dev)).is_ok() {
+                    Ok(stream) => {
+                        if ready_tx.send(Ok(stream.name.clone())).is_ok() {
                             speaker.run(&host, &out_name, cmd_rx, stream);
                         }
                     }
@@ -1230,6 +1277,25 @@ mod tests {
         playback.resume(48_000);
         assert!(playback.ready);
         assert!((playback.queue.len() as i64 - 480).abs() <= 2);
+        assert_eq!(playback.queue.back(), Some(&0.25));
+    }
+
+    #[test]
+    fn preferred_output_switch_waits_for_fallback_playback_to_finish() {
+        assert!(using_fallback("Headphones", "Speakers"));
+        assert!(!using_fallback("Headphones", "Headphones"));
+        assert!(!using_fallback("", "Speakers"));
+
+        let mut playback = Playback::new();
+        playback.resume(48_000);
+        playback.enqueue(&[8192; 240], 1);
+        assert!(!playback.suspend_if_idle(false));
+        playback.queue.clear();
+        assert!(!playback.suspend_if_idle(true));
+        assert!(playback.suspend_if_idle(false));
+        playback.enqueue(&[8192; 240], 1);
+        playback.resume(44_100);
+        assert!((playback.queue.len() as i64 - 441).abs() <= 2);
         assert_eq!(playback.queue.back(), Some(&0.25));
     }
 
