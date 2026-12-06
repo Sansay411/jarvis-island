@@ -505,6 +505,7 @@ struct OpenedSpeaker {
     name: String,
     rate: u32,
     state: Arc<SpeakerState>,
+    rendered: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 #[derive(Default)]
@@ -512,15 +513,17 @@ struct SpeakerState(AtomicU8);
 
 impl SpeakerState {
     const PENDING: u8 = 0;
-    const ACTIVE: u8 = 1;
-    const INACTIVE: u8 = 2;
+    const RENDERING: u8 = 1;
+    const ACTIVE: u8 = 2;
+    const INACTIVE: u8 = 3;
 
     fn is_active(&self) -> bool {
         self.0.load(Ordering::Acquire) == Self::ACTIVE
     }
 
     fn promote(&self, fallback: Option<&Self>) -> bool {
-        if self.0.compare_exchange(Self::PENDING, Self::ACTIVE, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        let expected = if fallback.is_some() { Self::RENDERING } else { Self::PENDING };
+        if self.0.compare_exchange(expected, Self::ACTIVE, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return false;
         }
         if fallback.is_some_and(|old| !old.deactivate()) {
@@ -528,6 +531,10 @@ impl SpeakerState {
             return false;
         }
         true
+    }
+
+    fn mark_rendering(&self) -> bool {
+        self.0.compare_exchange(Self::PENDING, Self::RENDERING, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     fn deactivate(&self) -> bool {
@@ -547,7 +554,7 @@ struct Speaker {
 
 impl Speaker {
     fn open(&self, output: &cpal::Device) -> AppResult<OpenedSpeaker> {
-        let opened = self.start(output)?;
+        let opened = self.start(output, false)?;
         if self.activate(&opened, None) {
             Ok(opened)
         } else {
@@ -555,7 +562,7 @@ impl Speaker {
         }
     }
 
-    fn start(&self, output: &cpal::Device) -> AppResult<OpenedSpeaker> {
+    fn start(&self, output: &cpal::Device, confirm_render: bool) -> AppResult<OpenedSpeaker> {
         let name = dev_name(output);
         let cfg = output.default_output_config().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
         let conf = cfg.config();
@@ -563,12 +570,25 @@ impl Speaker {
         let rate = conf.sample_rate;
         let state = Arc::new(SpeakerState::default());
         let fill_state = state.clone();
+        let (mut first_render, rendered) = if confirm_render {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let (playback, levels, speaking, paused) =
             (self.playback.clone(), self.levels.clone(), self.speaking.clone(), self.paused.clone());
-        let fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
+        let mut fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
             let Some(mut playback) = playback.try_lock().filter(|p| fill_state.is_active() && p.ready) else {
                 for i in 0..frames * channels {
                     buf(i, 0.0);
+                }
+                if frames != 0 {
+                    if let Some(tx) = first_render.take() {
+                        if fill_state.mark_rendering() {
+                            let _ = tx.try_send(());
+                        }
+                    }
                 }
                 return;
             };
@@ -615,7 +635,7 @@ impl Speaker {
             other => return Err(AppError::unsupported(format!("Формат вывода {other:?} не поддерживается"))),
         }.map_err(|e| AppError::platform(format!("Не удалось открыть вывод звука: {e}")))?;
         stream.play().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
-        Ok(OpenedSpeaker { _stream: stream, name, rate, state })
+        Ok(OpenedSpeaker { _stream: stream, name, rate, state, rendered })
     }
 
     fn activate(&self, opened: &OpenedSpeaker, fallback: Option<&OpenedSpeaker>) -> bool {
@@ -667,8 +687,10 @@ impl Speaker {
                             continue;
                         }
                         let Some(output) = preferred_output(host, preferred) else { continue };
-                        if let Ok(opened) = self.start(&output) {
-                            if self.activate(&opened, Some(fallback)) {
+                        if let Ok(mut opened) = self.start(&output, true) {
+                            // WASAPI queues play(); a render callback confirms it actually started.
+                            if opened.rendered.take().is_some_and(|rx| rx.recv_timeout(Duration::from_secs(2)).is_ok())
+                                && self.activate(&opened, Some(fallback)) {
                                 tracing::info!(output = %opened.name, "preferred speaker stream restored");
                                 active = Some(opened);
                             }
@@ -1351,6 +1373,9 @@ mod tests {
         assert!(fallback.is_active());
 
         let replacement = SpeakerState::default();
+        assert!(!replacement.promote(Some(&fallback)));
+        assert!(fallback.is_active());
+        assert!(replacement.mark_rendering());
         assert!(replacement.promote(Some(&fallback)));
         assert!(!fallback.is_active());
         assert!(!fallback.deactivate());
