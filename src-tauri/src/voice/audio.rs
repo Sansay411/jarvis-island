@@ -251,6 +251,7 @@ struct Playback {
     resampler: Resampler,
     rate: u32,
     ready: bool,
+    generation: u64,
 }
 
 impl Playback {
@@ -260,23 +261,47 @@ impl Playback {
             resampler: Resampler::new(SPEAKER_RATE, SPEAKER_RATE),
             rate: SPEAKER_RATE,
             ready: true,
+            generation: 0,
         }
     }
 
-    fn reset(&mut self, rate: u32) {
-        self.queue.clear();
+    fn invalidate(&mut self, generation: u64) {
+        if self.generation == generation {
+            return;
+        }
+        self.generation = generation;
+        if self.ready {
+            self.queue.clear();
+            self.rate = SPEAKER_RATE;
+            self.resampler = Resampler::new(SPEAKER_RATE, SPEAKER_RATE);
+            self.ready = false;
+        }
+    }
+
+    fn resume(&mut self, rate: u32) {
+        let mut resampler = Resampler::new(SPEAKER_RATE, rate);
+        if rate != self.rate && !self.queue.is_empty() {
+            let mut buffered = Vec::new();
+            resampler.process(self.queue.make_contiguous(), &mut buffered);
+            self.queue = buffered.into();
+        }
         self.rate = rate;
-        self.resampler = Resampler::new(SPEAKER_RATE, rate);
+        self.resampler = resampler;
         self.ready = true;
     }
 
     fn enqueue(&mut self, pcm: &[i16], max_seconds: usize) {
-        if !self.ready || pcm.is_empty() {
+        if pcm.is_empty() {
             return;
         }
         let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
-        let mut out = Vec::with_capacity(input.len() * self.rate as usize / SPEAKER_RATE as usize + 8);
-        self.resampler.process(&input, &mut out);
+        let out = if self.rate == SPEAKER_RATE {
+            input
+        } else {
+            let mut out = Vec::with_capacity(input.len() * self.rate as usize / SPEAKER_RATE as usize + 8);
+            self.resampler.process(&input, &mut out);
+            out
+        };
         let cap = self.rate as usize * max_seconds;
         let offset = out.len().saturating_sub(cap);
         let excess = (self.queue.len() + out.len() - offset).saturating_sub(cap);
@@ -288,6 +313,7 @@ impl Playback {
 pub struct AudioIo {
     cmd: std::sync::mpsc::Sender<Cmd>,
     playback: Arc<Mutex<Playback>>,
+    output_generation: Arc<AtomicU64>,
     pub in_rate: u32,
     pub start_gain_db: f32,
     pub levels: Arc<Levels>,
@@ -461,6 +487,7 @@ type OpenedStreams = (Option<cpal::Stream>, cpal::Stream, u32, f32, String, Stri
 
 struct Speaker {
     playback: Arc<Mutex<Playback>>,
+    generation: Arc<AtomicU64>,
     levels: Arc<Levels>,
     speaking: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
@@ -475,10 +502,19 @@ impl Speaker {
         let conf = cfg.config();
         let channels = usize::from(conf.channels).max(1);
         let rate = conf.sample_rate;
+        let generation = self.generation.load(Ordering::Acquire);
+        let active_generation = self.generation.clone();
+        let armed = Arc::new(AtomicBool::new(false));
+        let armed_callback = armed.clone();
         let (playback, levels, speaking, paused) =
             (self.playback.clone(), self.levels.clone(), self.speaking.clone(), self.paused.clone());
         let fill = move |buf: &mut dyn FnMut(usize, f32), frames: usize| {
-            let mut playback = if paused.load(Ordering::Acquire) { None } else { playback.try_lock() };
+            let mut playback = playback.try_lock().filter(|p| {
+                armed_callback.load(Ordering::Acquire)
+                    && active_generation.load(Ordering::Acquire) == generation
+                    && p.ready
+                    && !paused.load(Ordering::Acquire)
+            });
             let mut sq = 0.0;
             for frame in 0..frames {
                 let sample = playback.as_mut().and_then(|p| p.queue.pop_front()).unwrap_or(0.0);
@@ -494,9 +530,11 @@ impl Speaker {
         };
         let cmd = self.cmd.clone();
         let invalidated = AtomicBool::new(false);
+        let failed_generation = self.generation.clone();
         let on_error = move |error: cpal::Error| {
             if matches!(error.kind(), cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable) {
                 if !invalidated.swap(true, Ordering::Relaxed) {
+                    failed_generation.fetch_add(1, Ordering::AcqRel);
                     let _ = cmd.send(Cmd::SpeakerInvalidated);
                 }
             } else {
@@ -519,8 +557,14 @@ impl Speaker {
             other => return Err(AppError::unsupported(format!("Формат вывода {other:?} не поддерживается"))),
         }.map_err(|e| AppError::platform(format!("Не удалось открыть вывод звука: {e}")))?;
         stream.play().map_err(|e| AppError::platform(format!("Вывод звука: {e}")))?;
-        self.playback.lock().reset(rate);
-        self.headphones.store(is_headphones(&name), Ordering::Relaxed);
+        let mut playback = self.playback.lock();
+        let current = self.generation.load(Ordering::Acquire);
+        playback.invalidate(current);
+        if current == generation {
+            playback.resume(rate);
+            self.headphones.store(is_headphones(&name), Ordering::Relaxed);
+            armed.store(true, Ordering::Release);
+        }
         Ok((stream, name))
     }
 
@@ -529,11 +573,7 @@ impl Speaker {
     ) {
         while let Ok(Cmd::SpeakerInvalidated) = cmd.recv() {
             drop(stream);
-            {
-                let mut playback = self.playback.lock();
-                playback.ready = false;
-                playback.queue.clear();
-            }
+            self.playback.lock().invalidate(self.generation.load(Ordering::Acquire));
             self.speaking.store(false, Ordering::Relaxed);
             Levels::set(&self.levels.output, 0.0);
             tracing::warn!("speaker stream invalidated; reopening output device");
@@ -573,6 +613,7 @@ impl AudioIo {
         let (mic_tx, mic_rx) = mpsc::channel::<CapturedChunk>(MIC_QUEUE);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<(u32, f32, String, String)>>();
         let playback = Arc::new(Mutex::new(Playback::new()));
+        let output_generation = Arc::new(AtomicU64::new(0));
         let levels = Arc::new(Levels::default());
         let speaking = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
@@ -600,7 +641,7 @@ impl AudioIo {
         let stage = Arc::new(Mutex::new(String::from("Список аудиоустройств")));
         let stage_t = stage.clone();
         let (pb, lv, sp, pz, ctl_t) = (playback.clone(), levels.clone(), speaking.clone(), paused.clone(), cond_ctl.clone());
-        let speaker = Speaker { playback: pb.clone(), levels: lv.clone(), speaking: sp.clone(), paused: pz.clone(), headphones: headphones.clone(), cmd: cmd_tx.clone() };
+        let speaker = Speaker { playback: pb.clone(), generation: output_generation.clone(), levels: lv.clone(), speaking: sp.clone(), paused: pz.clone(), headphones: headphones.clone(), cmd: cmd_tx.clone() };
         let (in_name, out_name) = (input_name.to_string(), output_name.to_string());
         std::thread::Builder::new()
             .name("voice-audio".into())
@@ -762,6 +803,7 @@ impl AudioIo {
             Arc::new(AudioIo {
                 cmd: cmd_tx,
                 playback,
+                output_generation,
                 in_rate,
                 start_gain_db,
                 levels,
@@ -794,7 +836,9 @@ impl AudioIo {
     /// Queue model audio (PCM16 mono at 24 kHz).
     pub fn play_pcm16(&self, pcm: &[i16]) {
         // Hard cap (~90 s) so a runaway stream can't grow memory unbounded.
-        self.playback.lock().enqueue(pcm, 90);
+        let mut playback = self.playback.lock();
+        playback.invalidate(self.output_generation.load(Ordering::Acquire));
+        playback.enqueue(pcm, 90);
     }
 
     pub fn headphones(&self) -> bool {
@@ -1028,6 +1072,7 @@ impl Drop for AudioIo {
 pub struct AudioOutput {
     cmd: std::sync::mpsc::Sender<Cmd>,
     playback: Arc<Mutex<Playback>>,
+    output_generation: Arc<AtomicU64>,
     pub levels: Arc<Levels>,
     pub output_device: String,
     speaking: Arc<AtomicBool>,
@@ -1038,13 +1083,14 @@ impl AudioOutput {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<AppResult<String>>();
         let playback = Arc::new(Mutex::new(Playback::new()));
+        let output_generation = Arc::new(AtomicU64::new(0));
         let levels = Arc::new(Levels::default());
         let speaking = Arc::new(AtomicBool::new(false));
 
         let null_output = cfg!(debug_assertions) && std::env::var("JARVIS_VOICE_OUTPUT").is_ok_and(|v| v == "null");
         let (pb, lv, sp) = (playback.clone(), levels.clone(), speaking.clone());
         let speaker = Speaker {
-            playback: pb.clone(), levels: lv.clone(), speaking: sp.clone(),
+            playback: pb.clone(), generation: output_generation.clone(), levels: lv.clone(), speaking: sp.clone(),
             paused: Arc::new(AtomicBool::new(false)), headphones: Arc::new(AtomicBool::new(false)), cmd: cmd_tx.clone(),
         };
         let out_name = output_name.to_string();
@@ -1098,6 +1144,7 @@ impl AudioOutput {
         Ok(Arc::new(AudioOutput {
             cmd: cmd_tx,
             playback,
+            output_generation,
             levels,
             output_device,
             speaking,
@@ -1109,10 +1156,9 @@ impl AudioOutput {
             return;
         }
         let mut playback = self.playback.lock();
-        if playback.ready {
-            playback.enqueue(pcm, 120);
-            self.speaking.store(true, Ordering::Relaxed);
-        }
+        playback.invalidate(self.output_generation.load(Ordering::Acquire));
+        playback.enqueue(pcm, 120);
+        self.speaking.store(true, Ordering::Relaxed);
     }
 
     pub fn clear_playback(&self) {
@@ -1174,13 +1220,15 @@ mod tests {
     fn output_recovery_drops_stale_audio_and_resamples_at_new_rate() {
         let mut playback = Playback::new();
         playback.enqueue(&[2048; 240], 1);
-        let initial_frames = playback.queue.len();
-        playback.ready = false;
-        playback.enqueue(&[4096; 240], 1);
-        assert_eq!(playback.queue.len(), initial_frames);
-        playback.reset(48_000);
+        playback.invalidate(1);
         assert!(playback.queue.is_empty());
         playback.enqueue(&[8192; 240], 1);
+        playback.invalidate(1);
+        playback.invalidate(2);
+        assert!(!playback.ready);
+        assert_eq!(playback.queue.len(), 240);
+        playback.resume(48_000);
+        assert!(playback.ready);
         assert!((playback.queue.len() as i64 - 480).abs() <= 2);
         assert_eq!(playback.queue.back(), Some(&0.25));
     }
