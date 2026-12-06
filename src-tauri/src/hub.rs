@@ -23,6 +23,51 @@ pub const EVT_SHELF: &str = "hub:shelf";
 pub const EVT_ROUTINES: &str = "hub:routines";
 pub const EVT_TTS_REQUEST: &str = "tts:request";
 
+const SHELF_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+static SHELF_PROBES: Mutex<usize> = parking_lot::const_mutex(0);
+
+pub(crate) enum ShelfProbe<T> {
+    Unchecked,
+    Probed(Option<T>),
+}
+
+pub(crate) fn shelf_metadata(path: &Path) -> ShelfProbe<std::fs::Metadata> {
+    probe_shelf(&SHELF_PROBES, SHELF_PROBE_TIMEOUT, {
+        let path = path.to_owned();
+        move || std::fs::metadata(path)
+    })
+}
+
+fn probe_shelf<T: Send + 'static>(
+    slots: &'static Mutex<usize>,
+    timeout: Duration,
+    probe: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> ShelfProbe<T> {
+    struct Slot(&'static Mutex<usize>);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            *self.0.lock() -= 1;
+        }
+    }
+    let slot = {
+        let mut active = slots.lock();
+        if *active >= 4 {
+            return ShelfProbe::Unchecked;
+        }
+        *active += 1;
+        Slot(slots)
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    if std::thread::Builder::new().name("shelf-probe".into()).spawn(move || {
+        let result = probe();
+        drop(slot);
+        let _ = tx.send(result);
+    }).is_err() {
+        return ShelfProbe::Unchecked;
+    }
+    ShelfProbe::Probed(rx.recv_timeout(timeout).ok().and_then(Result::ok))
+}
+
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS hub_tasks (
     id             TEXT PRIMARY KEY,
@@ -739,40 +784,35 @@ impl Hub {
     // ==================== 3. NOTCH HOLDING SHELF (TRAY) ====================
 
     pub fn shelf_list(&self) -> AppResult<Vec<ShelfItem>> {
-        self.store.with_conn(|conn| {
+        let mut items = self.store.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, kind, label, value, subtitle, size_bytes, pinned, created_at
                  FROM shelf_items
                  ORDER BY pinned DESC, created_at DESC",
             )?;
             let rows = stmt.query_map([], |r| {
-                let kind: String = r.get(1)?;
-                let value: String = r.get(3)?;
                 let stored_size: Option<i64> = r.get(5)?;
-                let (exists, size_bytes) = if kind == "file" {
-                    let p = Path::new(&value);
-                    let ex = p.exists();
-                    let sz = stored_size
-                        .map(|n| n.max(0) as u64)
-                        .or_else(|| p.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()));
-                    (ex, sz)
-                } else {
-                    (true, stored_size.map(|n| n.max(0) as u64))
-                };
                 Ok(ShelfItem {
                     id: r.get(0)?,
-                    kind,
+                    kind: r.get(1)?,
                     label: r.get(2)?,
-                    value,
+                    value: r.get(3)?,
                     subtitle: r.get(4)?,
-                    size_bytes,
-                    exists,
+                    size_bytes: stored_size.map(|n| n.max(0) as u64),
+                    exists: true,
                     pinned: r.get::<_, i64>(6)? != 0,
                     created_at: r.get(7)?,
                 })
             })?;
-            Ok(rows.filter_map(Result::ok).collect())
-        })
+            Ok(rows.filter_map(Result::ok).collect::<Vec<_>>())
+        })?;
+        for item in items.iter_mut().filter(|item| item.kind == "file") {
+            if let ShelfProbe::Probed(meta) = shelf_metadata(Path::new(&item.value)) {
+                item.exists = meta.is_some();
+                item.size_bytes = item.size_bytes.or_else(|| meta.filter(|m| m.is_file()).map(|m| m.len()));
+            }
+        }
+        Ok(items)
     }
 
     pub fn shelf_add_files(&self, paths: Vec<String>) -> AppResult<Vec<ShelfItem>> {
@@ -783,8 +823,10 @@ impl Hub {
                 continue;
             }
             let path = Path::new(&clean);
-            let exists = path.exists();
-            let meta = std::fs::metadata(path).ok();
+            let (exists, meta) = match shelf_metadata(path) {
+                ShelfProbe::Unchecked => (true, None),
+                ShelfProbe::Probed(meta) => (meta.is_some(), meta),
+            };
             let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
             let size_bytes = meta.filter(|m| m.is_file()).map(|m| m.len());
             let label = path
@@ -1539,6 +1581,21 @@ mod tests {
         let cancelled = hub.focus_cancel().unwrap();
         assert!(!cancelled.active);
         assert_eq!(cancelled.completed_today, 1);
+    }
+
+    #[test]
+    fn shelf_probe_returns_while_the_filesystem_is_still_waiting() {
+        let (release, blocked) = std::sync::mpsc::channel();
+        let result = probe_shelf(&SHELF_PROBES, Duration::from_millis(10), move || Ok(blocked.recv().unwrap()));
+        assert!(matches!(result, ShelfProbe::Probed(None)));
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn saturated_shelf_probes_leave_the_path_unchecked() {
+        static FULL: Mutex<usize> = parking_lot::const_mutex(4);
+        let result = probe_shelf::<()>(&FULL, Duration::ZERO, || panic!("all probe slots are occupied"));
+        assert!(matches!(result, ShelfProbe::Unchecked));
     }
 
     #[test]

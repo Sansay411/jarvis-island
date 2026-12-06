@@ -34,7 +34,7 @@ import type {
 } from "./types";
 import { liveItems, mergeItems, wrapItem, type ActiveItem } from "./items";
 import { Companion } from "./Companion";
-import { startPrefsFeed } from "../store/prefs";
+import { startPrefsFeed, usePrefs } from "../store/prefs";
 import "./overlay.css";
 
 export interface OverlayQaProps {
@@ -199,7 +199,8 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
   const [reportedMonitor, setMonitor] = useState<OverlayMonitor>(() => qa?.monitor ?? DEFAULT_MONITOR);
   const [cursor, setCursor] = useState<OverlayCursorState | null>(() => qa?.cursor ?? null);
   const [pulseSeq, setPulseSeq] = useState<number>(() => qa?.pulseSeq ?? 0);
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() => qa?.reducedMotion ?? false);
+  const nativeReducedMotion = usePrefs((s) => s.reduceMotion);
+  const reducedMotion = qa ? (qa.reducedMotion ?? false) : nativeReducedMotion;
   const [viewport, setViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -239,9 +240,6 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
     if (qa?.pulseSeq !== undefined) setPulseSeq(qa.pulseSeq);
   }, [qa?.pulseSeq]);
 
-  useEffect(() => {
-    if (qa?.reducedMotion !== undefined) setReducedMotion(qa.reducedMotion);
-  }, [qa?.reducedMotion]);
 
   // Track viewport size.
   useEffect(() => {
@@ -264,17 +262,6 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
       setActive((prev) => mergeItems(prev, incoming, payload.replace));
     };
 
-    const syncSettings = async () => {
-      try {
-        const view = await invoke<{ settings?: { reduceMotion?: boolean } }>("settings_get");
-        if (alive && typeof view?.settings?.reduceMotion === "boolean") {
-          setReducedMotion(view.settings.reduceMotion);
-        }
-      } catch {
-        // Fallback to OS prefers-reduced-motion media query.
-      }
-    };
-
     // The companion wears the island's current look.
     void startPrefsFeed();
 
@@ -294,9 +281,6 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
       listen("overlay:pulse", () => {
         if (alive) setPulseSeq((n) => n + 1);
       }),
-      listen("settings:changed", () => {
-        void syncSettings();
-      }),
     ]).then((fns) => {
       if (!alive) {
         fns.forEach((f) => f());
@@ -312,7 +296,6 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
           setCursor(snap.cursor ?? null);
         })
         .catch(() => {});
-      void syncSettings();
     });
 
     return () => {

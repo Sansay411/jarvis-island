@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use crate::agent::{Agent, AgentStatus, HistoryItem, SendResult};
 use crate::ai::{self, types::{ChatMessage, Completion, Role}};
 use crate::error::{AppError, AppResult};
+use crate::platform;
 use crate::state::AppState;
 use crate::store::{
     secrets,
@@ -20,13 +21,15 @@ use crate::store::{
 // ---------- agent ----------
 
 #[tauri::command]
-pub fn agent_status(agent: State<'_, Arc<Agent>>) -> AgentStatus {
-    agent.status()
+pub async fn agent_status(agent: State<'_, Arc<Agent>>) -> AppResult<AgentStatus> {
+    let agent = agent.inner().clone();
+    platform::blocking(move || Ok(agent.status())).await
 }
 
 #[tauri::command]
-pub fn agent_send(agent: State<'_, Arc<Agent>>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
-    agent.send(text, attachments, turn_id)
+pub async fn agent_send(agent: State<'_, Arc<Agent>>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
+    let agent = agent.inner().clone();
+    platform::blocking(move || agent.send(text, attachments, turn_id)).await
 }
 
 #[tauri::command]
@@ -40,13 +43,15 @@ pub fn agent_confirm(agent: State<'_, Arc<Agent>>, call_id: String, approved: bo
 }
 
 #[tauri::command]
-pub fn agent_new_conversation(agent: State<'_, Arc<Agent>>) -> AppResult<()> {
-    agent.new_conversation()
+pub async fn agent_new_conversation(agent: State<'_, Arc<Agent>>) -> AppResult<()> {
+    let agent = agent.inner().clone();
+    platform::blocking(move || agent.new_conversation()).await
 }
 
 #[tauri::command]
-pub fn agent_history(agent: State<'_, Arc<Agent>>) -> Vec<HistoryItem> {
-    agent.history()
+pub async fn agent_history(agent: State<'_, Arc<Agent>>) -> AppResult<Vec<HistoryItem>> {
+    let agent = agent.inner().clone();
+    platform::blocking(move || Ok(agent.history())).await
 }
 
 #[tauri::command]
@@ -59,6 +64,8 @@ pub fn agent_set_full_control(app: AppHandle, state: State<'_, AppState>, enable
 }
 
 // ---------- settings ----------
+
+static SECRET_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,11 +86,22 @@ pub struct SettingsView {
 }
 
 #[tauri::command]
-pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView {
-    let settings = state.store.settings();
-    let has_llm_key = secrets::exists(secrets::LLM_API_KEY);
+pub async fn settings_get(app: AppHandle, state: State<'_, AppState>) -> AppResult<SettingsView> {
+    let store = state.store.clone();
+    platform::blocking(move || Ok(settings_view(&app, &store))).await
+}
+
+#[tauri::command]
+pub async fn settings_read(state: State<'_, AppState>) -> AppResult<Settings> {
+    let store = state.store.clone();
+    platform::blocking(move || Ok(store.settings())).await
+}
+
+fn settings_view(app: &AppHandle, store: &crate::store::Store) -> SettingsView {
+    let settings = store.settings();
+    let (llm_key, key_origin) = ai::llm_key_binding(store).unwrap_or_default();
+    let has_llm_key = llm_key.is_some();
     let active_origin = ai::origin_of(&settings.provider.effective_base_url());
-    let key_origin = state.store.kv_get(ai::KEY_ORIGIN).unwrap_or_default();
     let llm_key_matches_origin = has_llm_key && (key_origin.is_empty() || key_origin == active_origin);
     let azure_region = secrets::get(secrets::AZURE_SPEECH_REGION).ok().flatten().unwrap_or_default();
     let log_file = dirs::data_local_dir().map(|d| d.join("dev.jarvis.desktop").join("logs").join("jarvis.log").display().to_string());
@@ -105,13 +123,20 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> SettingsView 
 }
 
 #[tauri::command]
-pub fn settings_save(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> AppResult<()> {
-    let old = state.store.settings();
+pub async fn settings_save(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> AppResult<()> {
+    let store = state.store.clone();
+    platform::blocking(move || save_settings(app, &store, settings)).await
+}
+
+fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings) -> AppResult<()> {
+    static SETTINGS_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+    let _edit = SETTINGS_EDIT.lock();
+    let old = store.settings();
     if old.launch_at_startup != settings.launch_at_startup {
         crate::sync_autostart(&app, settings.launch_at_startup)
             .map_err(|e| AppError::platform(format!("Автозапуск: {e}")))?;
     }
-    state.store.save_settings(&settings)?;
+    store.save_settings(&settings)?;
     if old.shortcuts.workspace != settings.shortcuts.workspace
         || old.shortcuts.voice != settings.shortcuts.voice
         || old.shortcuts.clipboard != settings.shortcuts.clipboard
@@ -161,7 +186,13 @@ fn target(kind: &SecretKind) -> &'static str {
 /// `base_url`: the API address shown in Settings when the key is saved; the
 /// LLM key is bound to its origin and never sent anywhere else.
 #[tauri::command]
-pub fn secret_set(app: AppHandle, state: State<'_, AppState>, kind: SecretKind, value: String, base_url: Option<String>) -> AppResult<()> {
+pub async fn secret_set(app: AppHandle, state: State<'_, AppState>, kind: SecretKind, value: String, base_url: Option<String>) -> AppResult<()> {
+    let store = state.store.clone();
+    platform::blocking(move || save_secret(&app, &store, kind, &value, base_url)).await
+}
+
+fn save_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind, value: &str, base_url: Option<String>) -> AppResult<()> {
+    let _edit = SECRET_EDIT.lock();
     let v = value.trim();
     if v.is_empty() {
         return Err(AppError::invalid("Пустой ключ"));
@@ -174,13 +205,14 @@ pub fn secret_set(app: AppHandle, state: State<'_, AppState>, kind: SecretKind, 
         secrets::set(secrets::AZURE_SPEECH_REGION, &region)?;
     }
     if matches!(kind, SecretKind::Llm) {
-        let url = base_url.filter(|u| !u.trim().is_empty()).unwrap_or_else(|| state.store.settings().provider.effective_base_url());
+        let url = base_url.filter(|u| !u.trim().is_empty()).unwrap_or_else(|| store.settings().provider.effective_base_url());
         if url.trim().is_empty() {
             return Err(AppError::invalid("Сначала укажите адрес API провайдера"));
         }
-        state.store.kv_set(ai::KEY_ORIGIN, &ai::origin_of(&url))?;
+        ai::save_llm_key(store, &url, v)?;
+    } else {
+        secrets::set(target(&kind), v)?;
     }
-    secrets::set(target(&kind), v)?;
     if matches!(kind, SecretKind::Yandex) {
         crate::voice::yandex::forget_refusal();
     }
@@ -195,13 +227,20 @@ pub fn secret_set(app: AppHandle, state: State<'_, AppState>, kind: SecretKind, 
 }
 
 #[tauri::command]
-pub fn secret_clear(app: AppHandle, state: State<'_, AppState>, kind: SecretKind) -> AppResult<()> {
-    secrets::delete(target(&kind))?;
+pub async fn secret_clear(app: AppHandle, state: State<'_, AppState>, kind: SecretKind) -> AppResult<()> {
+    let store = state.store.clone();
+    platform::blocking(move || clear_secret(&app, &store, kind)).await
+}
+
+fn clear_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind) -> AppResult<()> {
+    let _edit = SECRET_EDIT.lock();
+    if matches!(kind, SecretKind::Llm) {
+        ai::clear_llm_key(store)?;
+    } else {
+        secrets::delete(target(&kind))?;
+    }
     if matches!(kind, SecretKind::Azure) {
         let _ = secrets::delete(secrets::AZURE_SPEECH_REGION);
-    }
-    if matches!(kind, SecretKind::Llm) {
-        state.store.kv_set(ai::KEY_ORIGIN, "")?;
     }
     if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
@@ -297,46 +336,55 @@ fn norm_memory(t: &str) -> String {
 }
 
 #[tauri::command]
-pub fn memories_list(state: State<'_, AppState>) -> AppResult<Vec<Memory>> {
-    state.store.memories()
+pub async fn memories_list(state: State<'_, AppState>) -> AppResult<Vec<Memory>> {
+    let store = state.store.clone();
+    platform::blocking(move || store.memories()).await
 }
 
 #[tauri::command]
-pub fn memory_add(state: State<'_, AppState>, text: String) -> AppResult<Memory> {
+pub async fn memory_add(state: State<'_, AppState>, text: String) -> AppResult<Memory> {
+    let store = state.store.clone();
+    platform::blocking(move || add_memory(&store, &text)).await
+}
+
+fn add_memory(store: &crate::store::Store, text: &str) -> AppResult<Memory> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(AppError::invalid("Пустая заметка"));
     }
     let key = norm_memory(trimmed);
-    let existing = state.store.memories()?;
+    let existing = store.memories()?;
     if let Some(known) = existing.into_iter().find(|m| norm_memory(&m.text) == key) {
         return Ok(known);
     }
-    let id = state.store.add_memory(trimmed)?;
-    state
-        .store
-        .memories()?
+    let id = store.add_memory(trimmed)?;
+    store.memories()?
         .into_iter()
         .find(|m| m.id == id)
         .ok_or_else(|| AppError::internal("Не удалось сохранить заметку"))
 }
 
 #[tauri::command]
-pub fn memory_delete(state: State<'_, AppState>, id: i64) -> AppResult<()> {
-    state.store.delete_memory(id)
+pub async fn memory_delete(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    let store = state.store.clone();
+    platform::blocking(move || store.delete_memory(id)).await
 }
 
 /// What JARVIS learned about working with the user (Settings → «Память»).
 #[tauri::command]
-pub fn lessons_list(state: State<'_, AppState>) -> AppResult<Vec<crate::learn::Lesson>> {
-    crate::learn::list(&state.store)
+pub async fn lessons_list(state: State<'_, AppState>) -> AppResult<Vec<crate::learn::Lesson>> {
+    let store = state.store.clone();
+    platform::blocking(move || crate::learn::list(&store)).await
 }
 
 #[tauri::command]
-pub fn lesson_delete(app: AppHandle, state: State<'_, AppState>, id: i64) -> AppResult<()> {
-    crate::learn::forget(&state.store, id)?;
-    let _ = app.emit(crate::learn::EVT, ());
-    Ok(())
+pub async fn lesson_delete(app: AppHandle, state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    let store = state.store.clone();
+    platform::blocking(move || {
+        crate::learn::forget(&store, id)?;
+        let _ = app.emit(crate::learn::EVT, ());
+        Ok(())
+    }).await
 }
 
 /// «Разобрать разговоры сейчас»: the daily review on demand. Returns how
@@ -347,15 +395,20 @@ pub async fn learn_reflect_now(app: AppHandle) -> AppResult<usize> {
 }
 
 #[tauri::command]
-pub fn history_clear(state: State<'_, AppState>, agent: State<'_, Arc<Agent>>) -> AppResult<()> {
-    state.store.clear_history()?;
-    let _ = agent.new_conversation();
-    Ok(())
+pub async fn history_clear(state: State<'_, AppState>, agent: State<'_, Arc<Agent>>) -> AppResult<()> {
+    let store = state.store.clone();
+    let agent = agent.inner().clone();
+    platform::blocking(move || {
+        store.clear_history()?;
+        let _ = agent.new_conversation();
+        Ok(())
+    }).await
 }
 
 #[tauri::command]
-pub fn tasks_recent(state: State<'_, AppState>) -> AppResult<Vec<TaskRecord>> {
-    state.store.recent_tasks(50)
+pub async fn tasks_recent(state: State<'_, AppState>) -> AppResult<Vec<TaskRecord>> {
+    let store = state.store.clone();
+    platform::blocking(move || store.recent_tasks(50)).await
 }
 
 #[tauri::command]

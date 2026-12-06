@@ -8,13 +8,100 @@ pub mod openai;
 pub mod probe;
 pub mod types;
 
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+
 use crate::error::{AppError, AppResult};
 use crate::store::{secrets, settings::{self, Settings}, Store};
 
 pub use openai::OpenAiCompatible;
 
 /// Where the LLM key may be sent: the origin it was saved for.
-pub const KEY_ORIGIN: &str = "llm_key_origin";
+const KEY_ORIGIN: &str = "llm_key_origin";
+const KEY_BINDING: &str = "llm_key_binding";
+static LLM_KEY_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+
+#[derive(Deserialize, Serialize)]
+struct KeyBinding {
+    slot: uuid::Uuid,
+    origin: String,
+}
+
+impl KeyBinding {
+    fn target(&self) -> String {
+        format!("JARVIS/llm-api-key/{}", self.slot)
+    }
+}
+
+fn key_metadata(store: &Store, name: &str) -> AppResult<Option<String>> {
+    store.with_conn(|conn| {
+        Ok(conn.query_row("SELECT value FROM kv WHERE key = ?1", [name], |row| row.get(0)).optional()?)
+    })
+}
+
+fn stored_key_binding(store: &Store) -> AppResult<Option<KeyBinding>> {
+    key_metadata(store, KEY_BINDING)?
+        .map(|value| serde_json::from_str(&value).map_err(AppError::from))
+        .transpose()
+}
+
+pub fn llm_key_binding(store: &Store) -> AppResult<(Option<String>, String)> {
+    let _edit = LLM_KEY_EDIT.lock();
+    read_llm_key_binding(store)
+}
+
+fn read_llm_key_binding(store: &Store) -> AppResult<(Option<String>, String)> {
+    read_key_binding(store, secrets::get)
+}
+
+fn read_key_binding(store: &Store, read: impl FnOnce(&str) -> AppResult<Option<String>>) -> AppResult<(Option<String>, String)> {
+    let (slot, origin) = match stored_key_binding(store)? {
+        Some(binding) => (binding.target(), binding.origin),
+        None => (secrets::LLM_API_KEY.into(), key_metadata(store, KEY_ORIGIN)?.unwrap_or_default()),
+    };
+    Ok((read(&slot)?.filter(|k| !k.trim().is_empty()), origin))
+}
+
+pub fn save_llm_key(store: &Store, base_url: &str, key: &str) -> AppResult<()> {
+    let _edit = LLM_KEY_EDIT.lock();
+    replace_key_binding(store, base_url, key, secrets::set, secrets::delete)
+}
+
+fn replace_key_binding(
+    store: &Store,
+    base_url: &str,
+    key: &str,
+    write: impl FnOnce(&str, &str) -> AppResult<()>,
+    delete: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<()> {
+    let previous = stored_key_binding(store)?;
+    let binding = KeyBinding {
+        slot: uuid::Uuid::new_v4(),
+        origin: origin_of(base_url),
+    };
+    let staged = binding.target();
+    let metadata = serde_json::to_string(&binding)?;
+    write(&staged, key)?;
+    // Publish slot and origin together, only after the credential store accepts the key.
+    if let Err(error) = store.kv_set(KEY_BINDING, &metadata) {
+        let _ = delete(&staged);
+        return Err(error);
+    }
+    let retired = previous.map_or_else(|| secrets::LLM_API_KEY.into(), |binding| binding.target());
+    let _ = delete(&retired);
+    Ok(())
+}
+
+pub fn clear_llm_key(store: &Store) -> AppResult<()> {
+    let _edit = LLM_KEY_EDIT.lock();
+    if let Some(binding) = stored_key_binding(store)? {
+        secrets::delete(secrets::LLM_API_KEY)?;
+        secrets::delete(&binding.target())
+    } else {
+        secrets::delete(secrets::LLM_API_KEY)?;
+        store.kv_set(KEY_ORIGIN, "")
+    }
+}
 
 /// `scheme://host[:port]` of an API base URL.
 pub fn origin_of(base_url: &str) -> String {
@@ -33,7 +120,7 @@ pub fn is_local_url(base_url: &str) -> bool {
     })
 }
 
-/// Resolve the optional API key for `base_url`, binding it to `KEY_ORIGIN` so
+/// Resolve the optional API key for `base_url`, checking its saved origin so
 /// a saved key never leaks to a different origin.
 pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, require_for_remote: bool) -> AppResult<Option<String>> {
     let preset = settings::preset(preset_id);
@@ -47,9 +134,10 @@ pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, requi
             return Ok(Some(k));
         }
     }
-    let key = secrets::get(secrets::LLM_API_KEY)?.filter(|k| !k.trim().is_empty());
+    let _edit = LLM_KEY_EDIT.lock();
+    let (key, stored_origin) = read_llm_key_binding(store)?;
     let origin = origin_of(base_url);
-    let stored_origin = store.kv_get(KEY_ORIGIN).filter(|o| !o.is_empty());
+    let stored_origin = (!stored_origin.is_empty()).then_some(stored_origin);
     match (key, stored_origin) {
         (Some(k), Some(owner)) if owner == origin => Ok(Some(k)),
         (_, _) if preset.id == "custom" && is_local_url(base_url) => Ok(None),
@@ -86,7 +174,7 @@ pub fn client_from_settings(s: &Settings, store: &Store) -> AppResult<OpenAiComp
         return Err(AppError::invalid("Укажите модель в настройках"));
     }
     if preset.id == "deepseek" && s.provider.base_url.trim().is_empty() {
-        let key = secrets::get(secrets::LLM_API_KEY)?.filter(|k| !k.trim().is_empty());
+        let (key, _) = llm_key_binding(store)?;
         if key.is_none() {
             // DeepSeek without an own key (installs from before Jarvis
             // Cloud): the same model through the free tier.
@@ -183,7 +271,29 @@ pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible)
 
 #[cfg(test)]
 mod tests {
-    use super::origin_of;
+    use super::{origin_of, read_key_binding, replace_key_binding, AppError, Store};
+
+    #[test]
+    fn rejected_key_replacement_preserves_previous_key_and_origin() {
+        let store = Store::in_memory().unwrap();
+        let vault = std::cell::RefCell::new(std::collections::HashMap::<String, String>::new());
+        let write = |slot: &str, key: &str| {
+            vault.borrow_mut().insert(slot.into(), key.into());
+            Ok(())
+        };
+        let delete = |slot: &str| {
+            vault.borrow_mut().remove(slot);
+            Ok(())
+        };
+        let read = || read_key_binding(&store, |slot| Ok(vault.borrow().get(slot).cloned())).unwrap();
+        replace_key_binding(&store, "https://old.example/v1", "old", write, delete).unwrap();
+        assert!(replace_key_binding(&store, "https://new.example/v1", "new",
+            |_, _| Err(AppError::Storage("credential rejected".into())), delete).is_err());
+        assert_eq!(read(), (Some("old".into()), "https://old.example".into()));
+        replace_key_binding(&store, "https://new.example/v1", "new", write, delete).unwrap();
+        assert_eq!(read(), (Some("new".into()), "https://new.example".into()));
+        assert_eq!(vault.borrow().len(), 1);
+    }
 
     #[test]
     fn auto_uses_gemini_only_with_its_key() {

@@ -10,8 +10,9 @@ use crate::hub::Hub;
 use crate::mentor::{FeedCard, Intervention, Mentor, MentorState, Reward, Step};
 
 #[tauri::command]
-pub fn mentor_state(mentor: State<'_, Arc<Mentor>>) -> AppResult<MentorState> {
-    mentor.state()
+pub async fn mentor_state(mentor: State<'_, Arc<Mentor>>) -> AppResult<MentorState> {
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || mentor.state()).await
 }
 
 #[tauri::command]
@@ -27,18 +28,20 @@ pub async fn mentor_open_reset(mentor: State<'_, Arc<Mentor>>, screen: Option<St
 }
 
 #[tauri::command]
-pub fn mentor_feed(mentor: State<'_, Arc<Mentor>>, count: Option<u32>) -> AppResult<Vec<FeedCard>> {
-    mentor.feed(count.unwrap_or(7).clamp(3, 12) as usize)
+pub async fn mentor_feed(mentor: State<'_, Arc<Mentor>>, count: Option<u32>) -> AppResult<Vec<FeedCard>> {
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || mentor.feed(count.unwrap_or(7).clamp(3, 12) as usize)).await
 }
 
 #[tauri::command]
-pub fn mentor_answer(mentor: State<'_, Arc<Mentor>>, id: String, correct: bool, quick: bool, xp: u32) -> AppResult<()> {
-    mentor.answer(&id, correct, quick, xp)
+pub async fn mentor_answer(mentor: State<'_, Arc<Mentor>>, id: String, correct: bool, quick: bool, xp: u32) -> AppResult<()> {
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || mentor.answer(&id, correct, quick, xp)).await
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn mentor_complete(
+pub async fn mentor_complete(
     mentor: State<'_, Arc<Mentor>>,
     kind: String,
     track: String,
@@ -48,12 +51,14 @@ pub fn mentor_complete(
     xp: u32,
     after_close: bool,
 ) -> AppResult<Reward> {
-    mentor.complete(&kind, &track, &title, minutes, score, xp, after_close)
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || mentor.complete(&kind, &track, &title, minutes, score, xp, after_close)).await
 }
 
 #[tauri::command]
-pub fn mentor_best(mentor: State<'_, Arc<Mentor>>, game: String) -> u32 {
-    mentor.best(&game)
+pub async fn mentor_best(mentor: State<'_, Arc<Mentor>>, game: String) -> AppResult<u32> {
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || Ok(mentor.best(&game))).await
 }
 
 /// «Джарвис, придумай ещё»: fresh cards from the model now, around the
@@ -64,8 +69,9 @@ pub async fn mentor_generate(app: tauri::AppHandle, mentor: State<'_, Arc<Mentor
 }
 
 #[tauri::command]
-pub fn mentor_words(mentor: State<'_, Arc<Mentor>>) -> AppResult<Vec<(String, String)>> {
-    mentor.words(40)
+pub async fn mentor_words(mentor: State<'_, Arc<Mentor>>) -> AppResult<Vec<(String, String)>> {
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || mentor.words(40)).await
 }
 
 #[tauri::command]
@@ -111,8 +117,9 @@ pub async fn mentor_allow(mentor: State<'_, Arc<Mentor>>, title: String, url: Op
 }
 
 #[tauri::command]
-pub fn mentor_review(mentor: State<'_, Arc<Mentor>>, went_well: String, learned: String, tomorrow: String) -> AppResult<Reward> {
-    mentor.review(&went_well, &learned, &tomorrow)
+pub async fn mentor_review(mentor: State<'_, Arc<Mentor>>, went_well: String, learned: String, tomorrow: String) -> AppResult<Reward> {
+    let mentor = mentor.inner().clone();
+    crate::platform::blocking(move || mentor.review(&went_well, &learned, &tomorrow)).await
 }
 
 // ---------- Telegram ----------
@@ -120,8 +127,9 @@ pub fn mentor_review(mentor: State<'_, Arc<Mentor>>, went_well: String, learned:
 use crate::telegram::{Bot, BotStatus};
 
 #[tauri::command]
-pub fn telegram_status(app: AppHandle, bot: State<'_, Arc<Bot>>) -> BotStatus {
-    bot.status(&app)
+pub async fn telegram_status(app: AppHandle, bot: State<'_, Arc<Bot>>) -> AppResult<BotStatus> {
+    let bot = bot.inner().clone();
+    crate::platform::blocking(move || Ok(bot.status(&app))).await
 }
 
 /// Save (or, with an empty string, remove) the bot token from @BotFather.
@@ -158,16 +166,23 @@ pub async fn telegram_set_token(
 
 /// A one-time link that binds the user's chat.
 #[tauri::command]
-pub fn telegram_pair(app: AppHandle, bot: State<'_, Arc<Bot>>) -> BotStatus {
-    bot.pair();
-    bot.status(&app)
+pub async fn telegram_pair(app: AppHandle, bot: State<'_, Arc<Bot>>) -> AppResult<BotStatus> {
+    let bot = bot.inner().clone();
+    crate::platform::blocking(move || {
+        bot.pair();
+        Ok(bot.status(&app))
+    }).await
 }
 
 #[tauri::command]
-pub fn telegram_unbind(app: AppHandle, bot: State<'_, Arc<Bot>>, state: State<'_, crate::state::AppState>) -> AppResult<BotStatus> {
-    let mut s = state.store.settings();
-    s.telegram.chat_id = 0;
-    state.store.save_settings(&s)?;
-    let _ = app.emit("settings:changed", ());
-    Ok(bot.status(&app))
+pub async fn telegram_unbind(app: AppHandle, bot: State<'_, Arc<Bot>>, state: State<'_, crate::state::AppState>) -> AppResult<BotStatus> {
+    let bot = bot.inner().clone();
+    let store = state.store.clone();
+    crate::platform::blocking(move || {
+        let mut s = store.settings();
+        s.telegram.chat_id = 0;
+        store.save_settings(&s)?;
+        let _ = app.emit("settings:changed", ());
+        Ok(bot.status(&app))
+    }).await
 }

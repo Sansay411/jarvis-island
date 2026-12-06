@@ -43,8 +43,8 @@ export function MentorPanel({ now }: { now: Date }) {
   const saveIfThen = async () => {
     if (!isTauri()) return;
     try {
-      const view = await invoke<{ settings: Record<string, unknown> & { mentor: Record<string, unknown> } }>("settings_get");
-      const settings = { ...view.settings, mentor: { ...view.settings.mentor, ifThen: ifThen.trim() } };
+      const current = await invoke<Record<string, unknown> & { mentor: Record<string, unknown> }>("settings_read");
+      const settings = { ...current, mentor: { ...current.mentor, ifThen: ifThen.trim() } };
       await invoke("settings_save", { settings });
       showToast("План запомнил — напомню, когда потянет");
     } catch {

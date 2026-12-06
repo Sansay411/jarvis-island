@@ -8,10 +8,10 @@
 // remain 100% interactive without console errors.
 
 import { create } from "zustand";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ipc, isTauri, on } from "../lib/ipc";
 import { mergeShelf } from "../lib/shelf";
+import { usePrefs } from "./prefs";
 import type {
   ActivityHeatmap,
   FocusState,
@@ -135,13 +135,12 @@ export const useHub = create<HubStore>((set, get) => ({
 
   refreshAll: async () => {
     if (!isTauri()) return;
-    const [tasks, focus, shelf, activity, routines, settings] = await Promise.allSettled([
+    const [tasks, focus, shelf, activity, routines] = await Promise.allSettled([
       ipc.hub.tasksList(),
       ipc.hub.focusGet(),
       ipc.hub.shelfList(),
       ipc.hub.activityGet(),
       ipc.hub.routinesList(),
-      invoke<{ settings?: { agent?: { fullControl?: boolean } } }>("settings_get"),
     ]);
     set((s) => ({
       tasks: tasks.status === "fulfilled" ? tasks.value : s.tasks,
@@ -149,10 +148,6 @@ export const useHub = create<HubStore>((set, get) => ({
       shelf: shelf.status === "fulfilled" ? shelf.value : s.shelf,
       activity: activity.status === "fulfilled" ? activity.value : s.activity,
       routines: routines.status === "fulfilled" ? routines.value : s.routines,
-      fullControl:
-        settings.status === "fulfilled"
-          ? Boolean(settings.value?.settings?.agent?.fullControl)
-          : s.fullControl,
     }));
   },
 
@@ -479,13 +474,9 @@ export async function startHubFeed() {
   await on("hub:shelf", (shelf) => useHub.setState({ shelf }));
   await on("hub:routines", (routines) => useHub.setState({ routines }));
 
-  await on("settings:changed", async () => {
-    try {
-      const v = await invoke<{ settings?: { agent?: { fullControl?: boolean } } }>("settings_get");
-      useHub.setState({ fullControl: Boolean(v?.settings?.agent?.fullControl) });
-    } catch {
-      /* ignore */
-    }
+  useHub.setState({ fullControl: usePrefs.getState().fullControl });
+  usePrefs.subscribe((prefs, previous) => {
+    if (prefs.fullControl !== previous.fullControl) useHub.setState({ fullControl: prefs.fullControl });
   });
 
   // Listen for live multi-step executive plans published by `mission_plan` tool

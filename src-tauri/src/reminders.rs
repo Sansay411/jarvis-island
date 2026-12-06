@@ -281,10 +281,7 @@ impl Reminders {
 
     /// «+1 мин» on a running timer: push its end later (or earlier).
     pub fn extend(&self, id: i64, seconds: i64) -> AppResult<()> {
-        let r = self.list().into_iter().find(|r| r.id == id).ok_or_else(|| AppError::not_found("Таймер не найден"))?;
-        let due = DateTime::parse_from_rfc3339(&r.due_at).map_err(|e| AppError::internal(e.to_string()))?.with_timezone(&Utc);
-        let new_due = (due + chrono::Duration::seconds(seconds)).max(Utc::now() + chrono::Duration::seconds(1));
-        if !self.store().reschedule_reminder(id, &new_due.to_rfc3339())? {
+        if !self.store().extend_reminder(id, seconds)? {
             return Err(AppError::not_found("Таймер не найден"));
         }
         self.changed();

@@ -4,6 +4,11 @@
 //! capture OUT.jpg | uia WINDOW_QUERY | uia-press WINDOW_QUERY NAME...
 use jarvis_lib::platform::{self, apps, audio, brightness, capture, display, media, uia, winmgr};
 
+fn jarvis_store() -> jarvis_lib::store::Store {
+    let db = dirs::data_local_dir().unwrap().join("dev.jarvis.desktop").join("jarvis.db");
+    jarvis_lib::store::Store::open(&db).unwrap()
+}
+
 fn main() {
     // Match the app: per-monitor DPI aware v2, so coordinates are physical.
     #[cfg(windows)]
@@ -164,22 +169,20 @@ tone max_out_level={max_out:.2} still_queued_after_500ms={playing_after}", io.in
             // Reads the API key from stdin so it never appears in process arguments.
             let mut key = String::new();
             std::io::stdin().read_line(&mut key).unwrap();
-            jarvis_lib::store::secrets::set(jarvis_lib::store::secrets::LLM_API_KEY, key.trim()).unwrap();
-            let db = dirs::data_local_dir().unwrap().join("dev.jarvis.desktop").join("jarvis.db");
-            let store = jarvis_lib::store::Store::open(&db).unwrap();
+            let store = jarvis_store();
             let mut s = store.settings();
             let p = jarvis_lib::store::settings::preset(&args[1]);
             s.provider.preset = p.id.into();
             s.provider.base_url = String::new();
             s.provider.model = p.default_model.into();
+            jarvis_lib::ai::save_llm_key(&store, &s.provider.effective_base_url(), key.trim()).unwrap();
             store.save_settings(&s).unwrap();
-            store.kv_set(jarvis_lib::ai::KEY_ORIGIN, &jarvis_lib::ai::origin_of(&s.provider.effective_base_url())).unwrap();
-            format!("provider={} model={} key_saved={}", s.provider.preset, s.provider.model, jarvis_lib::store::secrets::exists(jarvis_lib::store::secrets::LLM_API_KEY))
+            format!("provider={} model={} key_saved=true", s.provider.preset, s.provider.model)
         }
         "api" => {
             // api GET|POST URL [BODY_JSON_FILE] — authenticated with the stored
             // LLM key; prints status and the body, never the key.
-            let key = jarvis_lib::store::secrets::get(jarvis_lib::store::secrets::LLM_API_KEY).unwrap().unwrap_or_default();
+            let key = jarvis_lib::ai::resolve_key_for_url("custom", &args[2], &jarvis_store(), true).unwrap().expect("no key bound to this URL");
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(async {
                 let client = reqwest::Client::new();
@@ -255,7 +258,8 @@ tone max_out_level={max_out:.2} still_queued_after_500ms={playing_after}", io.in
         "key-scan" => {
             // key-scan PATH... | - — count occurrences of the stored LLM key in
             // files (recursively; "-" = stdin). Prints counts, never the key.
-            let key = jarvis_lib::store::secrets::get(jarvis_lib::store::secrets::LLM_API_KEY).unwrap().unwrap_or_default();
+            let (key, _) = jarvis_lib::ai::llm_key_binding(&jarvis_store()).unwrap();
+            let key = key.unwrap_or_default();
             assert!(key.len() >= 8, "no key stored");
             let needle = key.as_bytes();
             let count = |hay: &[u8]| hay.windows(needle.len()).filter(|w| *w == needle).count();
