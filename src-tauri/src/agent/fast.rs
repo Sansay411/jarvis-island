@@ -501,6 +501,16 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
         let m = m.parse::<u8>().ok().filter(|n| *n < 60)?;
         return Some((format!("{h:02}:{m:02}"), first.2));
     }
+    // Speech punctuation sometimes separates the colon from minutes:
+    // «8: 30» is still 08:30, not 08:00 plus a text fragment.
+    if first.0.ends_with(':') {
+        if let Some((hour, minute)) = small_number(w0)
+            .filter(|n| *n < 24)
+            .zip(words.get(1).and_then(|w| small_number(clean(w.0)).filter(|n| *n < 60)))
+        {
+            return Some((format!("{hour:02}:{minute:02}"), words[1].2));
+        }
+    }
     let mut hour = small_number(w0).filter(|n| *n < 24)?;
     let mut idx = 1;
     if let Some(next) = words.get(1).map(|w| clean(w.0)) {
@@ -1199,6 +1209,11 @@ mod tests {
         let Some(Fast::Call(call)) = command("Напомни завтра в двадцать 03 позвонить маме") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 20:03"));
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в 8: 30 позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:30"));
+        assert_eq!(args["text"], "позвонить маме");
 
         let Some(Fast::Call(call)) = command("Напомни мне завтра утром в восемь, пожалуйста, выпить воды") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
