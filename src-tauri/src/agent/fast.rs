@@ -501,12 +501,17 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
     let mut hour = small_number(w0).filter(|n| *n < 24)?;
     let mut idx = 1;
     if let Some(next) = words.get(1).map(|w| clean(w.0)) {
+        // Numeric minutes keep their own value even with a leading zero:
+        // «двадцать 03» is 20:03, while only the spoken words
+        // «двадцать один» compound into the hour 21.
         let compound = format!("{w0} {next}");
-        if let Some(combined) = small_number(&compound).filter(|n| *n < 24) {
-            // «двадцать один» is 21:00, not 20:01. Numbers above 23 still
-            // fall through as an hour plus spoken minutes («двадцать тридцать»).
-            hour = combined;
-            idx = 2;
+        if !next.chars().any(|c| c.is_ascii_digit()) {
+            if let Some(combined) = small_number(&compound).filter(|n| *n < 24) {
+                // «двадцать один» is 21:00, not 20:01. Numbers above 23 still
+                // fall through as an hour plus spoken minutes («двадцать тридцать»).
+                hour = combined;
+                idx = 2;
+            }
         }
     }
     if matches!(words.get(idx).map(|w| clean(w.0)), Some("час" | "часа" | "часов")) {
@@ -1183,6 +1188,10 @@ mod tests {
         let Some(Fast::Call(call)) = command("Напомни завтра в двадцать один позвонить маме") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 21:00"));
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в двадцать 03 позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 20:03"));
 
         let Some(Fast::Call(call)) = command("Напомни мне завтра утром в восемь, пожалуйста, выпить воды") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
