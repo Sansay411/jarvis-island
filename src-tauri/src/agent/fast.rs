@@ -65,7 +65,19 @@ fn reminders_answer(data: &Value, summary: &str) -> String {
                 .collect()
         })
         .unwrap_or_default();
-    list_answer(items, summary, "Напоминания")
+    let count = items.len();
+    let listed = list_answer(items, summary, "Напоминания");
+    if summary.starts_with("До конца таймера") {
+        // The tool summary is already the direct answer to «сколько осталось
+        // на таймере». Keep it first; the detailed list is only extra context
+        // when several entries are active.
+        let direct = summary.split_once(". ").map(|(first, _)| format!("{first}.")).unwrap_or_else(|| summary.to_string());
+        if count <= 1 {
+            return direct;
+        }
+        return format!("{direct} {listed}");
+    }
+    listed
 }
 
 fn browser_tabs_answer(data: &Value, summary: &str) -> String {
@@ -1063,6 +1075,10 @@ mod tests {
         assert_eq!(
             answer("reminders_list", "{}", "Активных напоминаний: 2", &reminders),
             "Напоминания: таймер в 07.12 22:30, позвонить маме в 08.12 08:00."
+        );
+        assert_eq!(
+            answer("reminders_list", "{}", "До конца таймера 5 минут.", &json!({"items":[{"kind":"timer","text":"","due":"07.12 22:30","fired":false}]})),
+            "До конца таймера 5 минут."
         );
         let tabs = json!({"windows":[{"tabs":[
             {"title":"YouTube — видео","selected":false},
