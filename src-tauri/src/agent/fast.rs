@@ -1277,6 +1277,10 @@ mod tests {
         assert_eq!(args["in_seconds"], 3600);
         assert_eq!(args["text"], "про себя повторить текст");
 
+        let Some(Fast::Call(call)) = command("Напомни через десять минут отправить документы через секретаря") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["in_seconds"], 600);
+        assert_eq!(args["text"], "отправить документы через секретаря");
 
         assert!(!has_second_delay("что поезд отправляется через час"));
         assert!(has_second_delay("выйти и через двадцать минут позвонить маме"));

@@ -80,14 +80,11 @@ pub fn parse_duration(s: &str) -> Option<(u64, String)> {
 }
 
 fn unit(w: &str) -> Option<u64> {
-    if w.starts_with("сек") {
-        Some(1)
-    } else if w.starts_with("мин") {
-        Some(60)
-    } else if w.starts_with("час") {
-        Some(3600)
-    } else {
-        None
+    match w {
+        "сек" | "секунда" | "секунды" | "секунд" | "секунду" => Some(1),
+        "мин" | "минута" | "минуты" | "минут" | "минуту" => Some(60),
+        "час" | "часа" | "часов" => Some(3600),
+        _ => None,
     }
 }
 
@@ -464,6 +461,8 @@ mod tests {
         assert_eq!(parse_duration("90 секунд"), Some((90, String::new())));
         assert_eq!(parse_duration("одну минуту"), Some((60, String::new())));
         assert_eq!(parse_duration("завтра в десять"), None);
+        assert_eq!(parse_duration("секретаря"), None);
+        assert_eq!(parse_duration("минувшего дня"), None);
         assert_eq!(spoken_duration(4800), "1 час 20 минут");
         assert_eq!(spoken_duration(45), "45 секунд");
     }
