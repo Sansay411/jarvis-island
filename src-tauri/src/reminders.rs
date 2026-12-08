@@ -65,7 +65,10 @@ pub fn parse_duration(s: &str) -> Option<(u64, String)> {
         }
         let (n, used) = match number(&words[i..]) {
             Some(x) => x,
-            None if unit(w).is_some() => (1, 0), // «через час», «через минуту»
+            // Only the first unit may imply one («через час»). Repeating the
+            // trick later would swallow a task that itself starts with a time
+            // noun («через час: часик отдохнуть») as another hour.
+            None if i == 0 && unit(w).is_some() => (1, 0),
             None => break,
         };
         let Some(u) = words.get(i + used).and_then(|u| unit(u)) else { break };
@@ -461,6 +464,7 @@ mod tests {
         assert_eq!(parse_duration("90 секунд"), Some((90, String::new())));
         assert_eq!(parse_duration("одну минуту"), Some((60, String::new())));
         assert_eq!(parse_duration("час и две минутки позвонить маме"), Some((3720, "позвонить маме".into())));
+        assert_eq!(parse_duration("час: часик отдохнуть"), Some((3600, "часик отдохнуть".into())));
         assert_eq!(parse_duration("завтра в десять"), None);
         assert_eq!(parse_duration("секретаря"), None);
         assert_eq!(parse_duration("минувшего дня"), None);
