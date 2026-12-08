@@ -372,6 +372,10 @@ mod tests {
         let mut speak = specs.iter().find(|s| s.name == "speak_aloud").unwrap().clone();
         compact_offline_spec(&mut speak);
         assert!(speak.parameters["properties"].get("voice").is_none());
+        // Ollama's Qwen XML parser can emit malformed markup for the optional
+        // enum in reminders_list; the backend validates the filter instead.
+        let reminders = specs.iter().find(|s| s.name == "reminders_list").unwrap();
+        assert!(reminders.parameters["properties"]["kind"].get("enum").is_none());
         assert!(!specs.is_empty());
         for spec in &mut specs {
             compact_offline_spec(spec);

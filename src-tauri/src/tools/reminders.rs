@@ -235,7 +235,11 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "reminders_list",
             description: "List active timers, reminders and scheduled actions (id, kind, text, local due time, repeat rule, whether it already fired). Optional kind filters to timer, reminder or action.",
-            schema: object(json!({ "kind": { "type": "string", "enum": ["timer", "reminder", "action"] } }), &[]),
+            // Keep the allowed values in the description rather than an enum:
+            // Qwen's XML tool parser in Ollama can emit malformed markup for
+            // this otherwise parameterless optional enum call, and the backend
+            // validates the value anyway.
+            schema: object(json!({ "kind": { "type": "string", "description": "timer, reminder or action; omit for all" } }), &[]),
             risk: low,
             title: |_| "Напоминания".into(),
             timeout: Duration::from_secs(5),
