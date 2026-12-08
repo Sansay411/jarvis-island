@@ -507,11 +507,20 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
     // spelled-out hour followed by a colon is punctuation («в восемь: 2 раза»),
     // so the number belongs to the task rather than to the minutes.
     if first.0.ends_with(':') && !w0.is_empty() && w0.chars().all(|c| c.is_ascii_digit()) {
-        if let Some((hour, minute)) = small_number(w0)
-            .filter(|n| *n < 24)
-            .zip(words.get(1).and_then(|w| clean(w.0).parse::<u8>().ok().filter(|n| *n < 60)))
-        {
-            return Some((format!("{hour:02}:{minute:02}"), words[1].2));
+        if let Some((_, _, end)) = words.get(1).filter(|w| !clean(w.0).is_empty() && clean(w.0).chars().all(|c| c.is_ascii_digit())) {
+            // After a spaced colon a two-digit group is the normal clock form
+            // («8: 05», «8: 30»). One digit is just as often a count in the
+            // task («8: 2 раза»), so leave that ambiguous phrase to the model.
+            if clean(words[1].0).len() != 2 {
+                return None;
+            }
+            if let Some((hour, minute)) = small_number(w0)
+                .filter(|n| *n < 24)
+                .zip(clean(words[1].0).parse::<u8>().ok().filter(|n| *n < 60))
+            {
+                return Some((format!("{hour:02}:{minute:02}"), *end));
+            }
+            return None;
         }
     }
     let mut hour = small_number(w0).filter(|n| *n < 24)?;
@@ -1228,6 +1237,10 @@ mod tests {
         assert_eq!(args["at_local"], format!("{tomorrow} 08:30"));
         assert_eq!(args["text"], "позвонить маме");
 
+        let Some(Fast::Call(call)) = command("Напомни завтра в 8: 05 позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:05"));
+
         let Some(Fast::Call(call)) = command("Напомни завтра в восемь: две таблетки принять") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
@@ -1293,7 +1306,7 @@ mod tests {
 
     #[test]
     fn ambiguous_negated_or_compound_requests_always_go_to_model() {
-        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь", "напомни через десять минут выйти и через двадцать минут позвонить маме", "напомни через десять минут выйти, через двадцать минут позвонить маме"] {
+        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь", "напомни через десять минут выйти и через двадцать минут позвонить маме", "напомни через десять минут выйти, через двадцать минут позвонить маме", "напомни завтра в 8: 2 раза проверить почту"] {
             assert!(command(text).is_none(), "must go to model: {text}");
         }
     }
