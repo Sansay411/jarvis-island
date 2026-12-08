@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
+import { LOCAL_TTS_ID, offlineVoiceAfterPackDownload } from "./offlineVoice";
 import { settingsPlatformCopy } from "../lib/platform";
 import {
   CURATED_EDGE_VOICES,
@@ -205,7 +206,6 @@ type Tone = "ok" | "error" | "info";
 const OFFLINE_MODEL_NEEDS_PACK = "Офлайн-модель выбрана. Скачайте голосовой пакет выше и нажмите «Сохранить».";
 const OFFLINE_MODEL_PACK_READY = "Голосовой пакет готов. Нажмите «Сохранить» внизу.";
 const CLOUD_TTS_ID = /^(edge|yandex|eleven|azure|gemini):/;
-const LOCAL_TTS_ID = /^(supertonic-|piper-|windows:|sapi:)/;
 
 const FALLBACK_SETTINGS_VIEW: SettingsView = {
   settings: {
@@ -1413,10 +1413,9 @@ export default function SettingsApp({
     if (!supertonicVoice) return;
     setDraft((d) => {
       if (!d) return d;
-      const offlineModel = d.provider.model.trim().toLowerCase();
-      if (!offlineModel.startsWith("jarvis-qwen")) return d;
-      if (!CLOUD_TTS_ID.test(d.voice.ttsVoice) && d.voice.ttsVoice !== "") return d;
-      return { ...d, voice: { ...d.voice, ttsVoice: supertonicVoice } };
+      const nextVoice = offlineVoiceAfterPackDownload(d.provider.model, d.voice.ttsVoice, supertonicVoice);
+      if (nextVoice === d.voice.ttsVoice) return d;
+      return { ...d, voice: { ...d.voice, ttsVoice: nextVoice } };
     });
   }, [progress?.state, ttsVoices]);
 
