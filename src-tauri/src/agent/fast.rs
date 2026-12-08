@@ -503,7 +503,10 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
     }
     // Speech punctuation sometimes separates the colon from minutes:
     // «8: 30» is still 08:30, not 08:00 plus a text fragment.
-    if first.0.ends_with(':') {
+    // Only an already numeric clock token («8: 30») is a split time. A
+    // spelled-out hour followed by a colon is punctuation («в восемь: 2 раза»),
+    // so the number belongs to the task rather than to the minutes.
+    if first.0.ends_with(':') && !w0.is_empty() && w0.chars().all(|c| c.is_ascii_digit()) {
         if let Some((hour, minute)) = small_number(w0)
             .filter(|n| *n < 24)
             .zip(words.get(1).and_then(|w| clean(w.0).parse::<u8>().ok().filter(|n| *n < 60)))
@@ -1225,6 +1228,11 @@ mod tests {
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
         assert_eq!(args["text"], "две таблетки принять");
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в восемь: 2 раза проверить почту") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "2 раза проверить почту");
 
         let Some(Fast::Call(call)) = command("Напомни мне завтра утром в восемь, пожалуйста, выпить воды") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
