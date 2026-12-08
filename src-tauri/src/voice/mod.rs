@@ -74,6 +74,19 @@ fn use_gemini_live(engine: &str, has_key: bool) -> bool {
     engine == gemini_live::ENGINE || engine == "auto" && has_key
 }
 
+/// A compact offline profile is a privacy mode, not only a model choice: the
+/// voice path must stay on this machine even when older or hand-edited
+/// settings still name a cloud engine or cloud SpeechKit.
+fn enforce_compact_offline_voice(settings: &mut crate::store::settings::Settings) -> bool {
+    if !crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+        return false;
+    }
+    settings.voice.engine = "local".into();
+    settings.voice.cloud_stt = false;
+    settings.voice.tts_voice = tts::voice_for_model(&settings.voice.tts_voice, true);
+    true
+}
+
 fn local_speech_ready(installed: impl Fn(&str) -> bool) -> bool {
     installed("silero-vad") && (installed("gigaam-v4") || installed("gigaam-v3"))
 }
@@ -471,7 +484,9 @@ impl VoiceManager {
 
     /// Conversations are Gemini Live calls (the name listener stays local).
     pub fn live_mode(&self) -> bool {
-        let v = self.app.state::<AppState>().store.settings().voice;
+        let mut settings = self.app.state::<AppState>().store.settings();
+        enforce_compact_offline_voice(&mut settings);
+        let v = settings.voice;
         v.enabled && use_gemini_live(&v.engine, v.engine == "auto" && crate::ai::gemini::configured())
     }
 
@@ -1021,9 +1036,7 @@ impl VoiceManager {
     /// `dormant`: wait for the name instead of starting a conversation.
     pub fn start(self: &Arc<Self>, dormant: bool) -> AppResult<()> {
         let mut settings = self.app.state::<AppState>().store.settings();
-        if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
-            settings.voice.tts_voice = tts::voice_for_model(&settings.voice.tts_voice, true);
-        }
+        enforce_compact_offline_voice(&mut settings);
         if !settings.voice.enabled {
             return Err(AppError::invalid("Голосовой режим выключен в настройках"));
         }
@@ -1567,6 +1580,27 @@ mod key_tests {
         assert!(!super::local_speech_ready(|id| id == "gigaam-v4"));
         assert!(!super::local_speech_ready(|id| id == "silero-vad"));
         assert!(!super::local_speech_ready(|_| false));
+    }
+
+    #[test]
+    fn compact_offline_voice_cannot_use_cloud_speech() {
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.model = "jarvis-qwen3.5:2b".into();
+        settings.voice.engine = "gemini-live".into();
+        settings.voice.cloud_stt = true;
+        settings.voice.tts_voice = "edge:ru-RU-DmitryNeural".into();
+        assert!(super::enforce_compact_offline_voice(&mut settings));
+        assert_eq!(settings.voice.engine, "local");
+        assert!(!settings.voice.cloud_stt);
+        assert_ne!(settings.voice.tts_voice, "edge:ru-RU-DmitryNeural");
+        assert!(!super::tts::is_cloud_voice(&settings.voice.tts_voice));
+
+        settings.provider.model = "deepseek-flash".into();
+        settings.voice.engine = "gemini-live".into();
+        settings.voice.cloud_stt = true;
+        assert!(!super::enforce_compact_offline_voice(&mut settings));
+        assert_eq!(settings.voice.engine, "gemini-live");
+        assert!(settings.voice.cloud_stt);
     }
 
     #[test]

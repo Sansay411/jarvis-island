@@ -771,6 +771,7 @@ impl VoiceManager {
         let mut settings = store.settings();
         let mut cfg = cfg;
         if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+            cfg.cloud_stt = false;
             cfg.tts_voice = super::tts::voice_for_model(&cfg.tts_voice, true);
         }
         if fallback.is_some() {
@@ -1518,12 +1519,12 @@ impl VoiceManager {
                         Ctl::RefreshSettings => {
                             let s = store.settings();
                             pl.wake_enabled = s.voice.wake_word;
-                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback;
                             pl.duck_media = s.voice.duck_media;
                             pl.address_vy = s.persona.address == "vy";
                             let speech = self.speech.clone();
                             let live_sp = live_speaker.clone();
                             let compact_offline = crate::store::settings::is_compact_offline_model(&s.provider.model);
+                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback && !compact_offline;
                             let v_id = super::tts::voice_for_model(&s.voice.tts_voice, compact_offline);
                             let v_rate = s.voice.tts_rate;
                             tokio::task::spawn_blocking(move || {
