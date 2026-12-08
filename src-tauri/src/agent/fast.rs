@@ -593,9 +593,21 @@ fn adjust_hour(mut hour: u8, daytime: Option<&str>) -> u8 {
 /// через двадцать минут позвонить»). A bare «через» inside the fact itself
 /// («поезд отправляется через час») is not another reminder.
 fn has_second_delay(text: &str) -> bool {
-    [" и через ", " а через "].iter().any(|separator| {
+    if [" и через ", " а через "].iter().any(|separator| {
         text.find(separator).is_some_and(|pos| crate::reminders::parse_duration(&text[pos + separator.len()..]).is_some())
-    })
+    }) {
+        return true;
+    }
+    // After «напомни …, что …» a later «через час» usually belongs to the
+    // fact being remembered. Without that subordinate clause, another valid
+    // delay inside the task is ambiguous enough that the model must decide
+    // whether it is content or a second reminder; creating only the first
+    // one would silently lose the second.
+    !text.starts_with("что ")
+        && text
+            .split(" через ")
+            .skip(1)
+            .any(|part| crate::reminders::parse_duration(part).is_some())
 }
 
 /// Exact common schedules that tiny offline models reliably mangle. Only a
@@ -606,7 +618,7 @@ fn scheduled_reminder(s: &str) -> Option<ToolCall> {
         rest = rest.strip_prefix("мне ").unwrap_or(rest).trim_start();
         if let Some(rest) = rest.strip_prefix("через ") {
             let (secs, text) = crate::reminders::parse_duration(rest)?;
-            let text = text.trim();
+            let text = text.strip_prefix("про ").or_else(|| text.strip_prefix("о ")).unwrap_or(&text).trim();
             // Two delays in one utterance need two tool calls. The fast path
             // can create only one, so leave the whole compound request to the model.
             let another_delay = has_second_delay(text);
@@ -848,14 +860,6 @@ fn tool_command(s: &str, question: bool, original: &str) -> Option<ToolCall> {
         if let Some((secs, tail)) = s.strip_prefix(p).and_then(crate::reminders::parse_duration) {
             if tail.is_empty() {
                 return Some(call("reminder_create", json!({"kind":"timer","in_seconds":secs})));
-            }
-        }
-    }
-    for p in ["напомни мне через ", "напомни через "] {
-        if let Some((secs, tail)) = s.strip_prefix(p).and_then(crate::reminders::parse_duration) {
-            let text = tail.strip_prefix("про ").or_else(|| tail.strip_prefix("о ")).unwrap_or(&tail).trim().to_string();
-            if !text.is_empty() && !text.contains(" и ") {
-                return Some(call("reminder_create", json!({"kind":"reminder","in_seconds":secs,"text":text})));
             }
         }
     }
@@ -1250,6 +1254,7 @@ mod tests {
 
         assert!(!has_second_delay("что поезд отправляется через час"));
         assert!(has_second_delay("выйти и через двадцать минут позвонить маме"));
+        assert!(has_second_delay("выйти через двадцать минут позвонить маме"));
 
         let Some(Fast::Call(call)) = command("Через полчаса закрой браузер") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
@@ -1288,7 +1293,7 @@ mod tests {
 
     #[test]
     fn ambiguous_negated_or_compound_requests_always_go_to_model() {
-        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь", "напомни через десять минут выйти и через двадцать минут позвонить маме"] {
+        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь", "напомни через десять минут выйти и через двадцать минут позвонить маме", "напомни через десять минут выйти, через двадцать минут позвонить маме"] {
             assert!(command(text).is_none(), "must go to model: {text}");
         }
     }
