@@ -868,6 +868,7 @@ function useModels() {
   const [progress, setProgress] = useState<ModelProgress | null>(null);
   const [offlinePackActive, setOfflinePackActive] = useState(false);
   const [offlinePackDoneIds, setOfflinePackDoneIds] = useState<string[]>([]);
+  const [offlinePackCompletion, setOfflinePackCompletion] = useState(0);
   const offlinePackRequested = useRef(false);
   const refresh = useCallback(() => {
     if (!hasTauri()) return;
@@ -882,7 +883,9 @@ function useModels() {
         setOfflinePackDoneIds((ids) => (ids.includes(e.payload.id) ? ids : [...ids, e.payload.id]));
       }
       if (offlinePackRequested.current) {
-        if (e.payload.state === "error" || e.payload.state === "cancelled" || (e.payload.id === "gigaam-v4" && e.payload.state === "done")) {
+        const packDone = e.payload.id === "gigaam-v4" && e.payload.state === "done";
+        if (e.payload.state === "error" || e.payload.state === "cancelled" || packDone) {
+          if (packDone) setOfflinePackCompletion((n) => n + 1);
           offlinePackRequested.current = false;
           setOfflinePackActive(false);
         } else {
@@ -919,7 +922,7 @@ function useModels() {
       }
     }
   };
-  return { models, progress, offlinePackActive, offlinePackDoneIds, download, downloadOfflinePack };
+  return { models, progress, offlinePackActive, offlinePackDoneIds, offlinePackCompletion, download, downloadOfflinePack };
 }
 
 function speechDownloadErrorText(message: string): string {
@@ -1199,7 +1202,8 @@ export default function SettingsApp({
   const ttsSpeaking = useWorkspaceTts((s) => s.speaking);
 
   const preview = useVoicePreview();
-  const { models, progress, offlinePackActive, offlinePackDoneIds, download, downloadOfflinePack } = useModels();
+  const { models, progress, offlinePackActive, offlinePackDoneIds, offlinePackCompletion, download, downloadOfflinePack } = useModels();
+  const handledOfflinePackCompletion = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
   const demoTimer = useRef<number | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1408,16 +1412,19 @@ export default function SettingsApp({
   }, [offlineVoiceReady]);
 
   useEffect(() => {
-    if (progress?.state !== "done") return;
+    if (offlinePackCompletion === 0 || handledOfflinePackCompletion.current === offlinePackCompletion) return;
     const supertonicVoice = ttsVoices.find((voice) => voice.id.startsWith("supertonic-3:"))?.id;
+    // The voice list is reloaded asynchronously after the last model event.
+    // Keep the completion pending until Supertonic is visible there.
     if (!supertonicVoice) return;
+    handledOfflinePackCompletion.current = offlinePackCompletion;
     setDraft((d) => {
       if (!d) return d;
-      const nextVoice = offlineVoiceAfterPackDownload(d.provider.model, d.voice.ttsVoice, supertonicVoice, progress.id);
+      const nextVoice = offlineVoiceAfterPackDownload(d.provider.model, d.voice.ttsVoice, supertonicVoice);
       if (nextVoice === d.voice.ttsVoice) return d;
       return { ...d, voice: { ...d.voice, ttsVoice: nextVoice } };
     });
-  }, [progress?.state, ttsVoices]);
+  }, [offlinePackCompletion, ttsVoices]);
 
   if (!view || !draft) return <div className="settings-loading" />;
 
