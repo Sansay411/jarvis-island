@@ -627,7 +627,14 @@ fn scheduled_reminder(s: &str) -> Option<ToolCall> {
         rest = rest.strip_prefix("мне ").unwrap_or(rest).trim_start();
         if let Some(rest) = rest.strip_prefix("через ") {
             let (secs, text) = crate::reminders::parse_duration(rest)?;
-            let text = text.strip_prefix("про ").or_else(|| text.strip_prefix("о ")).unwrap_or(&text).trim();
+            // «про себя» is part of the action («repeat it mentally»), not
+            // the preposition «про» in «напомни про встречу».
+            let text = if text.starts_with("про себя") {
+                text.as_str()
+            } else {
+                text.strip_prefix("про ").or_else(|| text.strip_prefix("о ")).unwrap_or(&text)
+            }
+            .trim();
             // Two delays in one utterance need two tool calls. The fast path
             // can create only one, so leave the whole compound request to the model.
             let another_delay = has_second_delay(text);
@@ -1264,6 +1271,12 @@ mod tests {
         let Some(Fast::Call(call)) = command("Напомни мне, пожалуйста, через десять минут позвонить маме") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args, json!({"kind":"reminder","in_seconds":600,"text":"позвонить маме"}));
+
+        let Some(Fast::Call(call)) = command("Напомни через час про себя повторить текст") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["in_seconds"], 3600);
+        assert_eq!(args["text"], "про себя повторить текст");
+
 
         assert!(!has_second_delay("что поезд отправляется через час"));
         assert!(has_second_delay("выйти и через двадцать минут позвонить маме"));
