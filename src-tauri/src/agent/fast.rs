@@ -515,29 +515,37 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
 
     let mut minute = 0u8;
     let mut daytime: Option<&str> = None;
-    if let Some(w) = words.get(idx).map(|w| clean(w.0)) {
-        if matches!(w, "утра" | "дня" | "вечера" | "ночи") {
-            daytime = Some(match w { "утра" => "morning", "дня" => "day", "вечера" => "evening", _ => "night" });
-            idx += 1;
-        } else {
-            let mut minute_end = idx;
-            let mut minute_text = w.to_string();
-            if let Some(next) = words.get(idx + 1).map(|w| clean(w.0)) {
-                if !matches!(next, "утра" | "дня" | "вечера" | "ночи") {
-                    let combined = format!("{minute_text} {next}");
-                    if small_number(&combined).is_some() {
-                        minute_text = combined;
-                        minute_end = idx + 1;
+    // A comma/period right after the hour ends the time clause: in
+    // «в восемь, две таблетки» «две» is the task, not minutes.
+    let hour_clause_end = words
+        .get(idx.saturating_sub(1))
+        .and_then(|w| w.0.chars().last())
+        .is_some_and(|c| matches!(c, ',' | '.' | ':' | ';' | '!' | '?'));
+    if !hour_clause_end {
+        if let Some(w) = words.get(idx).map(|w| clean(w.0)) {
+            if matches!(w, "утра" | "дня" | "вечера" | "ночи") {
+                daytime = Some(match w { "утра" => "morning", "дня" => "day", "вечера" => "evening", _ => "night" });
+                idx += 1;
+            } else {
+                let mut minute_end = idx;
+                let mut minute_text = w.to_string();
+                if let Some(next) = words.get(idx + 1).map(|w| clean(w.0)) {
+                    if !matches!(next, "утра" | "дня" | "вечера" | "ночи") {
+                        let combined = format!("{minute_text} {next}");
+                        if small_number(&combined).is_some() {
+                            minute_text = combined;
+                            minute_end = idx + 1;
+                        }
                     }
                 }
-            }
-            if let Some(m) = small_number(&minute_text).filter(|n| *n < 60) {
-                minute = m;
-                idx = minute_end + 1;
-                if let Some(w) = words.get(idx).map(|w| clean(w.0)) {
-                    if matches!(w, "утра" | "дня" | "вечера" | "ночи") {
-                        daytime = Some(match w { "утра" => "morning", "дня" => "day", "вечера" => "evening", _ => "night" });
-                        idx += 1;
+                if let Some(m) = small_number(&minute_text).filter(|n| *n < 60) {
+                    minute = m;
+                    idx = minute_end + 1;
+                    if let Some(w) = words.get(idx).map(|w| clean(w.0)) {
+                        if matches!(w, "утра" | "дня" | "вечера" | "ночи") {
+                            daytime = Some(match w { "утра" => "morning", "дня" => "day", "вечера" => "evening", _ => "night" });
+                            idx += 1;
+                        }
                     }
                 }
             }
@@ -1174,6 +1182,11 @@ mod tests {
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
         assert_eq!(args["text"], "выпить воды");
+
+        let Some(Fast::Call(call)) = command("Напомни завтра утром в восемь, две таблетки принять") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "две таблетки принять");
 
         let Some(Fast::Call(call)) = command("Напомни мне, пожалуйста, через десять минут позвонить маме") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
