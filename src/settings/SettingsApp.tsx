@@ -1413,7 +1413,7 @@ export default function SettingsApp({
     if (!supertonicVoice) return;
     setDraft((d) => {
       if (!d) return d;
-      const nextVoice = offlineVoiceAfterPackDownload(d.provider.model, d.voice.ttsVoice, supertonicVoice);
+      const nextVoice = offlineVoiceAfterPackDownload(d.provider.model, d.voice.ttsVoice, supertonicVoice, progress.id);
       if (nextVoice === d.voice.ttsVoice) return d;
       return { ...d, voice: { ...d.voice, ttsVoice: nextVoice } };
     });
