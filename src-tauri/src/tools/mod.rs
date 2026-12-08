@@ -242,7 +242,7 @@ pub fn compact_offline_spec(spec: &mut ToolSpec) {
         "apps_find" => "Find installed applications by name words before launching when the exact name is uncertain.".into(),
         "file_read" => "Read a small text file or an excerpt from a known path.".into(),
         "system_diagnostics" => "Read CPU, memory, disk, battery and heavy processes.".into(),
-        "reminders_list" => "List active timers, reminders and actions. Optional kind filters the result.".into(),
+        "reminders_list" => "List active timers, reminders and actions. Optional kind: timer, reminder or action.".into(),
         "reminder_cancel" => "Cancel by id from reminders_list; without id cancel the running timer that ends first.".into(),
         "reminder_skip" => "Skip only the next occurrence of a repeating reminder by id, keeping the series.".into(),
         "speak_aloud" => "Read the supplied text aloud with the configured voice.".into(),
@@ -376,6 +376,9 @@ mod tests {
         // enum in reminders_list; the backend validates the filter instead.
         let reminders = specs.iter().find(|s| s.name == "reminders_list").unwrap();
         assert!(reminders.parameters["properties"]["kind"].get("enum").is_none());
+        let mut compact_reminders = reminders.clone();
+        compact_offline_spec(&mut compact_reminders);
+        assert!(compact_reminders.description.contains("timer, reminder or action"));
         assert!(!specs.is_empty());
         for spec in &mut specs {
             compact_offline_spec(spec);
