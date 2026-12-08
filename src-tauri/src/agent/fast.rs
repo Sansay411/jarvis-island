@@ -603,21 +603,30 @@ fn strip_prefix_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str
 }
 
 fn strip_trailing_name_original(s: &str) -> &str {
-    let s = s.trim_end().trim_end_matches(['.', '!', ',']);
-    let Some(start) = s.rfind([' ', ',']).map(|i| i + 1) else { return s };
-    let last = s[start..].trim_matches(['.', '!', ',']);
+    let original = s.trim_end();
+    let detection = original.trim_end_matches(['.', '!', '?', ',']);
+    let Some(start) = detection.rfind([' ', ',']).map(|i| i + 1) else { return original };
+    let last = detection[start..].trim_matches(['.', '!', '?', ',']);
     let lower = last.to_lowercase().replace('ё', "е");
-    if !last.is_empty() && last.len() < s.len() && (NAMES.contains(&lower.as_str()) || crate::voice::wake::is_name(&lower)) {
-        s[..start].trim_end_matches([' ', ',', '.', '!']).trim_end()
-    } else {
-        s
+    if !last.is_empty() && last.len() < detection.len() && (NAMES.contains(&lower.as_str()) || crate::voice::wake::is_name(&lower)) {
+        let before = detection[..start].trim_end_matches([' ', ',', '.', '!']);
+        let before_lower = before.to_lowercase().replace('ё', "е");
+        // In «запомни, что кота зовут Джарвис» the final name is the fact
+        // itself, not a wake word. A comma before the name still means the
+        // user is addressing JARVIS («…в Берлине, Джарвис»).
+        let name_is_payload = before_lower.starts_with("запомни")
+            && [" зовут", " по имени", " называется"].iter().any(|ending| before_lower.ends_with(ending));
+        if !name_is_payload {
+            return before.trim_end();
+        }
     }
+    original
 }
 
 /// The user's original text without the call name and politeness wrappers,
 /// preserving casing inside the payload.
 fn original_command_text<'a>(text: &'a str) -> &'a str {
-    let mut s = text.trim().trim_end_matches(['.', '!', '?']).trim();
+    let mut s = text.trim();
     for _ in 0..4 {
         let before = s;
         if let Some(rest) = ["эй, ", "эй ", "слушай, ", "слушай ", "а ", "ну "].iter().find_map(|lead| strip_prefix_case_insensitive(s, lead)) {
@@ -656,7 +665,9 @@ fn original_clipboard_text<'a>(text: &'a str, normalized_text: &str) -> Option<&
     let s = original_command_text(text);
     for prefix in ["скопируй в буфер фразу ", "скопируй в буфер обмена фразу ", "скопируй фразу "] {
         if let Some(rest) = strip_prefix_case_insensitive(s, prefix) {
-            let copied = rest.trim().trim_end_matches(['.', '!']).trim();
+            // A final full stop is usually speech punctuation, but ! and ?
+            // belong to the phrase the user asked to copy.
+            let copied = rest.trim().trim_end_matches(['.']).trim();
             if bare(copied) == normalized_text {
                 return Some(copied);
             }
@@ -1015,6 +1026,7 @@ mod tests {
             ("Запомни, что я живу в Алматы", "Я живу в Алматы"),
             ("Джарвис, запомни что я работаю в KazDream", "Я работаю в KazDream"),
             ("Запомни, что мой брат живёт в Берлине, Джарвис", "Мой брат живёт в Берлине"),
+            ("Запомни, что моего кота зовут Джарвис", "Моего кота зовут Джарвис"),
         ] {
             let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
             let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
@@ -1027,6 +1039,7 @@ mod tests {
         for (text, copied) in [
             ("Скопируй фразу Привет Мир", "Привет Мир"),
             ("Джарвис, скопируй в буфер фразу Встреча в Office", "Встреча в Office"),
+            ("Скопируй фразу Привет!", "Привет!"),
         ] {
             let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
             assert_eq!(call.name, "clipboard_write");
