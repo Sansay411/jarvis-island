@@ -72,10 +72,15 @@ async fn reminder_create(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     ))
 }
 
-async fn reminders_list(ctx: ToolCtx, _args: Value) -> AppResult<ToolOutput> {
+async fn reminders_list(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
+    let kind = str_arg(&args, "kind");
+    if !matches!(kind, "" | "timer" | "reminder" | "action") {
+        return Err(AppError::invalid("kind должен быть timer, reminder или action"));
+    }
     let list = ctx.app.state::<Arc<Reminders>>().list();
     let items: Vec<Value> = list
         .iter()
+        .filter(|r| kind.is_empty() || r.kind == kind)
         .map(|r| {
             let due = chrono::DateTime::parse_from_rfc3339(&r.due_at)
                 .map(|d| d.with_timezone(&Local).format("%d.%m %H:%M").to_string())
@@ -92,14 +97,26 @@ async fn reminders_list(ctx: ToolCtx, _args: Value) -> AppResult<ToolOutput> {
         })
         .collect();
     let reminders = ctx.app.state::<Arc<Reminders>>();
-    let summary = match reminders.next_timer() {
-        Some(t) => {
-            let left = chrono::DateTime::parse_from_rfc3339(&t.due_at).map(|d| (d.with_timezone(&Utc) - Utc::now()).num_seconds().max(0) as u64).unwrap_or(0);
-            let more = if items.len() > 1 { format!(" Всего активных: {}.", items.len()) } else { String::new() };
-            format!("До конца таймера {}.{more}", spoken_duration(left.max(1)))
+    let summary = if kind.is_empty() || kind == "timer" {
+        match reminders.next_timer() {
+            Some(t) => {
+                let left = chrono::DateTime::parse_from_rfc3339(&t.due_at).map(|d| (d.with_timezone(&Utc) - Utc::now()).num_seconds().max(0) as u64).unwrap_or(0);
+                let more = if items.len() > 1 { format!(" Всего активных: {}.", items.len()) } else { String::new() };
+                format!("До конца таймера {}.{more}", spoken_duration(left.max(1)))
+            }
+            None if items.is_empty() => match kind {
+                "timer" => "Активных таймеров нет".to_string(),
+                _ => "Активных таймеров и напоминаний нет".to_string(),
+            },
+            None => format!("Активных напоминаний: {}", items.len()),
         }
-        None if items.is_empty() => "Активных таймеров и напоминаний нет".to_string(),
-        None => format!("Активных напоминаний: {}", items.len()),
+    } else if items.is_empty() {
+        match kind {
+            "action" => "Запланированных действий нет".to_string(),
+            _ => "Активных напоминаний нет".to_string(),
+        }
+    } else {
+        format!("Активных напоминаний: {}", items.len())
     };
     Ok(ToolOutput::ok(summary, json!({ "items": items })))
 }
@@ -208,8 +225,8 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "reminders_list",
-            description: "List active timers, reminders and scheduled actions (id, kind, text, local due time, repeat rule, whether it already fired).",
-            schema: object(json!({}), &[]),
+            description: "List active timers, reminders and scheduled actions (id, kind, text, local due time, repeat rule, whether it already fired). Optional kind filters to timer, reminder or action.",
+            schema: object(json!({ "kind": { "type": "string", "enum": ["timer", "reminder", "action"] } }), &[]),
             risk: low,
             title: |_| "Напоминания".into(),
             timeout: Duration::from_secs(5),

@@ -41,7 +41,7 @@ fn windows_answer(data: &Value, summary: &str) -> String {
     list_answer(items, summary, "Открыты")
 }
 
-fn reminders_answer(data: &Value, summary: &str) -> String {
+fn reminders_answer(data: &Value, summary: &str, timer_status: bool) -> String {
     let items: Vec<String> = data
         .get("items")
         .and_then(Value::as_array)
@@ -68,11 +68,11 @@ fn reminders_answer(data: &Value, summary: &str) -> String {
     let count = items.len();
     let listed = list_answer(items, summary, "Напоминания");
     if summary.starts_with("До конца таймера") {
-        // The tool summary is already the direct answer to «сколько осталось
-        // на таймере». Keep it first; the detailed list is only extra context
-        // when several entries are active.
+        // A countdown question wants the direct summary first. A request for
+        // the whole list uses the same tool, but must still show when the
+        // timer/reminder fires instead of collapsing to the countdown alone.
         let direct = summary.split_once(". ").map(|(first, _)| format!("{first}.")).unwrap_or_else(|| summary.to_string());
-        if count <= 1 {
+        if timer_status && count <= 1 {
             return direct;
         }
         return format!("{direct} {listed}");
@@ -137,7 +137,10 @@ pub fn answer(tool:&str,args:&str,summary:&str,data:&Value)->String {
         return media_answer(&action, data);
     }
     if tool=="windows_list" { return windows_answer(data, summary); }
-    if tool=="reminders_list" { return reminders_answer(data, summary); }
+    if tool=="reminders_list" {
+        let timer_status = serde_json::from_str::<Value>(args).ok().and_then(|a| a.get("kind").and_then(Value::as_str).map(str::to_string)).as_deref() == Some("timer");
+        return reminders_answer(data, summary, timer_status);
+    }
     if tool=="browser_tabs" { return browser_tabs_answer(data, summary); }
     if tool=="clipboard_read" { return clipboard_answer(data, summary); }
     summary.into()
@@ -762,7 +765,7 @@ fn tool_command(s: &str, question: bool, original: &str) -> Option<ToolCall> {
         "сбрось секундомер" | "обнули секундомер" => Some(("stopwatch", json!({"action":"reset"}))),
         "круг" | "отметь круг" | "новый круг" | "отсечка" => Some(("stopwatch", json!({"action":"lap"}))),
         "сколько прошло" | "сколько на секундомере" | "сколько времени прошло" => Some(("stopwatch", json!({"action":"status"}))),
-        "сколько осталось" | "сколько осталось на таймере" | "сколько до конца таймера" | "сколько еще осталось" => Some(("reminders_list", json!({}))),
+        "сколько осталось" | "сколько осталось на таймере" | "сколько до конца таймера" | "сколько еще осталось" => Some(("reminders_list", json!({"kind":"timer"}))),
         "отмени таймер" | "отмени мой таймер" | "выключи таймер" | "останови таймер" | "сбрось таймер" | "убери таймер" => Some(("reminder_cancel", json!({}))),
         "стоп фокус" | "останови фокус" | "выключи фокус" | "отмени фокус" | "сбрось фокус" => Some(("focus_session", json!({"action":"cancel"}))),
         "пауза фокуса" | "фокус на паузу" | "поставь фокус на паузу" | "приостанови фокус" => Some(("focus_session", json!({"action":"pause"}))),
@@ -1041,7 +1044,7 @@ mod tests {
             ("Джарвис, запусти секундомер", "stopwatch", json!({"action":"start"})),
             ("Стоп секундомер", "stopwatch", json!({"action":"pause"})),
             ("Сколько прошло?", "stopwatch", json!({"action":"status"})),
-            ("Сколько осталось?", "reminders_list", json!({})),
+            ("Сколько осталось?", "reminders_list", json!({"kind":"timer"})),
             ("Отмени таймер", "reminder_cancel", json!({})),
             ("Отмени мой таймер", "reminder_cancel", json!({})),
             ("Фокус на 25 минут", "focus_session", json!({"action":"start","minutes":25})),
@@ -1126,6 +1129,10 @@ mod tests {
         );
         assert_eq!(
             answer("reminders_list", "{}", "До конца таймера 5 минут.", &json!({"items":[{"kind":"timer","text":"","due":"07.12 22:30","fired":false}]})),
+            "До конца таймера 5 минут. Напоминания: таймер в 07.12 22:30."
+        );
+        assert_eq!(
+            answer("reminders_list", "{\"kind\":\"timer\"}", "До конца таймера 5 минут.", &json!({"items":[{"kind":"timer","text":"","due":"07.12 22:30","fired":false}]})),
             "До конца таймера 5 минут."
         );
         let tabs = json!({"windows":[{"tabs":[

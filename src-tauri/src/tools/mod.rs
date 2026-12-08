@@ -242,7 +242,7 @@ pub fn compact_offline_spec(spec: &mut ToolSpec) {
         "apps_find" => "Find installed applications by name words before launching when the exact name is uncertain.".into(),
         "file_read" => "Read a small text file or an excerpt from a known path.".into(),
         "system_diagnostics" => "Read CPU, memory, disk, battery and heavy processes.".into(),
-        "reminders_list" => "List active timers, reminders and scheduled actions with id, text, due time and repeat rule.".into(),
+        "reminders_list" => "List active timers, reminders and actions. Optional kind filters the result.".into(),
         "reminder_cancel" => "Cancel by id from reminders_list; without id cancel the running timer that ends first.".into(),
         "reminder_skip" => "Skip only the next occurrence of a repeating reminder by id, keeping the series.".into(),
         "speak_aloud" => "Read the supplied text aloud with the configured voice.".into(),
