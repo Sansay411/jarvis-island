@@ -481,8 +481,17 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
     }
     let mut hour = small_number(w0).filter(|n| *n < 24)?;
     let mut idx = 1;
-    if matches!(words.get(1).map(|w| clean(w.0)), Some("час" | "часа" | "часов")) {
-        idx = 2;
+    if let Some(next) = words.get(1).map(|w| clean(w.0)) {
+        let compound = format!("{w0} {next}");
+        if let Some(combined) = small_number(&compound).filter(|n| *n < 24) {
+            // «двадцать один» is 21:00, not 20:01. Numbers above 23 still
+            // fall through as an hour plus spoken minutes («двадцать тридцать»).
+            hour = combined;
+            idx = 2;
+        }
+    }
+    if matches!(words.get(idx).map(|w| clean(w.0)), Some("час" | "часа" | "часов")) {
+        idx += 1;
     }
 
     let mut minute = 0u8;
@@ -1090,6 +1099,10 @@ mod tests {
                 assert_eq!(args["repeat"]["days"], json!(days), "{text}");
             }
         }
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в двадцать один позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 21:00"));
 
         let Some(Fast::Call(call)) = command("Через полчаса закрой браузер") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
