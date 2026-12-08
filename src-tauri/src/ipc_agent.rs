@@ -1,11 +1,16 @@
 //! IPC for the agent, settings, secrets, memories and history.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, AgentStatus, HistoryItem, SendResult};
 use crate::ai::{self, types::{ChatMessage, Completion, Role}};
@@ -321,7 +326,344 @@ pub async fn models_list(
     base_url: String,
 ) -> AppResult<ai::probe::ModelsListResult> {
     let url = effective_probe_url(&preset, &base_url);
+    if preset == "ollama" {
+        ai::probe::ensure_ollama_running(&ai::probe::native_api_root(&url)).await;
+    }
     ai::probe::list_models(&state, agent.registry(), &preset, &url).await
+}
+
+// ---------- Ollama model downloads ----------
+
+pub const EVT_OLLAMA_PULL: &str = "ollama:pull";
+static OLLAMA_PULL: LazyLock<Mutex<Option<CancellationToken>>> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaPullEvent {
+    pub model: String,
+    pub status: String,
+    pub done: u64,
+    pub total: u64,
+    pub state: &'static str,
+    pub error: Option<String>,
+}
+
+fn emit_pull(app: &AppHandle, model: &str, status: impl Into<String>, done: u64, total: u64, state: &'static str, error: Option<String>) {
+    let _ = app.emit(
+        EVT_OLLAMA_PULL,
+        OllamaPullEvent { model: model.into(), status: status.into(), done, total, state, error },
+    );
+}
+
+fn pull_line_value(line: &[u8]) -> Option<Value> {
+    let line = std::str::from_utf8(line).ok()?.trim();
+    if line.is_empty() {
+        return None;
+    }
+    serde_json::from_str(line).ok()
+}
+
+async fn cancel_prepare(app: &AppHandle, root: &str, target: &str) -> AppError {
+    emit_pull(app, target, "Отменено", 0, 0, "cancelled", None);
+    let _ = ai::openai::http_client()
+        .delete(format!("{root}/api/delete"))
+        .json(&json!({ "model": target }))
+        .send()
+        .await;
+    AppError::Cancelled
+}
+
+/// Pull a model through Ollama's native API with progress events.
+#[tauri::command]
+pub async fn ollama_pull(app: AppHandle, base_url: String, model: String) -> AppResult<()> {
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Err(AppError::invalid("Укажите модель для скачивания"));
+    }
+    let base = if base_url.trim().is_empty() { "http://localhost:11434/v1" } else { base_url.trim() };
+    let root = ai::probe::native_api_root(base);
+    if !crate::ai::is_local_url(&root) {
+        return Err(AppError::invalid("Скачивание доступно только на локальном сервере Ollama"));
+    }
+    ai::probe::ensure_ollama_running(&root).await;
+    let cancel = {
+        let mut current = OLLAMA_PULL.lock();
+        if current.is_some() {
+            return Err(AppError::invalid("Модель уже скачивается"));
+        }
+        let token = CancellationToken::new();
+        *current = Some(token.clone());
+        token
+    };
+
+    emit_pull(&app, &model, "Подключаюсь…", 0, 0, "downloading", None);
+    let result = pull_ollama_model(&app, &root, &model, &model, cancel.clone(), true).await;
+    *OLLAMA_PULL.lock() = None;
+    result
+}
+
+#[tauri::command]
+pub fn ollama_pull_cancel() {
+    if let Some(token) = OLLAMA_PULL.lock().as_ref() {
+        token.cancel();
+    }
+}
+
+#[tauri::command]
+pub async fn ollama_open_download() -> AppResult<()> {
+    crate::platform::blocking(|| crate::platform::apps::shell_open("https://ollama.com/download", None, None)).await
+}
+
+async fn check_prepared_model_starts(root: &str, target: &str) -> Result<(), String> {
+    let check = ai::openai::http_client()
+        .post(format!("{root}/v1/chat/completions"))
+        .json(&json!({
+            "model": target,
+            "messages": [{"role": "user", "content": "Ответь одним словом: готово"}],
+            "stream": false,
+            "max_tokens": 8,
+            "temperature": 0,
+            "reasoning_effort": "none"
+        }))
+        .send();
+    match tokio::time::timeout(Duration::from_secs(120), check).await {
+        Ok(Ok(response)) if response.status().is_success() => Ok(()),
+        Ok(Ok(response)) => {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            Err(serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.get("message").or(Some(e)).and_then(Value::as_str).map(str::to_string)))
+                .unwrap_or_else(|| format!("Ollama ответила HTTP {status}")))
+        }
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("модель не ответила за 120 секунд".into()),
+    }
+}
+
+/// Pull a base Ollama model and create JARVIS's derived variant with the
+/// larger context the desktop agent needs. The derived model reuses the same
+/// weights, so this costs only a few megabytes of metadata after the base pull.
+#[tauri::command]
+pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, target: String, num_ctx: Option<u32>) -> AppResult<String> {
+    let model = model.trim().to_string();
+    let target = target.trim().to_string();
+    if model.is_empty() || target.is_empty() {
+        return Err(AppError::invalid("Укажите модель для скачивания"));
+    }
+    if target == model {
+        return Err(AppError::invalid("Имя локальной модели JARVIS должно отличаться от базовой"));
+    }
+    if !crate::store::settings::is_compact_offline_model(&target) {
+        return Err(AppError::invalid("Автоматическая установка предназначена только для офлайн-моделей JARVIS"));
+    }
+    let base = if base_url.trim().is_empty() { "http://localhost:11434/v1" } else { base_url.trim() };
+    let root = ai::probe::native_api_root(base);
+    if !crate::ai::is_local_url(&root) {
+        return Err(AppError::invalid("Скачивание доступно только на локальном сервере Ollama"));
+    }
+    ai::probe::ensure_ollama_running(&root).await;
+    let cancel = {
+        let mut current = OLLAMA_PULL.lock();
+        if current.is_some() {
+            return Err(AppError::invalid("Модель уже скачивается"));
+        }
+        let token = CancellationToken::new();
+        *current = Some(token.clone());
+        token
+    };
+
+    emit_pull(&app, &target, "Подключаюсь…", 0, 0, "downloading", None);
+    let result = async {
+        // Reuse an already prepared JARVIS model instead of overwriting it:
+        // deleting a model that existed before this command would destroy user data.
+        let existing = ai::openai::http_client()
+            .post(format!("{root}/api/show"))
+            .json(&json!({ "model": target }))
+            .send()
+            .await;
+        if existing.is_ok_and(|r| r.status().is_success()) {
+            emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
+            let checked = tokio::select! {
+                _ = cancel.cancelled() => {
+                    emit_pull(&app, &target, "Отменено", 0, 0, "cancelled", None);
+                    return Err(AppError::Cancelled);
+                }
+                r = check_prepared_model_starts(&root, &target) => r,
+            };
+            match checked {
+                Ok(()) => {
+                    emit_pull(&app, &target, "Модель уже установлена", 0, 0, "done", None);
+                    return Ok(target);
+                }
+                Err(_) => {
+                    // A partial or stale JARVIS-managed derivative is cheap to
+                    // recreate: its weights remain shared with the base model.
+                    let _ = ai::openai::http_client()
+                        .delete(format!("{root}/api/delete"))
+                        .json(&json!({ "model": target }))
+                        .send()
+                        .await;
+                }
+            }
+        }
+        pull_ollama_model(&app, &root, &model, &target, cancel.clone(), false).await?;
+        if cancel.is_cancelled() {
+            return Err(cancel_prepare(&app, &root, &target).await);
+        }
+        emit_pull(&app, &target, "Настраиваю контекст…", 0, 0, "downloading", None);
+        let create = ai::openai::http_client()
+            .post(format!("{root}/api/create"))
+            .json(&json!({
+                "model": target,
+                "from": model,
+                "parameters": {
+                    "num_ctx": num_ctx.unwrap_or(16_384).clamp(8_192, 32_768),
+                    "temperature": 0.3
+                },
+                "stream": false
+            }))
+            .send();
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err(cancel_prepare(&app, &root, &target).await),
+            r = create => r.map_err(AppError::from)?,
+        };
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let detail = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| format!("Ollama ответила HTTP {status}"));
+            emit_pull(&app, &target, "Ошибка", 0, 0, "error", Some(detail.clone()));
+            return Err(AppError::Network(detail));
+        }
+        emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
+        let checked = tokio::select! {
+            _ = cancel.cancelled() => return Err(cancel_prepare(&app, &root, &target).await),
+            r = check_prepared_model_starts(&root, &target) => r,
+        };
+        let check_error = checked.err();
+        if let Some(detail) = check_error {
+            let _ = ai::openai::http_client()
+                .delete(format!("{root}/api/delete"))
+                .json(&json!({ "model": target }))
+                .send()
+                .await;
+            let detail = format!("Модель скачалась, но не запустилась: {detail}");
+            emit_pull(&app, &target, "Ошибка", 0, 0, "error", Some(detail.clone()));
+            return Err(AppError::Network(detail));
+        }
+        emit_pull(&app, &target, "Готово", 0, 0, "done", None);
+        Ok(target)
+    }
+    .await;
+    *OLLAMA_PULL.lock() = None;
+    result
+}
+
+fn track_layer_progress(layers: &mut HashMap<String, (u64, u64)>, digest: &str, status: &str, done: u64, total: u64) -> (u64, u64) {
+    let entry = layers.entry(digest.to_string()).or_insert((0, 0));
+    entry.0 = entry.0.max(done);
+    entry.1 = entry.1.max(total);
+    let status_lower = status.to_lowercase();
+    if (status_lower.contains("already exists") || status_lower.contains("using existing")) && entry.1 > 0 {
+        entry.0 = entry.1;
+    }
+    let aggregate_done = layers.values().map(|(done, _)| *done).sum::<u64>();
+    let aggregate_total = layers.values().map(|(_, total)| *total).sum::<u64>();
+    if aggregate_total > 0 { (aggregate_done.min(aggregate_total), aggregate_total) } else { (done, total) }
+}
+
+async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model: &str, cancel: CancellationToken, emit_done: bool) -> AppResult<()> {
+    let response = ai::openai::http_client()
+        .post(format!("{root}/api/pull"))
+        .json(&json!({ "model": model, "stream": true }))
+        .send()
+        .await
+        .map_err(AppError::from)?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| format!("Ollama ответила HTTP {status}"));
+        emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(detail.clone()));
+        return Err(AppError::Network(detail));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut saw_success = false;
+    let mut last_percent = None::<u64>;
+    // Ollama reports every layer independently. Aggregate them so the UI does
+    // not jump backwards when another digest starts or finishes.
+    let mut layers: HashMap<String, (u64, u64)> = HashMap::new();
+
+    loop {
+        let chunk = tokio::select! {
+            _ = cancel.cancelled() => {
+                emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
+                return Err(AppError::Cancelled);
+            }
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk) = chunk else { break };
+        let chunk = chunk.map_err(AppError::from)?;
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            let Some(v) = pull_line_value(&line) else { continue };
+            if let Some(error) = v.get("error").and_then(Value::as_str) {
+                let error = error.chars().take(240).collect::<String>();
+                emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(error.clone()));
+                return Err(AppError::Network(error));
+            }
+            let status_text = v.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+            let mut done = v.get("completed").and_then(Value::as_u64).unwrap_or(0);
+            let mut total = v.get("total").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(digest) = v.get("digest").and_then(Value::as_str) {
+                (done, total) = track_layer_progress(&mut layers, digest, &status_text, done, total);
+            }
+            if status_text.eq_ignore_ascii_case("success") {
+                saw_success = true;
+                if emit_done {
+                    emit_pull(app, event_model, "Готово", total.max(done), total.max(done), "done", None);
+                }
+            } else {
+                let percent = if total > 0 { done.saturating_mul(100) / total } else { 0 };
+                if Some(percent) != last_percent || total == 0 {
+                    emit_pull(app, event_model, if status_text.is_empty() { "Скачиваю…" } else { status_text.as_str() }, done, total, "downloading", None);
+                    last_percent = Some(percent);
+                }
+            }
+        }
+    }
+
+    if !buf.is_empty() {
+        if let Some(v) = pull_line_value(&buf) {
+            if let Some(error) = v.get("error").and_then(Value::as_str) {
+                let error = error.chars().take(240).collect::<String>();
+                emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(error.clone()));
+                return Err(AppError::Network(error));
+            }
+            if v.get("status").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("success")) {
+                saw_success = true;
+            }
+        }
+    }
+    if cancel.is_cancelled() {
+        emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
+        return Err(AppError::Cancelled);
+    }
+    if emit_done {
+        // Ollama sometimes ends an already-present pull without an explicit
+        // success line; either way the model is usable when the stream closes.
+        let _ = saw_success;
+        emit_pull(app, event_model, "Готово", 0, 0, "done", None);
+    }
+    Ok(())
 }
 
 // ---------- memory & history ----------
@@ -627,5 +969,16 @@ mod tests {
     fn memory_normalization_deduplicates_yo_and_punctuation() {
         assert_eq!(norm_memory("Пользователь — студент, изучает Rust!"), norm_memory("пользователь студент изучает rust"));
         assert_eq!(norm_memory("Учёба и режим"), norm_memory("учеба и режим"));
+    }
+
+    #[test]
+    fn ollama_layer_progress_is_aggregated_without_backwards_jumps() {
+        let mut layers = HashMap::new();
+        assert_eq!(track_layer_progress(&mut layers, "a", "pulling a", 50, 100), (50, 100));
+        assert_eq!(track_layer_progress(&mut layers, "a", "pulling a", 100, 100), (100, 100));
+        assert_eq!(track_layer_progress(&mut layers, "b", "pulling b", 10, 100), (110, 200));
+        // A repeated/stale line for the first layer must not erase its completion.
+        assert_eq!(track_layer_progress(&mut layers, "a", "pulling a", 20, 100), (110, 200));
+        assert_eq!(track_layer_progress(&mut layers, "b", "already exists", 0, 100), (200, 200));
     }
 }

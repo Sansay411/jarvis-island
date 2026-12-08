@@ -1,5 +1,5 @@
-//! Local speech recognition: GigaAM v3 (Sber; NeMo RNN-T trained on Russian
-//! speech, with punctuation) through sherpa-onnx on the CPU.
+//! Local speech recognition: GigaAM v4/v3 (Sber; NeMo RNN-T trained on Russian
+//! and English speech, with punctuation) through sherpa-onnx on the CPU.
 //!
 //! Whisper small, the first engine, garbled live Russian commands («Настой,
 //! пожалуйста, браузер» for «Открой…»); GigaAM is built for Russian
@@ -42,6 +42,10 @@ impl Recognizer {
             joiner: Some(need(find_file(dir, "joiner", ".onnx"), "joiner")?),
         };
         cfg.model_config.tokens = Some(need(Some(dir.join("tokens.txt")).filter(|p| p.is_file()), "tokens.txt")?);
+        cfg.model_config.model_type = Some("nemo_transducer".into());
+        // GigaAM's feature extractor uses 64 mel bins; the sherpa default of
+        // 80 is for other NeMo transducers.
+        cfg.feat_config.feature_dim = 64;
         let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         cfg.model_config.num_threads = (logical / 2).clamp(2, 6) as i32;
         cfg.model_config.provider = Some("cpu".into());
@@ -52,10 +56,9 @@ impl Recognizer {
         Ok(Recognizer { dir: dir.to_path_buf(), rec })
     }
 
-    /// Load the default model from the models folder.
+    /// Load the best installed model from the models folder.
     pub fn load_default() -> AppResult<Recognizer> {
-        let a = models::asset("gigaam-v3").expect("catalog");
-        Self::load(&a.path())
+        Self::load(&models::preferred_stt_asset().path())
     }
 
     /// Transcribe mono 16 kHz audio.

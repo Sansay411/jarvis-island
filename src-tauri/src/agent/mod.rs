@@ -28,7 +28,7 @@ use crate::ai::{self, OpenAiCompatible};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::settings::Settings;
-use crate::tools::{Registry, Risk, ToolCtx, ToolOutput, ToolVision};
+use crate::tools::{compact_offline_spec, Registry, Risk, ToolCtx, ToolOutput, ToolVision, COMPACT_OFFLINE_TOOLS};
 use events::{AgentEvent, EVT_AGENT};
 
 /// Messages of history sent to the model (older ones stay in SQLite).
@@ -39,6 +39,14 @@ const HISTORY_BLOCK: usize = 8;
 /// failed first), so the model does not take them for done — it once told
 /// the user it had pressed Enter after a cancelled confirmation.
 const NOT_EXECUTED: &str = r#"{"ok":false,"code":"not_executed","error":"Не выполнено: задачу остановили до этого действия."}"#;
+
+/// Models occasionally name a valid tool even when that tool was not offered
+/// in this turn. Never execute those calls: compact/offline turns omit whole
+/// families on purpose, and wrapping-up steps offer no side effects at all.
+fn retain_offered_calls(calls: &mut Vec<ToolCall>, specs: &[crate::ai::types::ToolSpec]) {
+    let offered: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+    calls.retain(|call| offered.contains(call.name.as_str()));
+}
 
 /// Every assistant tool call followed by a result, as providers expect.
 fn answer_dangling_calls(msgs: Vec<ChatMessage>) -> Vec<ChatMessage> {
@@ -406,6 +414,9 @@ impl Agent {
     async fn probe_local_model(&self, preset: &str, base_url: &str, model: &str) -> Option<ai::probe::ModelProbe> {
         if !crate::store::settings::is_local_or_custom(preset) {
             return None;
+        }
+        if preset == "ollama" && crate::store::settings::is_compact_offline_model(model) {
+            ai::probe::ensure_ollama_running(&ai::probe::native_api_root(base_url)).await;
         }
         if let Some(hit) = ai::probe::cached_probe(base_url, model) {
             return Some(hit);
@@ -795,12 +806,15 @@ impl Agent {
     /// everything before it — system prompt and history — stays the same
     /// prefix from step to step and turn to turn, and the provider's cache
     /// reads it instead of the model.
-    fn context(&self, system: String, turn_context: &str) -> Vec<ChatMessage> {
+    fn context(&self, system: String, turn_context: &str, compact_offline: bool) -> Vec<ChatMessage> {
         let i = self.inner.lock();
         let h = &i.history;
         // The window moves in blocks: shifting by one message every turn
-        // would change the prefix and defeat the cache each time.
-        let mut start = h.len().saturating_sub(HISTORY_WINDOW) / HISTORY_BLOCK * HISTORY_BLOCK;
+        // would change the prefix and defeat the cache each time. Small
+        // offline models keep a shorter window so a few tool results cannot
+        // evict the instructions from their 16k context.
+        let (window, block) = if compact_offline { (16, 8) } else { (HISTORY_WINDOW, HISTORY_BLOCK) };
+        let mut start = h.len().saturating_sub(window) / block * block;
         while start < h.len() && h[start].role != Role::User {
             start += 1;
         }
@@ -1003,6 +1017,13 @@ impl Agent {
         if crate::brain::root(&turn.settings).is_none() {
             specs.retain(|s| !s.name.starts_with("brain_"));
         }
+        let compact_offline = crate::store::settings::is_compact_offline_model(&client.model);
+        if compact_offline {
+            specs.retain(|s| COMPACT_OFFLINE_TOOLS.contains(&s.name.as_str()));
+            for spec in &mut specs {
+                compact_offline_spec(spec);
+            }
+        }
         let local_probe = self
             .probe_local_model(&turn.settings.provider.preset, &client.base_url, &client.model)
             .await;
@@ -1058,6 +1079,17 @@ impl Agent {
         // so cancellation, verification, events and risk policy stay intact.
         if turn.attachments.is_empty() && turn.area.is_none() {
             let text = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
+            if compact_offline && fast::offline_web_request(&text) {
+                let answer = if turn.settings.persona.address == "vy" {
+                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включите онлайн-режим.".to_string()
+                } else {
+                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включи онлайн-режим.".to_string()
+                };
+                if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
+                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                return Ok(false);
+            }
             if let Some(cmd) = fast::command(&text) {
                 match cmd {
                     fast::Fast::Reply(answer) if !turn.heard.may_be_silent() => {
@@ -1070,6 +1102,13 @@ impl Agent {
                     }
                     fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
                         let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
+                        if compact_offline {
+                            let answer = fast::small_talk_answer(&text, emote);
+                            if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
+                            self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                            self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                            return Ok(false);
+                        }
                         return self.run_smalltalk_turn(turn, conversation_id, &client, steps).await;
                     }
                     fast::Fast::Call(call) => {
@@ -1130,6 +1169,7 @@ impl Agent {
                 tools: &names,
                 home: home.as_ref(),
                 voice: turn.voice,
+                compact: compact_offline,
             });
             if names.contains(&"brain_search") {
                 system.push_str(&crate::brain::prompt_block(&turn.settings));
@@ -1153,7 +1193,7 @@ impl Agent {
             *steps += 1;
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "thinking" });
 
-            let mut messages = self.context(system.clone(), &turn_context);
+            let mut messages = self.context(system.clone(), &turn_context, compact_offline);
             if stuck {
                 messages.push(ChatMessage::text(
                     Role::User,
@@ -1187,7 +1227,9 @@ impl Agent {
                 false
             };
             let active_specs: &[crate::ai::types::ToolSpec] = if wrapping_up || vision_no_tools { &[] } else { &specs };
-            let max_out = if wrapping_up {
+            let max_out = if compact_offline {
+                Some(512)
+            } else if wrapping_up {
                 Some(600)
             } else if turn.voice {
                 Some(1024)
@@ -1240,7 +1282,11 @@ impl Agent {
                     }
                     Err(e) if ai::can_fallback(&turn.settings, &model, &e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
                         let queue = backups.get_or_insert_with(|| {
-                            ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter()
+                            ai::fallback_clients(&turn.settings, &self.state().store, &client)
+                                .into_iter()
+                                .filter(|(_, next)| !compact_offline || ai::is_local_url(&next.base_url))
+                                .collect::<Vec<_>>()
+                                .into_iter()
                         });
                         let Some((label, next)) = queue.next() else { return Err(e) };
                         tracing::warn!(from = %model.model, to = %next.model, "model failed, switching to backup: {e}");
@@ -1264,8 +1310,10 @@ impl Agent {
                 }
             };
             let mut msg = completion.message;
-            let calls = msg.tool_calls.clone();
-            if turn.heard.may_be_silent() && *steps == 1 && calls.is_empty() && is_silent(&msg.joined_text()) {
+            let original_calls = msg.tool_calls.clone();
+            let mut calls = original_calls.clone();
+            retain_offered_calls(&mut calls, active_specs);
+            if turn.heard.may_be_silent() && *steps == 1 && original_calls.is_empty() && is_silent(&msg.joined_text()) {
                 tracing::info!(turn = %turn.id, "ambient words judged not meant for JARVIS");
                 return Ok(true);
             }
@@ -1275,7 +1323,7 @@ impl Agent {
             }
             self.push_history(conversation_id, msg, None, None, persist);
 
-            if calls.is_empty() {
+            if original_calls.is_empty() {
                 return Ok(false);
             }
             self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
@@ -1294,7 +1342,28 @@ impl Agent {
             } else {
                 None
             };
-            let results = self.execute_calls(turn, &calls, vision.as_ref()).await?;
+            let valid_results = if calls.is_empty() { Vec::new() } else { self.execute_calls(turn, &calls, vision.as_ref()).await? };
+            let mut valid_by_id: HashMap<String, (ToolCall, AppResult<ToolOutput>)> = valid_results
+                .into_iter()
+                .map(|(call, result)| (call.id.clone(), (call, result)))
+                .collect();
+            // Keep the protocol complete for calls the model invented outside
+            // this turn's tool set, but make their refusal explicit so the
+            // next step can choose an offered tool instead of disappearing.
+            let results: Vec<(ToolCall, AppResult<ToolOutput>)> = original_calls
+                .iter()
+                .map(|call| {
+                    valid_by_id.remove(&call.id).unwrap_or_else(|| {
+                        (
+                            call.clone(),
+                            Err(AppError::invalid(format!(
+                                "Инструмент «{}» недоступен в этом режиме или на этом шаге",
+                                call.name
+                            ))),
+                        )
+                    })
+                })
+                .collect();
             self.learn_from(turn, &request, &mut failed, &results);
             let mut images = Vec::new();
             let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
@@ -1327,7 +1396,7 @@ impl Agent {
                         if let Some(note) = loop_note {
                             body["loop_warning"] = json!(note);
                         }
-                        (truncate_chars(&body.to_string(), MAX_TOOL_RESULT), self.title_for(call), out.ok)
+                        (truncate_chars(&body.to_string(), if compact_offline { 4_000 } else { MAX_TOOL_RESULT }), self.title_for(call), out.ok)
                     }
                     Err(e) => {
                         let mut body = json!({ "ok": false, "error": e.to_string(), "code": e.code() });
@@ -1813,8 +1882,19 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_dangling_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
-    use crate::ai::types::{ChatMessage, Role, ToolCall};
+    use super::{answer_dangling_calls, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
+    use crate::ai::types::{ChatMessage, Role, ToolCall, ToolSpec};
+
+    #[test]
+    fn unoffered_valid_tool_calls_are_never_executed() {
+        let specs = vec![ToolSpec { name: "system_volume".into(), description: String::new(), parameters: serde_json::json!({}) }];
+        let call = |name: &str| ToolCall { id: name.into(), name: name.into(), arguments: "{}".into(), extra: None };
+        let mut calls = vec![call("system_volume"), call("web_search"), call("memory_save")];
+        retain_offered_calls(&mut calls, &specs);
+        assert_eq!(calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["system_volume"]);
+        retain_offered_calls(&mut calls, &[]);
+        assert!(calls.is_empty());
+    }
 
     #[test]
     fn high_risk_open_target_stays_confirmed_in_full_control() {

@@ -202,6 +202,10 @@ interface TaskRecord {
 export type Section = "general" | "model" | "voice" | "persona" | "behaviour" | "mentor" | "calendar" | "telegram" | "privacy" | "memory" | "skills" | "mcp";
 type Tone = "ok" | "error" | "info";
 
+const OFFLINE_MODEL_NEEDS_PACK = "Офлайн-модель выбрана. Скачайте голосовой пакет выше и нажмите «Сохранить».";
+const OFFLINE_MODEL_PACK_READY = "Голосовой пакет готов. Нажмите «Сохранить» внизу.";
+const CLOUD_TTS_ID = /^(edge|yandex|eleven|azure|gemini):/;
+
 const FALLBACK_SETTINGS_VIEW: SettingsView = {
   settings: {
     provider: {
@@ -214,7 +218,7 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
     voice: {
       enabled: true,
       engine: "auto",
-      sttModel: "gigaam-v3",
+      sttModel: "gigaam-v4",
       ttsVoice: "yandex:kirill",
       ttsRate: 1.0,
       ttsPitch: 0,
@@ -841,6 +845,9 @@ function KeyField({
 function useModels() {
   const [models, setModels] = useState<SpeechModel[]>([]);
   const [progress, setProgress] = useState<ModelProgress | null>(null);
+  const [offlinePackActive, setOfflinePackActive] = useState(false);
+  const [offlinePackDoneIds, setOfflinePackDoneIds] = useState<string[]>([]);
+  const offlinePackRequested = useRef(false);
   const refresh = useCallback(() => {
     if (!hasTauri()) return;
     void invoke<SpeechModel[]>("stt_models").then(setModels).catch(() => {});
@@ -850,6 +857,17 @@ function useModels() {
     if (!hasTauri()) return;
     const un = listen<ModelProgress>("voice:model", (e) => {
       setProgress(e.payload);
+      if (e.payload.state === "done" && ["gigaam-v4", "silero-vad", "supertonic-3"].includes(e.payload.id)) {
+        setOfflinePackDoneIds((ids) => (ids.includes(e.payload.id) ? ids : [...ids, e.payload.id]));
+      }
+      if (offlinePackRequested.current) {
+        if (e.payload.state === "error" || e.payload.state === "cancelled" || (e.payload.id === "gigaam-v4" && e.payload.state === "done")) {
+          offlinePackRequested.current = false;
+          setOfflinePackActive(false);
+        } else {
+          setOfflinePackActive(true);
+        }
+      }
       if (e.payload.state !== "downloading") refresh();
     });
     return () => void un.then((f) => f());
@@ -859,10 +877,40 @@ function useModels() {
       setProgress({ id, done: 0, total: 1, state: "downloading", error: null });
       await invoke("stt_download", { id });
     } catch (e) {
-      setProgress({ id, done: 0, total: 1, state: "error", error: errorMessage(e) });
+      const message = errorMessage(e);
+      if (!message.toLowerCase().includes("отмен")) {
+        setProgress({ id, done: 0, total: 1, state: "error", error: message });
+      }
     }
   };
-  return { models, progress, download };
+  const downloadOfflinePack = async () => {
+    try {
+      offlinePackRequested.current = true;
+      setOfflinePackActive(true);
+      setProgress({ id: "supertonic-3", done: 0, total: 1, state: "downloading", error: null });
+      await invoke("stt_download_offline_pack");
+    } catch (e) {
+      offlinePackRequested.current = false;
+      setOfflinePackActive(false);
+      const message = errorMessage(e);
+      if (!message.toLowerCase().includes("отмен")) {
+        setProgress({ id: "supertonic-3", done: 0, total: 1, state: "error", error: message });
+      }
+    }
+  };
+  return { models, progress, offlinePackActive, offlinePackDoneIds, download, downloadOfflinePack };
+}
+
+function speechDownloadErrorText(message: string): string {
+  const lower = message.toLowerCase();
+  if (message.includes("повреждён")) return message;
+  if (lower.includes("no space") || lower.includes("not enough space") || lower.includes("disk full")) {
+    return "Не хватает места на диске. Освободите место и попробуйте ещё раз.";
+  }
+  if (message.includes("нет данных") || lower.includes("timed out") || lower.includes("timeout")) {
+    return "Загрузка остановилась. Проверьте интернет и попробуйте ещё раз.";
+  }
+  return "Не удалось скачать модель. Проверьте интернет и попробуйте ещё раз.";
 }
 
 function DownloadControl({
@@ -892,7 +940,7 @@ function DownloadControl({
   }
   return (
     <span className="inline">
-      {mine?.state === "error" && <span className="error-text">{mine.error}</span>}
+      {mine?.state === "error" && <span className="error-text">{speechDownloadErrorText(mine.error ?? "")}</span>}
       <button className="btn" disabled={progress?.state === "downloading"} onClick={onDownload}>
         Скачать, {mb(model.size)}
       </button>
@@ -1130,7 +1178,7 @@ export default function SettingsApp({
   const ttsSpeaking = useWorkspaceTts((s) => s.speaking);
 
   const preview = useVoicePreview();
-  const { models, progress, download } = useModels();
+  const { models, progress, offlinePackActive, offlinePackDoneIds, download, downloadOfflinePack } = useModels();
   const statusTimer = useRef<number | undefined>(undefined);
   const demoTimer = useRef<number | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1288,15 +1336,76 @@ export default function SettingsApp({
   const [demoMood, setDemoMood] = useState<EyeMood | null>(null);
   const [demoActivity, setDemoActivity] = useState<Activity | null>(null);
   const dirty = useMemo(() => JSON.stringify(view?.settings) !== JSON.stringify(draft), [view, draft]);
+  const set = useCallback((patch: (s: Settings) => Settings) => setDraft((d) => (d ? patch(structuredClone(d)) : d)), []);
+  const offlineVoiceAssets = models.filter((m) => m.id === "gigaam-v4" || m.id === "silero-vad" || m.id === "supertonic-3");
+  const offlineVoiceReady = offlineVoiceAssets.length === 3 && offlineVoiceAssets.every((m) => m.installed || offlinePackDoneIds.includes(m.id));
+  const offlineVoiceSize = offlineVoiceAssets.filter((m) => !m.installed && !offlinePackDoneIds.includes(m.id)).reduce((sum, m) => sum + m.size, 0);
+  const offlineVoiceTotalSize = offlineVoiceAssets.reduce((sum, m) => sum + m.size, 0);
+  const offlineVoiceDoneSize = offlineVoiceAssets.reduce((sum, m) => {
+    if (m.installed || offlinePackDoneIds.includes(m.id)) return sum + m.size;
+    if (offlinePackActive && progress?.id === m.id && progress.state === "downloading") return sum + Math.min(progress.done, m.size);
+    return sum;
+  }, 0);
+  const offlineVoicePercent =
+    offlinePackActive && offlineVoiceTotalSize > 0
+      ? Math.min(100, Math.floor((offlineVoiceDoneSize / offlineVoiceTotalSize) * 100))
+      : null;
+  const offlineVoiceError =
+    !offlinePackActive && progress?.state === "error" && offlineVoiceAssets.some((m) => m.id === progress.id)
+      ? "Не удалось скачать голосовой пакет. Проверьте интернет и попробуйте ещё раз."
+      : null;
+  const useOfflineModel = useCallback(
+    (model: string) => {
+      const supertonicVoice = ttsVoices.find((voice) => voice.id.startsWith("supertonic-3:"))?.id;
+      set((current) => ({
+        ...current,
+        provider: { ...current.provider, preset: "ollama", baseUrl: "", model },
+        voice: {
+          ...current.voice,
+          engine: "local",
+          cloudStt: false,
+          ttsVoice: supertonicVoice ?? current.voice.ttsVoice,
+        },
+      }));
+      notify(
+        offlineVoiceReady ? "ok" : "info",
+        offlineVoiceReady ? "Офлайн-модель выбрана. Нажмите «Сохранить» внизу." : OFFLINE_MODEL_NEEDS_PACK,
+      );
+    },
+    [notify, offlineVoiceReady, set, ttsVoices],
+  );
+
+  const patchProvider = useCallback(
+    (patch: Partial<Settings["provider"]>) => set((current) => ({ ...current, provider: { ...current.provider, ...patch } })),
+    [set],
+  );
+
+  useEffect(() => {
+    if (!offlineVoiceReady) return;
+    setStatus((current) => (current?.text === OFFLINE_MODEL_NEEDS_PACK ? { tone: "info", text: OFFLINE_MODEL_PACK_READY } : current));
+  }, [offlineVoiceReady]);
+
+  useEffect(() => {
+    if (progress?.state !== "done") return;
+    const supertonicVoice = ttsVoices.find((voice) => voice.id.startsWith("supertonic-3:"))?.id;
+    if (!supertonicVoice) return;
+    setDraft((d) => {
+      if (!d) return d;
+      const offlineModel = d.provider.model.trim().toLowerCase();
+      if (!offlineModel.startsWith("jarvis-qwen")) return d;
+      if (!CLOUD_TTS_ID.test(d.voice.ttsVoice) && d.voice.ttsVoice !== "") return d;
+      return { ...d, voice: { ...d.voice, ttsVoice: supertonicVoice } };
+    });
+  }, [progress?.state, ttsVoices]);
 
   if (!view || !draft) return <div className="settings-loading" />;
 
   const vy = draft.persona.address === "vy";
   const preset = view.presets.find((p) => p.id === draft.provider.preset) ?? view.presets[0]!;
-  const set = (patch: (s: Settings) => Settings) => setDraft((d) => (d ? patch(structuredClone(d)) : d));
   const current = SECTIONS.find((s) => s.id === section)!;
 
   const activeCurated = CURATED_EDGE_VOICES.find((v) => v.id === draft.voice.ttsVoice);
+  const selectedOfflineVoice = activeCurated ? undefined : ttsVoices.find((v) => v.id === draft.voice.ttsVoice && !CLOUD_TTS_ID.test(v.id));
   const voiceName =
     activeCurated?.shortName ??
     ttsVoices.find((v) => v.id === draft.voice.ttsVoice)?.name ??
@@ -1386,8 +1495,8 @@ export default function SettingsApp({
   };
 
   const ttsModels = models.filter((m) => m.kind === "tts");
-  const sttModels = models.filter((m) => m.kind === "stt");
-  const nonEdgeVoices = ttsVoices.filter((v) => !/^(edge|yandex|eleven|azure):/.test(v.id));
+  const sttModels = models.filter((m) => m.kind === "stt" && (m.id !== "gigaam-v3" || m.installed));
+  const nonEdgeVoices = ttsVoices.filter((v) => !CLOUD_TTS_ID.test(v.id));
 
   return (
     <MotionConfig reducedMotion={draft.reduceMotion ? "always" : "user"}>
@@ -1589,7 +1698,47 @@ export default function SettingsApp({
                   </div>
                 </div>
 
-                <div className="tts-hd-grid" role="radiogroup" aria-label="Голоса Edge Neural">
+                <div className="tts-hd-grid" role="radiogroup" aria-label="Голоса Джарвиса">
+                  {selectedOfflineVoice && (
+                    <div className="tts-hd-card tts-hd-card--offline is-selected">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked="true"
+                        className="tts-hd-pick"
+                        onClick={() => set((s) => ({ ...s, voice: { ...s.voice, ttsVoice: selectedOfflineVoice.id } }))}
+                      >
+                        <div className="tts-hd-top">
+                          <span className="tts-hd-mark" />
+                          <span className="tts-hd-name">{selectedOfflineVoice.name.replace(/\s*\([^)]*\)$/, "")}</span>
+                          <span className="tts-hd-badge">Офлайн</span>
+                        </div>
+                        <div className="tts-hd-desc">Говорит на этом компьютере без интернета.</div>
+                      </button>
+                      <button
+                        type="button"
+                        className={`tts-hd-play${preview.playing === "tts:hd-offline" ? " is-playing" : ""}`}
+                        aria-label={preview.playing === "tts:hd-offline" ? "Остановить офлайн-голос" : "Прослушать офлайн-голос"}
+                        onClick={() =>
+                          preview.playing === "tts:hd-offline"
+                            ? preview.stop()
+                            : void preview.play("hd-offline", selectedOfflineVoice.id, draft.voice.ttsRate, samplePhrase)
+                        }
+                      >
+                        {preview.playing === "tts:hd-offline" ? (
+                          <>
+                            <LiveAudioBars active />
+                            <span>Стоп</span>
+                          </>
+                        ) : (
+                          <>
+                            <WsIcon name="play" size={11} />
+                            <span>Тест</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                   {CURATED_EDGE_VOICES.map((cv) => {
                     const selected = draft.voice.ttsVoice === cv.id;
                     const pKey = `tts:hd-${cv.id}`;
@@ -1814,6 +1963,36 @@ export default function SettingsApp({
               </Group>
 
                 <>
+                  <Group title="Офлайн-пакет для голоса">
+                    <Row
+                      label="GigaAM v4 + Silero VAD + Supertonic 3"
+                      hint="Одно скачивание для полностью локального голосового режима: распознавание речи, ожидание имени и нейросетевой голос без интернета."
+                    >
+                      {offlineVoiceAssets.length === 0 ? (
+                        <span className="progress-text">Проверяю…</span>
+                      ) : offlineVoiceReady ? (
+                        <span className="ok-text">Готово</span>
+                      ) : offlinePackActive ? (
+                        <span className="progress">
+                          <span className="meter">
+                            <i style={{ width: `${offlineVoicePercent ?? 0}%` }} />
+                          </span>
+                          <span className="progress-text">Скачиваю{offlineVoicePercent !== null ? `, ${offlineVoicePercent}%` : "…"}</span>
+                          <button className="btn" onClick={() => void invoke("stt_download_cancel")}>
+                            Отмена
+                          </button>
+                        </span>
+                      ) : (
+                        <span className="offline-pack-action">
+                          {offlineVoiceError && <span className="error-text">{offlineVoiceError}</span>}
+                          <button className="btn btn-primary" disabled={!hasTauri()} onClick={() => void downloadOfflinePack()}>
+                            {offlineVoiceError ? "Попробовать снова" : `Скачать, ${mb(offlineVoiceSize)}`}
+                          </button>
+                        </span>
+                      )}
+                    </Row>
+                  </Group>
+
                   <Group title="Распознавание речи">
                     <Row
                       label="Распознавание Яндекса"
@@ -1829,7 +2008,11 @@ export default function SettingsApp({
                       <Row
                         key={m.id}
                         label={m.label}
-                        hint="Нужна для голосового режима, работает без интернета."
+                        hint={
+                          m.id === "gigaam-v4"
+                            ? "Лучшее локальное распознавание русской и английской речи. Нужна для голосового режима без интернета."
+                            : "Запасная модель для старых установок; для новых лучше GigaAM v4."
+                        }
                       >
                         <DownloadControl model={m} progress={progress} onDownload={() => void download(m.id)} />
                       </Row>
@@ -2004,8 +2187,19 @@ export default function SettingsApp({
                 draft.provider.baseUrl.trim() === view.settings.provider.baseUrl.trim()
               }
               busy={busy}
-              onPatchProvider={(patch) => set((s) => ({ ...s, provider: { ...s.provider, ...patch } }))}
+              onPatchProvider={patchProvider}
               onTest={() => void test()}
+              onUseOfflineModel={useOfflineModel}
+              offlineVoicePack={{
+                ready: offlineVoiceReady,
+                loading: offlineVoiceAssets.length === 0,
+                sizeLabel: offlineVoiceAssets.length === 0 ? "…" : mb(offlineVoiceSize),
+                downloading: offlinePackActive,
+                percent: offlineVoicePercent,
+                error: offlineVoiceError,
+                onDownload: () => void downloadOfflinePack(),
+                onCancel: () => void invoke("stt_download_cancel"),
+              }}
               qaMock={qaModelMock}
               renderKeyField={(baseUrl) =>
                 draft.provider.preset === "gemini" || draft.provider.preset === "auto" ? (

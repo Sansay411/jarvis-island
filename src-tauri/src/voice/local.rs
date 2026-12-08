@@ -761,7 +761,7 @@ impl VoiceManager {
         dormant: bool,
         fallback: Option<Option<String>>,
     ) -> AppResult<()> {
-        let (asr, silero) = (models::asset("gigaam-v3").expect("catalog"), models::asset("silero-vad").expect("catalog"));
+        let (asr, silero) = (models::preferred_stt_asset(), models::asset("silero-vad").expect("catalog"));
         if !asr.installed() || !silero.installed() {
             return Err(AppError::invalid("Модель распознавания речи не скачана — откройте Настройки → Голос"));
         }

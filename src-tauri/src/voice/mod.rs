@@ -1,7 +1,7 @@
 //! Voice conversation. Two engines share the island UI and events:
 //! - local (default): Silero VAD + GigaAM on this PC → the text agent →
 //!   neural voice (sherpa-onnx) (`local.rs`);
-//! - realtime: Qwen Omni Realtime over WebSocket (below).
+//! - gemini-live: a live speech-to-speech call over WebSocket (below).
 //!
 //! State machine: idle → connecting → listening ⇄ hearing (speech detected)
 //! → thinking → speaking → listening …; error/idle on failure or stop.
@@ -75,7 +75,7 @@ fn use_gemini_live(engine: &str, has_key: bool) -> bool {
 }
 
 fn local_speech_ready(installed: impl Fn(&str) -> bool) -> bool {
-    ["gigaam-v3", "silero-vad"].into_iter().all(installed)
+    installed("silero-vad") && (installed("gigaam-v4") || installed("gigaam-v3"))
 }
 
 fn has_local_speech_models() -> bool {
@@ -197,6 +197,20 @@ struct ModelEvent {
     /// downloading | done | cancelled | error
     state: &'static str,
     error: Option<String>,
+}
+
+async fn download_asset_with_events(app: &AppHandle, m: &'static models::Asset, cancel: CancellationToken) -> AppResult<()> {
+    let progress = |done, total| {
+        let _ = app.emit(EVT_MODEL, ModelEvent { id: m.id, done, total, state: "downloading", error: None });
+    };
+    let res = models::download(m, cancel, progress).await;
+    let (state, error) = match &res {
+        Ok(_) => ("done", None),
+        Err(AppError::Cancelled) => ("cancelled", None),
+        Err(e) => ("error", Some(e.to_string())),
+    };
+    let _ = app.emit(EVT_MODEL, ModelEvent { id: m.id, done: 0, total: m.size, state, error });
+    res.map(|_| ())
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -552,7 +566,7 @@ impl VoiceManager {
     /// Phrases of a recording whose samples `decode` hands over piece by
     /// piece (mono 16 kHz), with start and end in seconds.
     pub fn transcribe_stream(&self, decode: impl FnOnce(&mut dyn FnMut(&[f32]) -> AppResult<()>) -> AppResult<()>) -> AppResult<Vec<(f64, f64, String)>> {
-        let path = models::asset("gigaam-v3").expect("catalog").path();
+        let path = models::preferred_stt_asset().path();
         let mut recognise = |seg: &[f32]| self.stt.transcribe(&path, seg);
         let mut segments = SegmentTranscriber::new()?;
         decode(&mut |samples| segments.feed(samples, &mut recognise))?;
@@ -1187,6 +1201,56 @@ impl VoiceManager {
         Ok(())
     }
 
+    /// Download the whole offline voice kit in one action: the best STT model,
+    /// its VAD and the best local neural voice. Kept sequential because these
+    /// are large release archives and parallel downloads only saturate weak links.
+    pub fn download_offline_pack(self: &Arc<Self>) -> AppResult<()> {
+        let stt = models::asset("gigaam-v4").expect("catalog");
+        let tts = models::asset("supertonic-3").expect("catalog");
+        let cancel = {
+            let mut d = self.download.lock();
+            if d.is_some() {
+                return Err(AppError::invalid("Модель уже скачивается"));
+            }
+            let c = CancellationToken::new();
+            *d = Some(c.clone());
+            c
+        };
+        let me = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let app = me.app.clone();
+            let mut result: AppResult<()> = Ok(());
+            for m in [tts, stt] {
+                if result.is_err() {
+                    break;
+                }
+                if cancel.is_cancelled() {
+                    let _ = app.emit(EVT_MODEL, ModelEvent { id: m.id, done: 0, total: m.size, state: "cancelled", error: None });
+                    result = Err(AppError::Cancelled);
+                    break;
+                }
+                if m.kind == models::Kind::Stt {
+                    if let Some(vad) = models::asset("silero-vad") {
+                        if !vad.installed() {
+                            result = download_asset_with_events(&app, vad, cancel.clone()).await;
+                        }
+                    }
+                }
+                if result.is_ok() && !m.installed() {
+                    result = download_asset_with_events(&app, m, cancel.clone()).await;
+                }
+            }
+            *me.download.lock() = None;
+            if result.is_ok() {
+                // Parts already present before the pack started emit no events of
+                // their own. The final STT event is the pack completion signal.
+                let _ = app.emit(EVT_MODEL, ModelEvent { id: stt.id, done: stt.size, total: stt.size, state: "done", error: None });
+                me.apply_settings();
+            }
+        });
+        Ok(())
+    }
+
     pub fn cancel_download(&self) {
         if let Some(c) = self.download.lock().take() {
             c.cancel();
@@ -1436,7 +1500,7 @@ struct SegmentTranscriber {
 
 impl SegmentTranscriber {
     fn new() -> AppResult<Self> {
-        let (asr, silero) = (models::asset("gigaam-v3").expect("catalog"), models::asset("silero-vad").expect("catalog"));
+        let (asr, silero) = (models::preferred_stt_asset(), models::asset("silero-vad").expect("catalog"));
         if !asr.installed() || !silero.installed() {
             return Err(AppError::invalid("Для расшифровки нужна модель распознавания речи — скачайте её в Настройках → Голос"));
         }
@@ -1497,7 +1561,9 @@ mod key_tests {
     #[test]
     fn live_speech_fallback_requires_both_local_assets() {
         assert!(super::local_speech_ready(|_| true));
-        assert!(!super::local_speech_ready(|id| id == "gigaam-v3"));
+        assert!(super::local_speech_ready(|id| id == "gigaam-v4" || id == "silero-vad"));
+        assert!(super::local_speech_ready(|id| id == "gigaam-v3" || id == "silero-vad"));
+        assert!(!super::local_speech_ready(|id| id == "gigaam-v4"));
         assert!(!super::local_speech_ready(|id| id == "silero-vad"));
         assert!(!super::local_speech_ready(|_| false));
     }

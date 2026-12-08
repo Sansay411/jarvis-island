@@ -26,6 +26,9 @@ IP-адреса за день).
   просмотров.
 * **Календарь** хранится в той же базе; без подключённого Google он не
   покидает компьютер.
+* **Офлайн-режим.** При выбранном локальном Ollama или LM Studio просьбы и
+  разговор обрабатываются сервером на этом же компьютере. Модели скачиваются
+  один раз; после этого для ответов сеть не нужна.
 
 ## Что уходит в сеть и куда
 
@@ -35,9 +38,11 @@ IP-адреса за день).
 |---|---|---|
 | Вы просите что-то у Джарвиса без своего ключа (по умолчанию) | Jarvis Cloud → DeepSeek | То же, что ниже для провайдера; сервер пересылает запрос и считает его в дневном лимите |
 | Вы говорите просьбу голосом, «Распознавание Яндекса» включено | Jarvis Cloud → Yandex SpeechKit (Казахстан) | Звук законченной просьбы, до 30 секунд |
-| Вы просите что-то у Джарвиса, и в настройках есть ключ модели | Провайдер, которого вы выбрали: DeepSeek, Qwen (Alibaba Cloud Model Studio) или свой OpenAI-совместимый адрес | Текст просьбы и разговора, местное время, город (если он уже известен), заголовки активного и недавних окон. Снимок экрана — когда для вашей просьбы нужно посмотреть на экран |
-| Выбран голосовой режим Realtime | Alibaba Cloud DashScope | Звук с микрофона во время разговора |
-| Выбран облачный голос | Microsoft Azure Speech, ElevenLabs или Yandex SpeechKit (без своего ключа — через Jarvis Cloud) | Текст ответа для озвучки |
+| Вы просите что-то у Джарвиса, и в настройках есть ключ модели | Провайдер, которого вы выбрали: DeepSeek, Google Gemini, Qwen (Alibaba Cloud Model Studio), OpenAI, OpenRouter или свой OpenAI-совместимый адрес | Текст просьбы и разговора, местное время, город (если он уже известен), заголовки активного и недавних окон. Снимок экрана — когда для вашей просьбы нужно посмотреть на экран |
+| Выбран локальный Ollama или LM Studio на этом компьютере | Никуда | Просьба обрабатывается локальным сервером на этом же компьютере |
+| Вы скачиваете локальную модель через Ollama | Серверы Ollama | Скачиваются файлы модели; содержимое просьб туда не отправляется |
+| Выбран голосовой режим Gemini Live | Google Gemini | Звук с микрофона во время разговора |
+| Выбран облачный голос | Microsoft Azure Speech, ElevenLabs, Google Gemini или Yandex SpeechKit (без своего ключа — через Jarvis Cloud) | Текст ответа для озвучки |
 | Вы спрашиваете погоду или «что рядом» | ipwho.is, Open-Meteo | IP-адрес (по нему определяется город), координаты города |
 | Вы просите что-то про GitHub | api.github.com | Запрос к вашему профилю и репозиториям |
 | Вы включаете голос впервые | GitHub Releases проекта sherpa-onnx | Скачиваются голосовые модели |
@@ -51,8 +56,8 @@ IP-адреса за день).
 открываются в вашем браузере.
 
 На то, что вы отправляете выбранным сервисам, распространяются их собственные
-правила конфиденциальности: Cloudflare (Jarvis Cloud), DeepSeek, Alibaba Cloud, Microsoft, ElevenLabs,
-Yandex Cloud, ipwho.is, Open-Meteo, GitHub.
+правила конфиденциальности: Cloudflare (Jarvis Cloud), DeepSeek, Google, Alibaba Cloud, Microsoft, ElevenLabs,
+Yandex Cloud, Ollama, ipwho.is, Open-Meteo, GitHub.
 
 ## Как удалить всё
 
@@ -79,11 +84,14 @@ DeepSeek and Yandex SpeechKit (the audio of a finished spoken request, up to
 services the user configures: the AI provider for which the user saved an API
 key (the request text, conversation, local time, city if
 known, titles of the active and recent windows, and a screenshot when the task
-needs one), optional cloud voices (reply text), the optional realtime voice
+needs one), optional cloud voices (reply text), the optional Gemini Live voice
 mode (microphone audio), and, when asked, weather (ipwho.is, Open-Meteo) and
-GitHub; when the user connects them, Google Calendar (events of the primary
-calendar, both ways, with the user's own OAuth client) and the user's own
-Telegram bot (messages to and from the bound chat). The mentor reads window
+GitHub. With a local Ollama or LM Studio provider on the same computer, requests
+stay on that computer; only the one-time model download uses the network. If the
+user connects Google Calendar, googleapis.com receives events of the primary
+calendar both ways with the user's own OAuth client; if the user connects a
+Telegram bot, api.telegram.org carries messages to and from the bound chat.
+The mentor reads window
 titles and, on YouTube, Instagram and VK, the active tab's address locally to
 count short-video minutes; it stores minutes per site, not a watch history.
 The app checks this repository on GitHub for updates every six hours;

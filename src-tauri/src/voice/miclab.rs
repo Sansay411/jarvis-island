@@ -239,7 +239,7 @@ impl MicLab {
         vm.mic_test.store(false, Ordering::Release);
         let _ = vm.app.emit(EVT_MIC_TEST, TestEvent { phase: "analyzing", progress: 0.0 });
 
-        let asr = models::asset("gigaam-v3").filter(|a| a.installed());
+        let asr = Some(models::preferred_stt_asset()).filter(|a| a.installed());
         let stt_available = asr.is_some();
         let transcript = match asr {
             Some(a) => {

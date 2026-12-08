@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
 import { hasTauri } from "../lib/workspace-ipc";
 import { Row } from "./controls";
@@ -112,6 +113,112 @@ export interface ModelSectionQaMock {
   models?: ModelsListResult | null;
   probe?: ModelProbe | null;
   probeError?: string | null;
+}
+
+export interface OfflineVoicePackView {
+  ready: boolean;
+  loading: boolean;
+  sizeLabel: string;
+  downloading: boolean;
+  percent: number | null;
+  error: string | null;
+  onDownload: () => void;
+  onCancel: () => void;
+}
+
+interface OfflineProfile {
+  base: string;
+  target: string;
+  label: string;
+  size: string;
+  hardware: string;
+  desc: string;
+  recommended?: boolean;
+}
+
+const OFFLINE_PROFILES: OfflineProfile[] = [
+  {
+    base: "qwen3.5:2b",
+    target: "jarvis-qwen3.5:2b",
+    label: "Qwen 3.5 · 2B",
+    size: "2,7–3,1 ГБ",
+    hardware: "лучше от 16 ГБ ОЗУ, работает и на 8 ГБ",
+    desc: "Лучший баланс: разговор, память и инструменты заметно надёжнее.",
+    recommended: true,
+  },
+  {
+    base: "qwen3.5:0.8b",
+    target: "jarvis-qwen3.5:0.8b",
+    label: "Qwen 3.5 · 0,8B",
+    size: "1,2–1,3 ГБ",
+    hardware: "комфортно от 8 ГБ ОЗУ; на 4 ГБ только впритык",
+    desc: "Самая лёгкая и быстрая, но чаще ошибается в сложных просьбах.",
+  },
+];
+
+interface OllamaPullEvent {
+  model: string;
+  status: string;
+  done: number;
+  total: number;
+  state: "downloading" | "done" | "cancelled" | "error";
+  error: string | null;
+}
+
+function formatGb(bytes: number): string {
+  if (!bytes) return "…";
+  return `${(bytes / 1_000_000_000).toFixed(1).replace(".", ",")} ГБ`;
+}
+
+function localizedPullStatus(status: string): string {
+  if (/[А-Яа-яЁё]/.test(status)) return status;
+  const s = status.toLowerCase();
+  if (s.includes("pulling manifest")) return "Проверяю модель…";
+  if (s.startsWith("downloading")) return "Скачиваю модель…";
+  if (s.includes("verifying")) return "Проверяю файлы…";
+  if (s.includes("writing manifest")) return "Завершаю установку…";
+  if (s.includes("removing")) return "Очищаю лишние файлы…";
+  if (s.includes("using existing")) return "Проверяю уже скачанные файлы…";
+  if (s.includes("success")) return "Готово";
+  return "Скачиваю модель…";
+}
+
+function isOllamaConnectionError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("нет соединения") ||
+    lower.includes("error sending request") ||
+    lower.includes("connection refused") ||
+    lower.includes("failed to connect") ||
+    lower.includes("tcp connect") ||
+    lower.includes("client error (connect)") ||
+    lower.includes("os error 61") ||
+    lower.includes("os error 111")
+  );
+}
+
+function localizedOllamaError(message: string): string {
+  const lower = message.toLowerCase();
+  if (message.startsWith("Модель скачалась, но не запустилась")) {
+    return "Модель скачалась, но не запустилась на этом компьютере. Попробуйте более лёгкий профиль или обновите Ollama.";
+  }
+  if (lower.includes("no space") || lower.includes("not enough space") || lower.includes("disk full")) {
+    return "Не хватает места на диске для модели. Освободите место и попробуйте ещё раз.";
+  }
+  if (lower.includes("file does not exist") || lower.includes("pull model manifest") || lower.includes("model not found")) {
+    return "Модель не найдена в каталоге Ollama. Обновите Ollama и попробуйте ещё раз.";
+  }
+  if (isOllamaConnectionError(message)) {
+    return "Не удалось подключиться к Ollama. Установите и запустите её, затем попробуйте ещё раз.";
+  }
+  if (lower.includes("timed out") || lower.includes("timeout") || lower.includes("не ответила")) {
+    return "Ollama не ответила вовремя. Проверьте, запущена ли она, и попробуйте ещё раз.";
+  }
+  if (lower.includes("permission denied") || lower.includes("access is denied")) {
+    return "Ollama не смогла записать файлы модели. Проверьте права доступа к её папке.";
+  }
+  if (/^[А-Яа-яЁё]/.test(message) && !/[a-z]{3,}/i.test(message)) return message;
+  return "Не удалось скачать или запустить модель. Попробуйте ещё раз или выберите более лёгкий профиль.";
 }
 
 function modelFilter(models: ModelOption[], query: string, showAll: boolean): ModelOption[] {
@@ -276,6 +383,8 @@ export function ModelSection({
   busy,
   onPatchProvider,
   onTest,
+  onUseOfflineModel,
+  offlineVoicePack,
   renderKeyField,
   qaMock,
 }: {
@@ -287,6 +396,8 @@ export function ModelSection({
   busy: boolean;
   onPatchProvider: (patch: Partial<ProviderDraft>) => void;
   onTest: () => void;
+  onUseOfflineModel?: (model: string) => void;
+  offlineVoicePack?: OfflineVoicePackView;
   renderKeyField: (baseUrl: string) => ReactNode;
   qaMock?: ModelSectionQaMock | null;
 }) {
@@ -296,6 +407,7 @@ export function ModelSection({
   const [modelsList, setModelsList] = useState<ModelsListResult | null>(qaMock?.models ?? null);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  const [pull, setPull] = useState<OllamaPullEvent | null>(null);
   const modelsSeq = useRef(0);
 
   const [probe, setProbe] = useState<ModelProbe | null>(qaMock?.probe ?? null);
@@ -377,6 +489,64 @@ export function ModelSection({
     [isLocal, effectiveUrl, preset.id, provider.model],
   );
 
+  const selectOfflineModel = useCallback(
+    (model: string) => {
+      if (onUseOfflineModel) onUseOfflineModel(model);
+      else onPatchProvider({ preset: "ollama", baseUrl: "", model });
+    },
+    [onPatchProvider, onUseOfflineModel],
+  );
+
+  useEffect(() => {
+    if (!hasTauri()) return;
+    const off = listen<OllamaPullEvent>("ollama:pull", (event) => {
+      const next = event.payload;
+      setPull(next);
+      if (next.state === "done") {
+        selectOfflineModel(next.model);
+        void fetchModels();
+      }
+    });
+    return () => {
+      void off.then((f) => f());
+    };
+  }, [fetchModels, selectOfflineModel]);
+
+  useEffect(() => {
+    if (!pull || (pull.state !== "done" && pull.state !== "cancelled")) return;
+    const timer = window.setTimeout(() => setPull(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [pull]);
+
+  const startOfflineDownload = useCallback(
+    async (profile: OfflineProfile) => {
+      if (!hasTauri()) return;
+      setPull({ model: profile.target, status: "Подключаюсь…", done: 0, total: 0, state: "downloading", error: null });
+      try {
+        const prepared = await invoke<string>("ollama_prepare", {
+          baseUrl: effectiveUrl,
+          model: profile.base,
+          target: profile.target,
+          numCtx: 16_384,
+        });
+        // Events normally select the model already; this is the race-safe path
+        // if the final event arrived before the listener finished attaching.
+        selectOfflineModel(prepared);
+        void fetchModels();
+      } catch (e) {
+        const message = errorMessage(e);
+        if (!message.toLowerCase().includes("отмен")) {
+          setPull({ model: profile.target, status: "Ошибка", done: 0, total: 0, state: "error", error: message });
+        }
+      }
+    },
+    [effectiveUrl, fetchModels, selectOfflineModel],
+  );
+
+  const cancelOfflineDownload = useCallback(() => {
+    if (hasTauri()) void invoke("ollama_pull_cancel").catch(() => {});
+  }, []);
+
   // Fetch installed models when switching to a local/custom preset or changing URL.
   useEffect(() => {
     if (!isLocal || !effectiveUrl) {
@@ -408,6 +578,134 @@ export function ModelSection({
   const showVisionFieldOutside = isLocal && (probe?.vision === "no" || provider.visionModel.trim().length > 0);
   const showActiveButton =
     probe?.vision === "unknown" || probe?.tools === "unknown" || (!!probeError && preset.id === "custom");
+  const installedModelIds = useMemo(() => new Set((modelsList?.models ?? []).map((m) => m.id)), [modelsList]);
+  const pullActive = pull?.state === "downloading";
+  const pullMessage = pull
+    ? pull.state === "error"
+      ? localizedOllamaError(pull.error ?? "")
+      : localizedPullStatus(pull.status)
+    : null;
+  const showOllamaHelp =
+    !modelsLoading && (modelsError !== null || (pull?.state === "error" && isOllamaConnectionError(pull.error ?? "")));
+
+  const offlineCard = preset.id === "ollama" && (
+    <section className="offline-card" aria-label="Офлайн-режим">
+      <div className="offline-head">
+        <div>
+          <h3>Офлайн-режим</h3>
+          <p>
+            Разговор и команды остаются на этом компьютере. Интернет-поиск и свежие факты недоступны; для них используйте
+            онлайн-провайдера.
+          </p>
+        </div>
+      </div>
+
+      <div className="offline-grid">
+        {OFFLINE_PROFILES.map((profile) => {
+          const installed = installedModelIds.has(profile.target);
+          const active = provider.model === profile.target;
+          const thisPull = pullActive && pull?.model === profile.target;
+          return (
+            <div key={profile.target} className={`offline-choice${active ? " is-active" : ""}`}>
+              <div className="offline-choice-head">
+                <strong>{profile.label}</strong>
+                {profile.recommended && <span className="offline-badge">рекомендую</span>}
+              </div>
+              <div className="offline-meta">
+                {profile.size} · {profile.hardware}
+              </div>
+              <p>{profile.desc}</p>
+              <div className="offline-actions">
+                {active ? (
+                  <span className="ok-text">Выбрана</span>
+                ) : installed ? (
+                  <button type="button" className="btn btn-primary" disabled={pullActive} onClick={() => selectOfflineModel(profile.target)}>
+                    Использовать
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-primary" disabled={pullActive || !hasTauri()} onClick={() => void startOfflineDownload(profile)}>
+                    {thisPull ? "Скачиваю…" : installedModelIds.has(profile.base) ? "Настроить" : "Скачать"}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {offlineVoicePack && (
+        <div className="offline-voice-pack">
+          <div>
+            <strong>Голос без интернета</strong>
+            <span>GigaAM v4 распознаёт речь, Supertonic 3 отвечает голосом на этом ПК.</span>
+          </div>
+          {offlineVoicePack.loading ? (
+            <span className="progress-text">Проверяю…</span>
+          ) : offlineVoicePack.ready ? (
+            <span className="ok-text">Готово</span>
+          ) : offlineVoicePack.downloading ? (
+            <span className="offline-pack-progress">
+              <span className="progress-text">Скачиваю{offlineVoicePack.percent !== null ? `, ${offlineVoicePack.percent}%` : "…"}</span>
+              <button type="button" className="btn" onClick={offlineVoicePack.onCancel}>
+                Отмена
+              </button>
+            </span>
+          ) : (
+            <span className="offline-pack-action">
+              {offlineVoicePack.error && <span className="error-text">{offlineVoicePack.error}</span>}
+              <button type="button" className="btn" disabled={!hasTauri()} onClick={offlineVoicePack.onDownload}>
+                {offlineVoicePack.error ? "Попробовать снова" : `Скачать, ${offlineVoicePack.sizeLabel}`}
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
+      {pull && (
+        <div className={`offline-progress${pull.state === "error" ? " is-error" : ""}`} role="status">
+          <div className="offline-progress-top">
+            <span>{pullMessage}</span>
+            {pullActive && pull.total > 0 && (
+              <span className="mono">
+                {formatGb(pull.done)} / {formatGb(pull.total)}
+              </span>
+            )}
+          </div>
+          {pullActive && pull.total > 0 && (
+            <div className="meter" aria-hidden="true">
+              <i style={{ width: `${Math.min(100, Math.round((pull.done / pull.total) * 100))}%` }} />
+            </div>
+          )}
+          {pullActive ? (
+            <button type="button" className="btn" onClick={cancelOfflineDownload}>
+              Отменить
+            </button>
+          ) : pull.state === "error" ? (
+            <button type="button" className="btn" onClick={() => setPull(null)}>
+              Скрыть
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {showOllamaHelp && (
+        <p className="offline-warning">
+          Ollama не отвечает.{" "}
+          <button type="button" className="btn" onClick={() => void invoke("ollama_open_download").catch(() => {})}>
+            Скачать Ollama
+          </button>{" "}
+          <button type="button" className="btn" onClick={() => void fetchModels()}>
+            Проверить снова
+          </button>{" "}
+          Установите и запустите её, затем проверьте подключение ещё раз.
+        </p>
+      )}
+      <p className="offline-note">
+        Модель и голосовой пакет скачиваются один раз. Облачное распознавание при выборе офлайн-модели отключается
+        автоматически.
+      </p>
+    </section>
+  );
 
   const apiUrlRow = (
     <Row
@@ -503,6 +801,25 @@ export function ModelSection({
 
   return (
     <div className="group">
+      <div className="mode-explainer" aria-label="Онлайн и офлайн режимы">
+        <div>
+          <strong>Онлайн</strong>
+          <span>Gemini, DeepSeek или Jarvis Cloud: лучшее качество ответов, интернет-поиск и свежие факты. Нужен интернет.</span>
+        </div>
+        <div>
+          <strong>Офлайн</strong>
+          <span>Ollama + GigaAM + Supertonic: разговор, память, напоминания и команды ПК без интернета. Свежие факты и веб-поиск недоступны.</span>
+          {preset.id !== "ollama" && (
+            <button
+              type="button"
+              className="mode-switch"
+              onClick={() => onPatchProvider({ preset: "ollama", baseUrl: "", model: "" })}
+            >
+              Настроить офлайн
+            </button>
+          )}
+        </div>
+      </div>
       <div className="group-rows">
         <Row label="Провайдер">
           <select
@@ -524,6 +841,8 @@ export function ModelSection({
             ))}
           </select>
         </Row>
+
+        {offlineCard}
 
         {isLocal && preset.id === "custom" && apiUrlRow}
 

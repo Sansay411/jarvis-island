@@ -268,6 +268,11 @@ pub fn stt_download(voice: State<'_, std::sync::Arc<crate::voice::VoiceManager>>
 }
 
 #[tauri::command]
+pub fn stt_download_offline_pack(voice: State<'_, std::sync::Arc<crate::voice::VoiceManager>>) -> AppResult<()> {
+    voice.download_offline_pack()
+}
+
+#[tauri::command]
 pub fn stt_download_cancel(voice: State<'_, std::sync::Arc<crate::voice::VoiceManager>>) {
     voice.cancel_download();
 }

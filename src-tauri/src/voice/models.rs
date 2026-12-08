@@ -60,9 +60,18 @@ const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/
 /// (`repos/k2-fsa/sherpa-onnx/releases/tags/{asr,tts}-models`).
 pub const ASSETS: &[Asset] = &[
     Asset {
+        id: "gigaam-v4",
+        kind: Kind::Stt,
+        label: "GigaAM v4 — русская и английская речь, лучшее качество",
+        file: "sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28.tar.bz2",
+        size: 166_999_918,
+        sha256: "e4221f872c942dd8b552df3c855eb7a7a01ab11893a0aceae7578bef2b5b2b23",
+        release: "asr-models",
+    },
+    Asset {
         id: "gigaam-v3",
         kind: Kind::Stt,
-        label: "GigaAM v3 — русская речь, с пунктуацией",
+        label: "GigaAM v3 — русская речь, запасной вариант",
         file: "sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16.tar.bz2",
         size: 170_197_019,
         sha256: "f9620a0099019c6afcee26525ef9ed3297fa50dd5691c1902af0c948fc1a470b",
@@ -135,6 +144,25 @@ pub const ASSETS: &[Asset] = &[
 
 pub fn asset(id: &str) -> Option<&'static Asset> {
     ASSETS.iter().find(|a| a.id == id)
+}
+
+/// The best installed offline recognizer. GigaAM v4 is strictly preferred;
+/// v3 stays as the compatibility fallback for installs that already have it.
+/// When neither is present, return v4 so first-run setup downloads the better model.
+pub fn preferred_stt_asset() -> &'static Asset {
+    let v4 = asset("gigaam-v4").expect("catalog");
+    let v3 = asset("gigaam-v3").expect("catalog");
+    if v4.installed() {
+        v4
+    } else if v3.installed() {
+        v3
+    } else {
+        v4
+    }
+}
+
+pub fn stt_installed() -> bool {
+    preferred_stt_asset().installed()
 }
 
 pub fn models_dir() -> PathBuf {
