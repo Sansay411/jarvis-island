@@ -678,14 +678,20 @@ function YandexVoice({
 /** Gemini voices with the user's AI Studio key (the same key as the Gemini model). */
 function GeminiVoice({
   has,
+  voices,
+  current,
   notify,
   onSaved,
   onCleared,
+  onPick,
 }: {
   has: boolean;
+  voices: TtsVoice[];
+  current: string;
   notify: (tone: Tone, text: string) => void;
   onSaved: (id: string) => void;
   onCleared: () => void;
+  onPick: (id: string) => void;
 }) {
   return (
     <>
@@ -693,6 +699,20 @@ function GeminiVoice({
         Голоса Google Gemini по вашему ключу AI Studio (тот же ключ, что у модели Gemini). Естественная интонация, хорошо читают по-русски. Наружу уходит только текст ответа; при ошибке или без интернета говорит локальный голос.
       </p>
       <KeyField kind="gemini" has={has} notify={notify} onSaved={() => onSaved("gemini:Charon")} onCleared={onCleared} />
+      {has && voices.length > 0 && (
+        <Row label="Голос Gemini" hint="Голос обычной облачной озвучки. После выбора его можно проверить кнопкой «Проверить» выше.">
+          <select value={voices.some((voice) => voice.id === current) ? current : ""} onChange={(event) => onPick(event.target.value)}>
+            <option value="" disabled>
+              Выберите голос
+            </option>
+            {voices.map((voice) => (
+              <option key={voice.id} value={voice.id}>
+                {voice.name}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
     </>
   );
 }
@@ -1499,6 +1519,7 @@ export default function SettingsApp({
   const ttsModels = models.filter((m) => m.kind === "tts");
   const sttModels = models.filter((m) => m.kind === "stt" && (m.id !== "gigaam-v3" || m.installed));
   const nonEdgeVoices = ttsVoices.filter((v) => !CLOUD_TTS_ID.test(v.id));
+  const geminiTtsVoices = ttsVoices.filter((v) => v.id.startsWith("gemini:"));
 
   return (
     <MotionConfig reducedMotion={draft.reduceMotion ? "always" : "user"}>
@@ -2084,6 +2105,8 @@ export default function SettingsApp({
                     />
                     <GeminiVoice
                       has={!!view.hasGeminiKey}
+                      voices={geminiTtsVoices}
+                      current={draft.voice.ttsVoice}
                       notify={notify}
                       onSaved={(id) => {
                         loadVoices();
@@ -2094,6 +2117,7 @@ export default function SettingsApp({
                         loadVoices();
                         void refreshStored();
                       }}
+                      onPick={(id) => set((s) => ({ ...s, voice: { ...s.voice, ttsVoice: id } }))}
                     />
                     <ElevenVoice
                       has={view.hasElevenlabsKey}
