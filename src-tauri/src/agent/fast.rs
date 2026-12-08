@@ -354,6 +354,13 @@ pub fn offline_web_request(text: &str) -> bool {
     {
         return true;
     }
+    // A file whose name merely contains «новости» is still a local file
+    // search, not a request for fresh internet news.
+    if ["файл", "документ", "папк"].iter().any(|w| s.contains(w))
+        || [".pdf", ".doc", ".docx", ".txt", ".xls", ".xlsx"].iter().any(|ext| s.contains(ext))
+    {
+        return false;
+    }
     [
         "погода", "новост", "курс доллар", "курс евро", "курс валют", "цена биткоин", "цены на акции",
         "последние события", "что случилось", "свежие данные",
@@ -1071,6 +1078,7 @@ mod tests {
             "Открой онлайн кинотеатр",
             "Переключи на вкладку с почтой",
             "Какие вкладки открыты",
+            "Найди файл Новости.docx в документах",
         ] {
             assert!(!offline_web_request(text), "{text}");
         }
