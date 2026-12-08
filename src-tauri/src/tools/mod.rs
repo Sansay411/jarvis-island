@@ -246,6 +246,13 @@ pub fn compact_offline_spec(spec: &mut ToolSpec) {
         _ => spec.description.clone(),
     };
     strip_schema_meta(&mut spec.parameters);
+    if spec.name == "speak_aloud" {
+        // Offline speech must use the configured local voice; an optional
+        // cloud voice id would silently turn a local reply into a network call.
+        if let Some(props) = spec.parameters.get_mut("properties").and_then(Value::as_object_mut) {
+            props.remove("voice");
+        }
+    }
 }
 
 /// Every built-in tool, in registration order.
@@ -359,6 +366,9 @@ mod tests {
         assert_eq!(compact.parameters["required"], json!(["kind"]));
         assert!(compact.parameters["properties"]["repeat"]["properties"]["days"].is_object());
         assert!(compact.parameters["properties"]["repeat"]["properties"]["days"].get("description").is_none());
+        let mut speak = specs.iter().find(|s| s.name == "speak_aloud").unwrap().clone();
+        compact_offline_spec(&mut speak);
+        assert!(speak.parameters["properties"].get("voice").is_none());
         assert!(!specs.is_empty());
         for spec in &mut specs {
             compact_offline_spec(spec);
