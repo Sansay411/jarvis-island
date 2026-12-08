@@ -119,13 +119,18 @@ impl ThinkFilter {
             } else {
                 // qwen3.5 occasionally emits a stray closing tag even when
                 // reasoning was disabled: drop the tag without dropping the
-                // visible answer around it.
-                if let Some(i) = self.pending.find("</think>") {
+                // visible answer around it. When both tags are already in the
+                // same network fragment, the opening one wins: otherwise the
+                // hidden reasoning before </think> would be mistaken for the
+                // visible answer.
+                let open = self.pending.find("<think>");
+                let close = self.pending.find("</think>");
+                if let Some(i) = close.filter(|c| open.is_none_or(|o| *c < o)) {
                     out.push_str(&self.pending[..i]);
                     self.pending.drain(..i + "</think>".len());
                     continue;
                 }
-                match self.pending.find("<think>") {
+                match open {
                     Some(i) => {
                         out.push_str(&self.pending[..i]);
                         self.pending.drain(..i + "<think>".len());
@@ -922,6 +927,10 @@ mod tests {
         assert_eq!(f.feed("a < b", false), "a < b");
         let mut f = ThinkFilter::default();
         assert_eq!(f.feed("Готово</think>", false), "Готово");
+        let mut f = ThinkFilter::default();
+        assert_eq!(f.feed("<think>hidden plan</think>Готово", true), "Готово");
+        let mut f = ThinkFilter::default();
+        assert_eq!(f.feed("Сначала<think>hidden</think> потом", false), "Сначала потом");
         let mut f = ThinkFilter::default();
         assert_eq!(f.feed("Го</thi", false), "Го");
         assert_eq!(f.feed("nk>тово", false), "тово");
