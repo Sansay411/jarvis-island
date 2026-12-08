@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
-import { LOCAL_TTS_ID, offlineVoiceAfterPackDownload } from "./offlineVoice";
+import { LOCAL_TTS_ID, offlineVoiceAfterPackDownload, offlineVoiceDownloadCompleted } from "./offlineVoice";
 import { settingsPlatformCopy } from "../lib/platform";
 import {
   CURATED_EDGE_VOICES,
@@ -868,7 +868,7 @@ function useModels() {
   const [progress, setProgress] = useState<ModelProgress | null>(null);
   const [offlinePackActive, setOfflinePackActive] = useState(false);
   const [offlinePackDoneIds, setOfflinePackDoneIds] = useState<string[]>([]);
-  const [offlinePackCompletion, setOfflinePackCompletion] = useState(0);
+  const [offlineVoiceCompletion, setOfflineVoiceCompletion] = useState(0);
   const offlinePackRequested = useRef(false);
   const refresh = useCallback(() => {
     if (!hasTauri()) return;
@@ -882,10 +882,12 @@ function useModels() {
       if (e.payload.state === "done" && ["gigaam-v4", "silero-vad", "supertonic-3"].includes(e.payload.id)) {
         setOfflinePackDoneIds((ids) => (ids.includes(e.payload.id) ? ids : [...ids, e.payload.id]));
       }
+      if (offlineVoiceDownloadCompleted(e.payload.id, e.payload.state, offlinePackRequested.current)) {
+        setOfflineVoiceCompletion((n) => n + 1);
+      }
       if (offlinePackRequested.current) {
         const packDone = e.payload.id === "gigaam-v4" && e.payload.state === "done";
         if (e.payload.state === "error" || e.payload.state === "cancelled" || packDone) {
-          if (packDone) setOfflinePackCompletion((n) => n + 1);
           offlinePackRequested.current = false;
           setOfflinePackActive(false);
         } else {
@@ -922,7 +924,7 @@ function useModels() {
       }
     }
   };
-  return { models, progress, offlinePackActive, offlinePackDoneIds, offlinePackCompletion, download, downloadOfflinePack };
+  return { models, progress, offlinePackActive, offlinePackDoneIds, offlineVoiceCompletion, download, downloadOfflinePack };
 }
 
 function speechDownloadErrorText(message: string): string {
@@ -1202,8 +1204,8 @@ export default function SettingsApp({
   const ttsSpeaking = useWorkspaceTts((s) => s.speaking);
 
   const preview = useVoicePreview();
-  const { models, progress, offlinePackActive, offlinePackDoneIds, offlinePackCompletion, download, downloadOfflinePack } = useModels();
-  const handledOfflinePackCompletion = useRef(0);
+  const { models, progress, offlinePackActive, offlinePackDoneIds, offlineVoiceCompletion, download, downloadOfflinePack } = useModels();
+  const handledOfflineVoiceCompletion = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
   const demoTimer = useRef<number | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1412,19 +1414,19 @@ export default function SettingsApp({
   }, [offlineVoiceReady]);
 
   useEffect(() => {
-    if (offlinePackCompletion === 0 || handledOfflinePackCompletion.current === offlinePackCompletion) return;
+    if (offlineVoiceCompletion === 0 || handledOfflineVoiceCompletion.current === offlineVoiceCompletion) return;
     const supertonicVoice = ttsVoices.find((voice) => voice.id.startsWith("supertonic-3:"))?.id;
-    // The voice list is reloaded asynchronously after the last model event.
-    // Keep the completion pending until Supertonic is visible there.
+    // The voice list is reloaded asynchronously after the model event. Keep
+    // the completion pending until Supertonic is visible there.
     if (!supertonicVoice) return;
-    handledOfflinePackCompletion.current = offlinePackCompletion;
+    handledOfflineVoiceCompletion.current = offlineVoiceCompletion;
     setDraft((d) => {
       if (!d) return d;
       const nextVoice = offlineVoiceAfterPackDownload(d.provider.model, d.voice.ttsVoice, supertonicVoice);
       if (nextVoice === d.voice.ttsVoice) return d;
       return { ...d, voice: { ...d.voice, ttsVoice: nextVoice } };
     });
-  }, [offlinePackCompletion, ttsVoices]);
+  }, [offlineVoiceCompletion, ttsVoices]);
 
   if (!view || !draft) return <div className="settings-loading" />;
 
