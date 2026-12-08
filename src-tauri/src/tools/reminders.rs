@@ -72,6 +72,29 @@ async fn reminder_create(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     ))
 }
 
+fn reminders_list_summary(kind: &str, next_timer_left: Option<u64>, active_count: usize) -> String {
+    if kind.is_empty() || kind == "timer" {
+        match next_timer_left {
+            Some(left) => {
+                let more = if active_count > 1 { format!(" Всего активных: {active_count}.") } else { String::new() };
+                format!("До конца таймера {}.{more}", spoken_duration(left.max(1)))
+            }
+            None if active_count == 0 => match kind {
+                "timer" => "Активных таймеров нет".to_string(),
+                _ => "Активных таймеров и напоминаний нет".to_string(),
+            },
+            None => format!("Активных напоминаний: {active_count}"),
+        }
+    } else if active_count == 0 {
+        match kind {
+            "action" => "Запланированных действий нет".to_string(),
+            _ => "Активных напоминаний нет".to_string(),
+        }
+    } else {
+        format!("Активных напоминаний: {active_count}")
+    }
+}
+
 async fn reminders_list(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     let kind = str_arg(&args, "kind");
     if !matches!(kind, "" | "timer" | "reminder" | "action") {
@@ -97,27 +120,13 @@ async fn reminders_list(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
         })
         .collect();
     let reminders = ctx.app.state::<Arc<Reminders>>();
-    let summary = if kind.is_empty() || kind == "timer" {
-        match reminders.next_timer() {
-            Some(t) => {
-                let left = chrono::DateTime::parse_from_rfc3339(&t.due_at).map(|d| (d.with_timezone(&Utc) - Utc::now()).num_seconds().max(0) as u64).unwrap_or(0);
-                let more = if items.len() > 1 { format!(" Всего активных: {}.", items.len()) } else { String::new() };
-                format!("До конца таймера {}.{more}", spoken_duration(left.max(1)))
-            }
-            None if items.is_empty() => match kind {
-                "timer" => "Активных таймеров нет".to_string(),
-                _ => "Активных таймеров и напоминаний нет".to_string(),
-            },
-            None => format!("Активных напоминаний: {}", items.len()),
-        }
-    } else if items.is_empty() {
-        match kind {
-            "action" => "Запланированных действий нет".to_string(),
-            _ => "Активных напоминаний нет".to_string(),
-        }
-    } else {
-        format!("Активных напоминаний: {}", items.len())
-    };
+    // A fired alert can stay in the list until the user closes it, but it is
+    // no longer an active countdown/reminder and must not inflate the count.
+    let active_count = items.iter().filter(|item| item.get("fired").and_then(Value::as_bool) != Some(true)).count();
+    let next_timer_left = reminders.next_timer().map(|t| {
+        chrono::DateTime::parse_from_rfc3339(&t.due_at).map(|d| (d.with_timezone(&Utc) - Utc::now()).num_seconds().max(0) as u64).unwrap_or(0)
+    });
+    let summary = reminders_list_summary(kind, next_timer_left, active_count);
     Ok(ToolOutput::ok(summary, json!({ "items": items })))
 }
 
@@ -270,4 +279,17 @@ pub fn tools() -> Vec<Tool> {
             handler: handler(stopwatch),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reminders_list_summary;
+
+    #[test]
+    fn fired_alerts_do_not_count_as_active_reminders() {
+        assert_eq!(reminders_list_summary("timer", None, 0), "Активных таймеров нет");
+        assert_eq!(reminders_list_summary("", None, 0), "Активных таймеров и напоминаний нет");
+        assert_eq!(reminders_list_summary("timer", None, 1), "Активных напоминаний: 1");
+        assert_eq!(reminders_list_summary("timer", Some(300), 2), "До конца таймера 5 минут. Всего активных: 2.");
+    }
 }
