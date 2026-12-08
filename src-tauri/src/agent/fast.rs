@@ -506,7 +506,7 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
     if first.0.ends_with(':') {
         if let Some((hour, minute)) = small_number(w0)
             .filter(|n| *n < 24)
-            .zip(words.get(1).and_then(|w| small_number(clean(w.0)).filter(|n| *n < 60)))
+            .zip(words.get(1).and_then(|w| clean(w.0).parse::<u8>().ok().filter(|n| *n < 60)))
         {
             return Some((format!("{hour:02}:{minute:02}"), words[1].2));
         }
@@ -1220,6 +1220,11 @@ mod tests {
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 08:30"));
         assert_eq!(args["text"], "позвонить маме");
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в восемь: две таблетки принять") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "две таблетки принять");
 
         let Some(Fast::Call(call)) = command("Напомни мне завтра утром в восемь, пожалуйста, выпить воды") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
