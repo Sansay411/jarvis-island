@@ -117,15 +117,35 @@ impl ThinkFilter {
                     None => return out,
                 }
             } else {
-                match self.pending.find("<think>") {
+                // qwen3.5 occasionally emits a stray closing tag even when
+                // reasoning was disabled: drop the tag without dropping the
+                // visible answer around it. When both tags are already in the
+                // same network fragment, the opening one wins: otherwise the
+                // hidden reasoning before </think> would be mistaken for the
+                // visible answer.
+                let open = self.pending.find("<think>");
+                let close = self.pending.find("</think>");
+                if let Some(i) = close.filter(|c| open.is_none_or(|o| *c < o)) {
+                    out.push_str(&self.pending[..i]);
+                    self.pending.drain(..i + "</think>".len());
+                    continue;
+                }
+                match open {
                     Some(i) => {
                         out.push_str(&self.pending[..i]);
                         self.pending.drain(..i + "<think>".len());
                         self.inside = true;
                     }
                     None => {
-                        // Hold back a possible partial "<think" at the end.
-                        let keep = (1..7).rev().find(|n| self.pending.len() >= *n && self.pending.is_char_boundary(self.pending.len() - n) && "<think>".starts_with(&self.pending[self.pending.len() - n..])).unwrap_or(0);
+                        // Hold back a possible partial "<think" or "</think" at the end.
+                        let keep = (1..=7)
+                            .rev()
+                            .find(|n| {
+                                self.pending.len() >= *n
+                                    && self.pending.is_char_boundary(self.pending.len() - n)
+                                    && ["<think>", "</think>"].iter().any(|tag| tag.starts_with(&self.pending[self.pending.len() - n..]))
+                            })
+                            .unwrap_or(0);
                         let cut = self.pending.len() - keep;
                         out.push_str(&self.pending[..cut]);
                         self.pending.drain(..cut);
@@ -409,6 +429,16 @@ impl OpenAiCompatible {
         }
         if self.dashscope {
             body["enable_thinking"] = Value::Bool(false);
+        }
+        let lower_model = self.model.to_lowercase();
+        if super::is_local_url(&self.base_url) && (lower_model.contains("qwen3") || lower_model.contains("gpt-oss")) {
+            // Ollama auto-enables reasoning for these models. For desktop
+            // commands the hidden reasoning pass often consumes the whole
+            // token budget and makes tool calling feel several times slower.
+            body["reasoning_effort"] = json!("none");
+        }
+        if super::is_ollama_url(&self.base_url) && crate::store::settings::is_compact_offline_model(&self.model) {
+            body["keep_alive"] = json!(super::OLLAMA_OFFLINE_KEEP_ALIVE);
         }
         if super::gemini::is_gemini_url(&self.base_url) {
             // Gemini 3 loops at low temperatures (Google asks to keep its
@@ -728,6 +758,26 @@ mod tests {
         assert!(other.body(&messages, &[], None).get("thinking").is_none());
     }
 
+    #[test]
+    fn local_qwen_disables_reasoning_without_affecting_remote_qwen() {
+        let messages = [ChatMessage::text(Role::User, "Привет")];
+        let local = OpenAiCompatible::new("http://localhost:11434/v1".into(), None, "qwen3.5:2b".into(), false, 0.3);
+        assert_eq!(local.body(&messages, &[], None)["reasoning_effort"], "none");
+        let remote = OpenAiCompatible::new("https://example.com/v1".into(), None, "qwen3.5:2b".into(), false, 0.3);
+        assert!(remote.body(&messages, &[], None).get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn jarvis_offline_models_stay_warm_only_on_ollama() {
+        let messages = [ChatMessage::text(Role::User, "Привет")];
+        let managed = OpenAiCompatible::new("http://localhost:11434/v1".into(), None, "jarvis-qwen3.5:2b".into(), false, 0.3);
+        assert_eq!(managed.body(&messages, &[], None)["keep_alive"], "15m");
+        let manual = OpenAiCompatible::new("http://localhost:11434/v1".into(), None, "qwen3.5:2b".into(), false, 0.3);
+        assert!(manual.body(&messages, &[], None).get("keep_alive").is_none());
+        let lmstudio = OpenAiCompatible::new("http://localhost:1234/v1".into(), None, "jarvis-qwen3.5:2b".into(), false, 0.3);
+        assert!(lmstudio.body(&messages, &[], None).get("keep_alive").is_none());
+    }
+
     #[tokio::test]
     async fn web_api_never_sends_credentials_to_other_origins() {
         let client = OpenAiCompatible::new("https://example.com/v1".into(), Some("must-not-send".into()), "m".into(), false, 0.3);
@@ -875,6 +925,15 @@ mod tests {
         assert_eq!(out, "Готово");
         let mut f = ThinkFilter::default();
         assert_eq!(f.feed("a < b", false), "a < b");
+        let mut f = ThinkFilter::default();
+        assert_eq!(f.feed("Готово</think>", false), "Готово");
+        let mut f = ThinkFilter::default();
+        assert_eq!(f.feed("<think>hidden plan</think>Готово", true), "Готово");
+        let mut f = ThinkFilter::default();
+        assert_eq!(f.feed("Сначала<think>hidden</think> потом", false), "Сначала потом");
+        let mut f = ThinkFilter::default();
+        assert_eq!(f.feed("Го</thi", false), "Го");
+        assert_eq!(f.feed("nk>тово", false), "тово");
     }
 
     #[test]

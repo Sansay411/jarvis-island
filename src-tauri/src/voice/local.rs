@@ -761,7 +761,7 @@ impl VoiceManager {
         dormant: bool,
         fallback: Option<Option<String>>,
     ) -> AppResult<()> {
-        let (asr, silero) = (models::asset("gigaam-v3").expect("catalog"), models::asset("silero-vad").expect("catalog"));
+        let (asr, silero) = (models::preferred_stt_asset(), models::asset("silero-vad").expect("catalog"));
         if !asr.installed() || !silero.installed() {
             return Err(AppError::invalid("Модель распознавания речи не скачана — откройте Настройки → Голос"));
         }
@@ -769,6 +769,11 @@ impl VoiceManager {
         let mut vad = Vad::new(&silero.path())?;
         let store = &self.app.state::<crate::state::AppState>().store;
         let mut settings = store.settings();
+        let mut cfg = cfg;
+        if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+            cfg.cloud_stt = false;
+            cfg.tts_voice = super::tts::voice_for_model(&cfg.tts_voice, true);
+        }
         if fallback.is_some() {
             crate::ai::use_auto_provider(&mut settings);
         }
@@ -1514,12 +1519,14 @@ impl VoiceManager {
                         Ctl::RefreshSettings => {
                             let s = store.settings();
                             pl.wake_enabled = s.voice.wake_word;
-                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback;
                             pl.duck_media = s.voice.duck_media;
                             pl.address_vy = s.persona.address == "vy";
                             let speech = self.speech.clone();
                             let live_sp = live_speaker.clone();
-                            let (v_id, v_rate) = (s.voice.tts_voice, s.voice.tts_rate);
+                            let compact_offline = crate::store::settings::is_compact_offline_model(&s.provider.model);
+                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback && !compact_offline;
+                            let v_id = super::tts::voice_for_model(&s.voice.tts_voice, compact_offline);
+                            let v_rate = s.voice.tts_rate;
                             tokio::task::spawn_blocking(move || {
                                 if let Ok(sp) = speech.get(&v_id, v_rate) {
                                     *live_sp.lock() = sp;

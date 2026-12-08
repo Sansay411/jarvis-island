@@ -120,6 +120,19 @@ pub fn is_local_url(base_url: &str) -> bool {
     })
 }
 
+/// Keep JARVIS-managed compact Ollama models warm during active use without
+/// pinning several gigabytes indefinitely.
+pub const OLLAMA_OFFLINE_KEEP_ALIVE: &str = "15m";
+
+/// Ollama's OpenAI-compatible endpoint on the standard local port. A custom
+/// local server on another port (notably LM Studio) is intentionally not
+/// treated as Ollama: it does not accept Ollama's `keep_alive` extension.
+pub fn is_ollama_url(base_url: &str) -> bool {
+    url::Url::parse(base_url.trim()).ok().is_some_and(|u| {
+        is_local_url(base_url) && u.port_or_known_default() == Some(11434)
+    })
+}
+
 /// Resolve the optional API key for `base_url`, checking its saved origin so
 /// a saved key never leaks to a different origin.
 pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, require_for_remote: bool) -> AppResult<Option<String>> {
@@ -342,6 +355,14 @@ mod tests {
         assert!(unavailable(&AppError::Network("reset".into())));
         assert!(!unavailable(&AppError::Cancelled));
         assert!(!unavailable(&AppError::Provider("Модель «x» не поддерживает вызов инструментов".into())));
+    }
+
+    #[test]
+    fn only_the_standard_local_ollama_endpoint_is_ollama() {
+        assert!(super::is_ollama_url("http://localhost:11434/v1"));
+        assert!(super::is_ollama_url("http://127.0.0.1:11434/v1"));
+        assert!(!super::is_ollama_url("http://localhost:1234/v1"));
+        assert!(!super::is_ollama_url("https://ollama.example.com:11434/v1"));
     }
 
     #[test]

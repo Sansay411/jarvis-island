@@ -45,7 +45,7 @@ const FALLBACK_SETTINGS: Settings = {
   voice: {
     enabled: true,
     engine: "local",
-    sttModel: "gigaam-v3",
+    sttModel: "gigaam-v4",
     ttsVoice: "edge:ru-RU-DmitryNeural",
     ttsRate: 1.1,
     ttsPitch: 0,
@@ -245,8 +245,9 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
     void invoke<SpeechModel[]>("stt_models")
       .then((list) => {
         if (!active || !Array.isArray(list)) return;
-        const stt = list.filter((m) => m.kind === "stt" || m.kind === "vad");
-        if (stt.length > 0) setModelsReady(stt.every((m) => m.installed));
+        const sttReady = list.some((m) => m.kind === "stt" && m.installed);
+        const vadReady = list.some((m) => m.kind === "vad" && m.installed);
+        setModelsReady(sttReady && vadReady);
       })
       .catch(() => {});
     return () => {

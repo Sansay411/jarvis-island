@@ -216,7 +216,7 @@ impl Default for VoiceSettings {
             engine: "auto".into(),
             live_model: crate::voice::gemini_live::DEFAULT_MODEL.into(),
             live_voice: "Charon".into(),
-            stt_model: "gigaam-v3".into(),
+            stt_model: "gigaam-v4".into(),
             tts_voice: String::new(),
             tts_rate: 1.1,
             tts_pitch: 0,
@@ -606,6 +606,14 @@ pub struct FallbackModel {
     pub model: String,
 }
 
+/// Compact offline models installed and parameterized by JARVIS itself.
+/// Manual Ollama/LM Studio model names keep the full agent: users can choose
+/// them deliberately, while these profiles promise a small reliable offline mode.
+pub fn is_compact_offline_model(model: &str) -> bool {
+    let m = model.trim().to_lowercase();
+    m.starts_with("jarvis-qwen")
+}
+
 /// Whether the first-run «Знакомство» window should open on island start.
 /// Existing users who already set a persona name or have saved memories are
 /// treated as done so they are never interrupted.
@@ -663,6 +671,14 @@ mod tests {
         s.onboarding.dismissed_count = 0;
         s.onboarding.done = true;
         assert!(!should_auto_open_onboarding(&s, 0));
+    }
+
+    #[test]
+    fn compact_offline_models_are_only_jarvis_managed_qwen_profiles() {
+        assert!(is_compact_offline_model("jarvis-qwen3.5:2b"));
+        assert!(is_compact_offline_model(" jarvis-qwen3.5:0.8b "));
+        assert!(!is_compact_offline_model("qwen3.5:2b"));
+        assert!(!is_compact_offline_model("jarvis-llama"));
     }
 
     #[test]

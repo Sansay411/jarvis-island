@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use futures_util::future::join_all;
@@ -33,6 +33,68 @@ pub const CHARS_PER_TOKEN: f64 = 3.5;
 
 const META_TIMEOUT: Duration = Duration::from_secs(4);
 const ACTIVE_TOOLS_TIMEOUT: Duration = Duration::from_secs(15);
+static OLLAMA_START_ATTEMPTS: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn ollama_api_up(root: &str) -> bool {
+    super::openai::http_client()
+        .get(format!("{root}/api/version"))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+/// Start Ollama's background server when the app is installed but not running.
+/// Offline mode otherwise looks broken right after a reboot or installation.
+pub async fn ensure_ollama_running(root: &str) {
+    if !is_local_url(root) || ollama_api_up(root).await {
+        return;
+    }
+    // Starting the server can take several seconds. Do not make every turn
+    // wait for the same failure while Ollama is absent or broken.
+    {
+        let mut attempts = OLLAMA_START_ATTEMPTS.lock();
+        if attempts.get(root).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        attempts.insert(root.to_string(), Instant::now());
+    }
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "macos")]
+    candidates.push("/Applications/Ollama.app/Contents/Resources/ollama".to_string());
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(format!(r"{local}\Programs\Ollama\ollama.exe"));
+    }
+    candidates.push("ollama".to_string());
+    let mut spawned = false;
+    for binary in candidates {
+        let mut cmd = std::process::Command::new(binary);
+        cmd.arg("serve")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if cmd.spawn().is_ok() {
+            spawned = true;
+            break;
+        }
+    }
+    if !spawned {
+        return;
+    }
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if ollama_api_up(root).await {
+            return;
+        }
+    }
+}
+
 const ACTIVE_VISION_TIMEOUT: Duration = Duration::from_secs(18);
 const OLLAMA_DEFAULT_CTX: u64 = 4096;
 
@@ -128,13 +190,20 @@ pub fn estimate_needed_tokens(system_prompt: &str, turn_context: &str, tools: &[
 }
 
 /// Compute `needed` context tokens from the live app state and tool registry.
-pub fn needed_tokens_for(state: &AppState, registry: &Registry, base_url: &str) -> u64 {
+pub fn needed_tokens_for(state: &AppState, registry: &Registry, base_url: &str, model: &str) -> u64 {
     let settings = state.store.settings();
     let memories = state.store.memories().unwrap_or_default();
     let mut specs = registry.specs();
     let supports_web = super::origin_of(base_url) == "https://api.deepseek.com" || crate::cloud::is_cloud(base_url);
     if !supports_web {
         specs.retain(|s| !matches!(s.name.as_str(), "web_search" | "web_fetch"));
+    }
+    let compact = settings::is_compact_offline_model(model);
+    if compact {
+        specs.retain(|s| crate::tools::COMPACT_OFFLINE_TOOLS.contains(&s.name.as_str()));
+        for spec in &mut specs {
+            crate::tools::compact_offline_spec(spec);
+        }
     }
     let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     let lessons = crate::learn::cached();
@@ -146,6 +215,7 @@ pub fn needed_tokens_for(state: &AppState, registry: &Registry, base_url: &str) 
         tools: &names,
         home: None,
         voice: false,
+        compact,
     });
     let ctx = prompt::turn_context(&settings, &state.history, Heard::Addressed, "", false);
     estimate_needed_tokens(&sys, &ctx, &specs)
@@ -699,7 +769,7 @@ pub async fn probe_model(
         }
     }
 
-    let needed = needed_tokens_for(state, registry, base_url);
+    let needed = needed_tokens_for(state, registry, base_url, model);
     let http = super::openai::http_client();
     let root = native_api_root(base_url);
     let key = super::resolve_key_for_url(preset_id, base_url, &state.store, false)?;
@@ -777,7 +847,11 @@ pub async fn list_models(
     if base_url.is_empty() {
         return Err(AppError::invalid("Укажите адрес API сервера"));
     }
-    let needed = needed_tokens_for(state, registry, base_url);
+    let full_needed = needed_tokens_for(state, registry, base_url, "");
+    let compact_needed = needed_tokens_for(state, registry, base_url, "jarvis-qwen");
+    let needed_for_model = |model: &str| {
+        if settings::is_compact_offline_model(model) { compact_needed } else { full_needed }
+    };
     let http = super::openai::http_client();
     let root = native_api_root(base_url);
     let key = super::resolve_key_for_url(preset_id, base_url, &state.store, false)?;
@@ -788,7 +862,10 @@ pub async fn list_models(
             if !parsed.is_empty() || val.get("data").is_some() {
                 let models = parsed
                     .into_iter()
-                    .map(|m| evaluate_option(m.id, m.vision, m.tools, m.max_context, m.loaded_context, m.state, m.is_embeddings, needed))
+                    .map(|m| {
+                        let needed = needed_for_model(&m.id);
+                        evaluate_option(m.id, m.vision, m.tools, m.max_context, m.loaded_context, m.state, m.is_embeddings, needed)
+                    })
                     .collect();
                 return Ok(ModelsListResult { server_kind: ServerKind::LmStudio, models });
             }
@@ -804,6 +881,7 @@ pub async fn list_models(
                 .unwrap_or_default();
             let env_ctx = env_ollama_context_length(&root);
             let show_futs = names.into_iter().take(30).map(|name| {
+                let needed = needed_for_model(&name);
                 let http = http.clone();
                 let show_url = format!("{root}/api/show");
                 let ps_ctx = ps_list.iter().find(|(n, _)| ollama_name_matches(n, &name)).map(|(_, c)| *c);
@@ -833,7 +911,10 @@ pub async fn list_models(
             if !parsed.is_empty() {
                 let models = parsed
                     .into_iter()
-                    .map(|m| evaluate_option(m.id, m.vision, m.tools, m.max_context, m.loaded_context, m.state, m.is_embeddings, needed))
+                    .map(|m| {
+                        let needed = needed_for_model(&m.id);
+                        evaluate_option(m.id, m.vision, m.tools, m.max_context, m.loaded_context, m.state, m.is_embeddings, needed)
+                    })
                     .collect();
                 return Ok(ModelsListResult { server_kind: ServerKind::LmStudio, models });
             }
@@ -843,7 +924,10 @@ pub async fn list_models(
     let val = fetch_json(&http, &format!("{base_url}/models"), key.as_deref(), META_TIMEOUT).await?;
     let models = parse_openai_models(&val)
         .into_iter()
-        .map(|m| evaluate_option(m.id, Capability::Unknown, Capability::Unknown, m.max_context, None, None, false, needed))
+        .map(|m| {
+            let needed = needed_for_model(&m.id);
+            evaluate_option(m.id, Capability::Unknown, Capability::Unknown, m.max_context, None, None, false, needed)
+        })
         .collect();
     Ok(ModelsListResult { server_kind: ServerKind::OpenAi, models })
 }
@@ -995,6 +1079,7 @@ mod tests {
             tools: &names,
             home: None,
             voice: false,
+            compact: false,
         });
         let est = estimate_needed_tokens(&sys, "[Контекст запроса]\n- Local time: 12:00", &specs);
         assert!((4_000..=16_384).contains(&est), "unexpected needed token estimate: {est}");

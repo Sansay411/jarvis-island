@@ -41,53 +41,58 @@ pub struct Reminders {
 /// «5 минут», «полчаса», «1 час 20 минут», «90 секунд» → seconds and the
 /// words after the duration. Only the start of `s` is read.
 pub fn parse_duration(s: &str) -> Option<(u64, String)> {
-    let words: Vec<String> = s.to_lowercase().replace('ё', "е").split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect();
-    let mut i = 0;
-    let mut total = 0u64;
-    let mut any = false;
-    while i < words.len() {
-        let w = words[i].as_str();
+    fn component(words: &[String], i: usize, implicit_one: bool) -> Option<(u64, usize)> {
+        let w = words.get(i)?.as_str();
         let special = match w {
-            "полчаса" => Some(1800),
-            "полминуты" => Some(30),
-            "полтора" | "полторы" => match words.get(i + 1).map(String::as_str) {
-                Some(u) if u.starts_with("час") => Some(5400),
-                Some(u) if u.starts_with("минут") => Some(90),
+            "полчаса" => Some((1800, i + 1)),
+            "полминуты" => Some((30, i + 1)),
+            "полтора" | "полторы" => match words.get(i + 1).and_then(|u| unit(u)) {
+                Some(3600) => Some((5400, i + 2)),
+                Some(60) => Some((90, i + 2)),
                 _ => None,
             },
             _ => None,
         };
-        if let Some(sec) = special {
-            total += sec;
-            any = true;
-            i += if w.starts_with("полтор") { 2 } else { 1 };
-            continue;
+        if let Some(done) = special {
+            return Some(done);
         }
         let (n, used) = match number(&words[i..]) {
             Some(x) => x,
-            None if unit(w).is_some() => (1, 0), // «через час», «через минуту»
-            None => break,
+            // Only the first unit, or one directly coordinated by «и», may
+            // imply one. Otherwise a task starting with a time noun («через
+            // час: часик отдохнуть») would be swallowed as more duration.
+            None if implicit_one && unit(w).is_some() => (1, 0),
+            None => return None,
         };
-        let Some(u) = words.get(i + used).and_then(|u| unit(u)) else { break };
-        total += n * u;
+        let u = words.get(i + used).and_then(|u| unit(u))?;
+        Some((n * u, i + used + 1))
+    }
+
+    let words: Vec<String> = s.to_lowercase().replace('ё', "е").split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect();
+    let mut i = 0;
+    let mut total = 0u64;
+    let mut any = false;
+    let mut implicit_one = true;
+    while i < words.len() {
+        let Some((secs, next)) = component(&words, i, implicit_one) else { break };
+        total += secs;
         any = true;
-        i += used + 1;
-        if words.get(i).is_some_and(|w| w == "и") {
+        i = next;
+        implicit_one = false;
+        if words.get(i).is_some_and(|w| w == "и") && component(&words, i + 1, true).is_some() {
             i += 1;
+            implicit_one = true;
         }
     }
     (any && total > 0).then(|| (total, words[i..].join(" ")))
 }
 
 fn unit(w: &str) -> Option<u64> {
-    if w.starts_with("сек") {
-        Some(1)
-    } else if w.starts_with("мин") {
-        Some(60)
-    } else if w.starts_with("час") {
-        Some(3600)
-    } else {
-        None
+    match w {
+        "сек" | "секунда" | "секунды" | "секунд" | "секунду" | "секундочка" | "секундочки" | "секундочек" | "секундочку" => Some(1),
+        "мин" | "минута" | "минуты" | "минут" | "минуту" | "минутка" | "минутки" | "минуток" | "минутку" | "минуточка" | "минуточки" | "минуточек" | "минуточку" => Some(60),
+        "час" | "часа" | "часов" | "часик" | "часика" | "часиков" => Some(3600),
+        _ => None,
     }
 }
 
@@ -463,7 +468,12 @@ mod tests {
         assert_eq!(parse_duration("полтора часа"), Some((5400, String::new())));
         assert_eq!(parse_duration("90 секунд"), Some((90, String::new())));
         assert_eq!(parse_duration("одну минуту"), Some((60, String::new())));
+        assert_eq!(parse_duration("час и две минутки позвонить маме"), Some((3720, "позвонить маме".into())));
+        assert_eq!(parse_duration("час: часик отдохнуть"), Some((3600, "часик отдохнуть".into())));
+        assert_eq!(parse_duration("час и минуту позвонить маме"), Some((3660, "позвонить маме".into())));
         assert_eq!(parse_duration("завтра в десять"), None);
+        assert_eq!(parse_duration("секретаря"), None);
+        assert_eq!(parse_duration("минувшего дня"), None);
         assert_eq!(spoken_duration(4800), "1 час 20 минут");
         assert_eq!(spoken_duration(45), "45 секунд");
     }

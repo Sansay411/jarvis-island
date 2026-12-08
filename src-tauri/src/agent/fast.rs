@@ -1,6 +1,130 @@
 //! Conservative local commands: match the whole utterance or use the model.
 use crate::ai::types::ToolCall;
+use chrono::{Duration as ChronoDuration, Local};
 use serde_json::{json, Value};
+
+fn short_title(value: &Value) -> Option<String> {
+    let title = value.get("title").and_then(Value::as_str)?.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let short: String = if title.chars().count() > 42 { format!("{}…", title.chars().take(41).collect::<String>()) } else { title.to_string() };
+    Some(short)
+}
+
+fn list_answer(items: Vec<String>, empty: &str, prefix: &str) -> String {
+    if items.is_empty() {
+        return empty.into();
+    }
+    let shown = items.len().min(5);
+    let more = items.len().saturating_sub(shown);
+    let mut out = format!("{prefix}: {}", items.into_iter().take(shown).collect::<Vec<_>>().join(", "));
+    if more > 0 {
+        out.push_str(&format!(" и ещё {more}"));
+    }
+    format!("{out}.")
+}
+
+fn windows_answer(data: &Value, summary: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<String> = data
+        .get("windows")
+        .and_then(Value::as_array)
+        .map(|windows| {
+            windows
+                .iter()
+                .filter_map(short_title)
+                .filter(|title| seen.insert(title.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    list_answer(items, summary, "Открыты")
+}
+
+fn reminders_answer(data: &Value, summary: &str, timer_status: bool) -> String {
+    let items: Vec<String> = data
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.get("fired").and_then(Value::as_bool) != Some(true))
+                .map(|item| {
+                    let text = item.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+                    let name = if text.is_empty() {
+                        if kind == "timer" { "таймер".to_string() } else { "действие".to_string() }
+                    } else if text.chars().count() > 34 {
+                        format!("{}…", text.chars().take(33).collect::<String>())
+                    } else {
+                        text.to_string()
+                    };
+                    let due = item.get("due").and_then(Value::as_str).unwrap_or("").trim();
+                    if due.is_empty() { name } else { format!("{name} в {due}") }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = items.len();
+    let listed = list_answer(items, summary, "Напоминания");
+    if summary.starts_with("До конца таймера") {
+        // A countdown question wants the direct summary first. A request for
+        // the whole list uses the same tool, but must still show when the
+        // timer/reminder fires instead of collapsing to the countdown alone.
+        let direct = summary.split_once(". ").map(|(first, _)| format!("{first}.")).unwrap_or_else(|| summary.to_string());
+        if timer_status && count <= 1 {
+            return direct;
+        }
+        return format!("{direct} {listed}");
+    }
+    listed
+}
+
+fn browser_tabs_answer(data: &Value, summary: &str) -> String {
+    let windows = data.get("windows").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut active = Vec::new();
+    let mut rest = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for window in windows {
+        for tab in window.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default() {
+            let Some(title) = short_title(&tab).map(|t| format!("«{t}»")) else { continue };
+            if !seen.insert(title.clone()) {
+                continue;
+            }
+            if tab.get("selected").and_then(Value::as_bool) == Some(true) {
+                active.push(title);
+            } else {
+                rest.push(title);
+            }
+        }
+    }
+    let items = active.into_iter().chain(rest).collect::<Vec<_>>();
+    list_answer(items, summary, "Вкладки")
+}
+
+fn clipboard_answer(data: &Value, summary: &str) -> String {
+    if let Some(text) = data.get("untrusted_text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let count = flat.chars().count();
+        if count <= 180 {
+            return format!("В буфере: {flat}");
+        }
+        let start: String = flat.chars().take(160).collect();
+        return format!("В буфере текст на {count} символов. Начало: {start}…");
+    }
+    let files: Vec<String> = data
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    list_answer(files, summary, "В буфере файлы")
+}
 
 pub fn answer(tool:&str,args:&str,summary:&str,data:&Value)->String {
     if tool=="reminder_cancel" { return "Таймер отменён".into(); }
@@ -12,6 +136,13 @@ pub fn answer(tool:&str,args:&str,summary:&str,data:&Value)->String {
         let action = serde_json::from_str::<Value>(args).ok().and_then(|a| a.get("action").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
         return media_answer(&action, data);
     }
+    if tool=="windows_list" { return windows_answer(data, summary); }
+    if tool=="reminders_list" {
+        let timer_status = serde_json::from_str::<Value>(args).ok().and_then(|a| a.get("kind").and_then(Value::as_str).map(str::to_string)).as_deref() == Some("timer");
+        return reminders_answer(data, summary, timer_status);
+    }
+    if tool=="browser_tabs" { return browser_tabs_answer(data, summary); }
+    if tool=="clipboard_read" { return clipboard_answer(data, summary); }
     summary.into()
 }
 
@@ -99,14 +230,38 @@ fn bare(text: &str) -> String {
 /// that goes with them (see `store/emote.ts`).
 fn small_talk(s: &str) -> Option<&'static str> {
     let s = s.trim_end_matches(" брат").trim_end_matches(" бро").trim_end_matches([' ', ',']);
+    let collapsed = s.split([',', '.']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let s = collapsed.as_str();
     Some(match s {
-        "спасибо" | "спасибо большое" | "большое спасибо" | "благодарю" | "от души" | "спс" | "пасиб" | "спасибо тебе" => "wink",
-        "отлично" | "супер" | "круто" | "класс" | "молодец" | "красава" | "умница" | "отлично сработано" => "heart",
+        "спасибо" | "спасибо большое" | "большое спасибо" | "благодарю" | "от души" | "спс" | "пасиб" | "спасибо тебе"
+        | "спасибо ты молодец" | "спасибо молодец" | "большое спасибо ты молодец" | "ты молодец спасибо" => "wink",
+        "отлично" | "супер" | "круто" | "класс" | "молодец" | "красава" | "умница" | "ты молодец" | "отлично сработано" => "heart",
         "привет" | "здравствуй" | "здравствуйте" | "доброе утро" | "добрый день" | "добрый вечер" => "laugh",
-        "как дела" | "как ты" | "как жизнь" | "как сам" => "laugh",
+        "привет как дела" | "привет как ты" | "здравствуй как дела" | "здравствуйте как дела" | "как дела" | "как ты" | "как жизнь" | "как сам" => "laugh",
         "ты тут" | "ты здесь" | "ты меня слышишь" | "слышишь меня" => "surprised",
         _ => return None,
     })
+}
+
+/// Instant spoken answer for exact small talk in the compact offline mode.
+/// It is deliberately plain: personality and longer conversation still belong
+/// to the model, but a greeting should not wait for a local completion or
+/// risk a spurious memory/tool call.
+pub fn small_talk_answer(text: &str, emote: &str) -> String {
+    let s = bare(text).split([',', '.']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    if s.contains("как дела") || s.contains("как ты") || s.contains("как жизнь") || s.contains("как сам") {
+        return "У меня всё хорошо, я на месте.".into();
+    }
+    match emote {
+        "wink" if s.contains("молодец") => "Приятно слышать.".into(),
+        "wink" => "Всегда пожалуйста.".into(),
+        "heart" => "Приятно слышать.".into(),
+        "surprised" => "Да, я здесь.".into(),
+        _ if s.starts_with("доброе утро") => "Доброе утро. Я на месте.".into(),
+        _ if s.starts_with("добрый день") => "Добрый день. Я на месте.".into(),
+        _ if s.starts_with("добрый вечер") => "Добрый вечер. Я на месте.".into(),
+        _ => "Привет. Я здесь и слушаю.".into(),
+    }
 }
 
 /// Sites said by name: opened directly instead of looking for an app.
@@ -167,7 +322,7 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
     if media_status(s) {
         return Some(Fast::Call(call("media_control", json!({ "action": "status" }))));
     }
-    tool_command(s, question).map(Fast::Call)
+    tool_command(s, question, text).map(Fast::Call)
 }
 
 fn local_time_or_date(s: &str, now: chrono::NaiveDateTime) -> Option<String> {
@@ -196,6 +351,37 @@ pub fn media_action(text: &str) -> Option<&'static str> {
         return None;
     }
     media(bare(text).as_str(), crate::platform::media::has_player())
+}
+
+/// Requests that necessarily need fresh internet data. Compact offline mode
+/// answers this itself instead of letting a tiny model misuse files/browser tools.
+pub fn offline_web_request(text: &str) -> bool {
+    let s = text.to_lowercase().replace('ё', "е");
+    if ["в интернете", "в сети", "погугли", "загугли", "веб-поиск"].iter().any(|w| s.contains(w)) {
+        return true;
+    }
+    // Sites and already-open tabs are local actions, not web search.
+    if s.contains("сайт") || s.contains("вкладк") {
+        return false;
+    }
+    if (s.contains("онлайн") || s.contains("online"))
+        && ["найди", "поищи", "проверь", "узнай", "search"].iter().any(|w| s.contains(w))
+    {
+        return true;
+    }
+    // A file whose name merely contains «новости» is still a local file
+    // search, not a request for fresh internet news.
+    if ["файл", "документ", "папк"].iter().any(|w| s.contains(w))
+        || [".pdf", ".doc", ".docx", ".txt", ".xls", ".xlsx"].iter().any(|ext| s.contains(ext))
+    {
+        return false;
+    }
+    [
+        "погода", "новост", "курс доллар", "курс евро", "курс валют", "цена биткоин", "цены на акции",
+        "последние события", "что случилось", "свежие данные",
+    ]
+    .iter()
+    .any(|w| s.contains(w))
 }
 
 /// An exact device command (player, volume, brightness): it runs locally, so
@@ -234,6 +420,7 @@ fn media(s: &str, has_player: bool) -> Option<&'static str> {
         | "приостанови воспроизведение" | "тормозни музыку" | "pause" | "стопни" | "паузу поставь" | "на паузу поставь" => "pause",
         "дальше" | "давай дальше" | "дальше давай" | "следующий" | "следующая" | "следующую" | "следующее" | "следующий трек"
         | "следующая песня" | "следующую песню" | "следующее видео" | "переключи" | "переключи трек" | "переключи песню"
+        | "переключи на следующий трек" | "переключи на следующую песню" | "переключись на следующий трек" | "переключись на следующую песню"
         | "другую песню" | "другой трек" | "скип" | "скипни" | "пропусти" | "пропусти трек" | "пропусти песню" | "некст" | "next"
         | "трек дальше" | "песню дальше" | "включи следующую" | "включи следующий" | "включи следующую песню"
         | "включи следующий трек" | "вперед" | "давай вперед" | "давай следующую" | "давай следующий" | "давай следующую песню"
@@ -258,7 +445,368 @@ fn media_status(s: &str) -> bool {
     )
 }
 
-fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
+fn small_number(s: &str) -> Option<u8> {
+    let s = s.trim();
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+        return s.parse::<u8>().ok().filter(|n| *n <= 99);
+    }
+    let small = [
+        ("ноль", 0), ("один", 1), ("одна", 1), ("одну", 1), ("два", 2), ("две", 2), ("три", 3), ("четыре", 4),
+        ("пять", 5), ("шесть", 6), ("семь", 7), ("восемь", 8), ("девять", 9), ("десять", 10), ("одиннадцать", 11),
+        ("двенадцать", 12), ("тринадцать", 13), ("четырнадцать", 14), ("пятнадцать", 15), ("шестнадцать", 16),
+        ("семнадцать", 17), ("восемнадцать", 18), ("девятнадцать", 19),
+    ];
+    if let Some((_, n)) = small.iter().find(|(word, _)| *word == s) {
+        return Some(*n);
+    }
+    let tens = ["двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят", "восемьдесят", "девяносто"];
+    for (i, word) in tens.iter().enumerate() {
+        let base = (i as u8 + 2) * 10;
+        if s == *word {
+            return Some(base);
+        }
+        if let Some(rest) = s.strip_prefix(word).and_then(|r| r.strip_prefix(' ')) {
+            return small_number(rest).filter(|n| *n < 10).map(|n| base + n);
+        }
+    }
+    None
+}
+
+fn word_spans(s: &str) -> Vec<(&str, usize, usize)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for word in s.split_whitespace() {
+        let Some(offset) = s[pos..].find(word) else { continue };
+        let start = pos + offset;
+        let end = start + word.len();
+        out.push((word, start, end));
+        pos = end;
+    }
+    out
+}
+
+fn clean_word(w: &str) -> &str {
+    w.trim_matches([',', '.', ':', ';', '!', '?'])
+}
+
+/// Parse a Russian clock prefix («8:30», «восемь утра», «девять вечера»)
+/// and return `(HH:MM, bytes consumed)`. Anything uncertain is left to the model.
+fn time_prefix(s: &str) -> Option<(String, usize)> {
+    let words = word_spans(s);
+    let first = words.first()?;
+    let clean = clean_word;
+    let w0 = clean(first.0);
+    if let Some((h, m)) = w0.split_once(':') {
+        let h = h.parse::<u8>().ok().filter(|n| *n < 24)?;
+        let m = m.parse::<u8>().ok().filter(|n| *n < 60)?;
+        return Some((format!("{h:02}:{m:02}"), first.2));
+    }
+    // Speech punctuation sometimes separates the colon from minutes:
+    // «8: 30» is still 08:30, not 08:00 plus a text fragment.
+    // Only an already numeric clock token («8: 30») is a split time. A
+    // spelled-out hour followed by a colon is punctuation («в восемь: 2 раза»),
+    // so the number belongs to the task rather than to the minutes.
+    if first.0.ends_with(':') && !w0.is_empty() && w0.chars().all(|c| c.is_ascii_digit()) {
+        if let Some((_, _, end)) = words.get(1).filter(|w| !clean(w.0).is_empty() && clean(w.0).chars().all(|c| c.is_ascii_digit())) {
+            // After a spaced colon a two-digit group is the normal clock form
+            // («8: 05», «8: 30»). One digit is just as often a count in the
+            // task («8: 2 раза»), so leave that ambiguous phrase to the model.
+            if clean(words[1].0).len() != 2 {
+                return None;
+            }
+            if let Some((hour, minute)) = small_number(w0)
+                .filter(|n| *n < 24)
+                .zip(clean(words[1].0).parse::<u8>().ok().filter(|n| *n < 60))
+            {
+                return Some((format!("{hour:02}:{minute:02}"), *end));
+            }
+            return None;
+        }
+    }
+    let mut hour = small_number(w0).filter(|n| *n < 24)?;
+    let mut idx = 1;
+    if let Some(next) = words.get(1).map(|w| clean(w.0)) {
+        // Numeric minutes keep their own value even with a leading zero:
+        // «двадцать 03» is 20:03, while only the spoken words
+        // «двадцать один» compound into the hour 21.
+        let compound = format!("{w0} {next}");
+        if !next.chars().any(|c| c.is_ascii_digit()) {
+            if let Some(combined) = small_number(&compound).filter(|n| *n < 24) {
+                // «двадцать один» is 21:00, not 20:01. Numbers above 23 still
+                // fall through as an hour plus spoken minutes («двадцать тридцать»).
+                hour = combined;
+                idx = 2;
+            }
+        }
+    }
+    if matches!(words.get(idx).map(|w| clean(w.0)), Some("час" | "часа" | "часов")) {
+        idx += 1;
+    }
+
+    let mut minute = 0u8;
+    let mut daytime: Option<&str> = None;
+    // A comma/period right after the hour ends the time clause: in
+    // «в восемь, две таблетки» «две» is the task, not minutes.
+    let hour_clause_end = words
+        .get(idx.saturating_sub(1))
+        .and_then(|w| w.0.chars().last())
+        .is_some_and(|c| matches!(c, ',' | '.' | ':' | ';' | '!' | '?'));
+    if !hour_clause_end {
+        if let Some(w) = words.get(idx).map(|w| clean(w.0)) {
+            if matches!(w, "утра" | "дня" | "вечера" | "ночи") {
+                daytime = Some(match w { "утра" => "morning", "дня" => "day", "вечера" => "evening", _ => "night" });
+                idx += 1;
+            } else {
+                let mut minute_end = idx;
+                let mut minute_text = w.to_string();
+                if let Some(next) = words.get(idx + 1).map(|w| clean(w.0)) {
+                    if !matches!(next, "утра" | "дня" | "вечера" | "ночи") {
+                        let combined = format!("{minute_text} {next}");
+                        if small_number(&combined).is_some() {
+                            minute_text = combined;
+                            minute_end = idx + 1;
+                        }
+                    }
+                }
+                if let Some(m) = small_number(&minute_text).filter(|n| *n < 60) {
+                    minute = m;
+                    idx = minute_end + 1;
+                    if let Some(w) = words.get(idx).map(|w| clean(w.0)) {
+                        if matches!(w, "утра" | "дня" | "вечера" | "ночи") {
+                            daytime = Some(match w { "утра" => "morning", "дня" => "day", "вечера" => "evening", _ => "night" });
+                            idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    hour = adjust_hour(hour, daytime);
+    let consumed = words.get(idx.saturating_sub(1))?.2;
+    Some((format!("{hour:02}:{minute:02}"), consumed))
+}
+
+fn adjust_hour(mut hour: u8, daytime: Option<&str>) -> u8 {
+    match daytime {
+        Some("morning") if hour == 12 => hour = 0,
+        Some("day") | Some("evening") if hour < 12 => hour += 12,
+        Some("night") if hour == 12 => hour = 0,
+        Some("night") if (7..12).contains(&hour) => hour += 12,
+        _ => {}
+    }
+    hour
+}
+
+/// Whether a reminder text contains a second coordinated delay («выйти и
+/// через двадцать минут позвонить»). A bare «через» inside the fact itself
+/// («поезд отправляется через час») is not another reminder.
+fn has_second_delay(text: &str) -> bool {
+    if [" и через ", " а через "].iter().any(|separator| {
+        text.find(separator).is_some_and(|pos| crate::reminders::parse_duration(&text[pos + separator.len()..]).is_some())
+    }) {
+        return true;
+    }
+    // After «напомни …, что …» a later «через час» usually belongs to the
+    // fact being remembered. Without that subordinate clause, another valid
+    // delay inside the task is ambiguous enough that the model must decide
+    // whether it is content or a second reminder; creating only the first
+    // one would silently lose the second.
+    !text.starts_with("что ")
+        && text
+            .split(" через ")
+            .skip(1)
+            .any(|part| crate::reminders::parse_duration(part).is_some())
+}
+
+/// Exact common schedules that tiny offline models reliably mangle. Only a
+/// narrow whole-utterance grammar is matched; everything else stays with the LLM.
+fn scheduled_reminder(s: &str) -> Option<ToolCall> {
+    for lead in ["напомни ", "напоминай "] {
+        let Some(mut rest) = s.strip_prefix(lead) else { continue };
+        rest = rest.strip_prefix("мне ").unwrap_or(rest).trim_start();
+        if let Some(rest) = rest.strip_prefix("через ") {
+            let (secs, text) = crate::reminders::parse_duration(rest)?;
+            // «про себя» is part of the action («repeat it mentally»), not
+            // the preposition «про» in «напомни про встречу».
+            let text = if text.starts_with("про себя") {
+                text.as_str()
+            } else {
+                text.strip_prefix("про ").or_else(|| text.strip_prefix("о ")).unwrap_or(&text)
+            }
+            .trim();
+            // Two delays in one utterance need two tool calls. The fast path
+            // can create only one, so leave the whole compound request to the model.
+            let another_delay = has_second_delay(text);
+            // A conjunction right after the delay usually coordinates a second
+            // action («напомни через час и позвонить»), not the reminder text.
+            // The fast path cannot represent both actions, so the model decides.
+            if text.is_empty() || another_delay || text.starts_with("и ") || text.starts_with("а ") {
+                return None;
+            }
+            return Some(call("reminder_create", json!({"kind":"reminder","in_seconds":secs,"text":text})));
+        }
+        for (prefix, daytime) in [
+            ("завтра в ", None),
+            ("завтра утром в ", Some("morning")),
+            ("завтра днём в ", Some("day")),
+            ("завтра днем в ", Some("day")),
+            ("завтра вечером в ", Some("evening")),
+            ("завтра ночью в ", Some("night")),
+        ] {
+            if let Some(rest) = rest.strip_prefix(prefix) {
+                let (hm, used) = time_prefix(rest)?;
+                let text = rest[used..].trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let hm = if let Some(daytime) = daytime {
+                    let (h, m) = hm.split_once(':')?;
+                    format!("{:02}:{}", adjust_hour(h.parse::<u8>().ok()?, Some(daytime)), m)
+                } else {
+                    hm
+                };
+                let date = Local::now().date_naive() + ChronoDuration::days(1);
+                return Some(call(
+                    "reminder_create",
+                    json!({"kind":"reminder","at_local":format!("{} {hm}", date.format("%Y-%m-%d")),"text":text}),
+                ));
+            }
+        }
+        for (prefix, repeat) in [
+            ("по будням в ", json!({"kind":"weekdays"})),
+            ("каждый будний день в ", json!({"kind":"weekdays"})),
+            ("каждый день в ", json!({"kind":"daily"})),
+            ("ежедневно в ", json!({"kind":"daily"})),
+            ("по выходным в ", json!({"kind":"weekly","days":["sat","sun"]})),
+        ] {
+            if let Some(rest) = rest.strip_prefix(prefix) {
+                let (hm, used) = time_prefix(rest)?;
+                let text = rest[used..].trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let mut rule = repeat;
+                rule["at"] = json!(hm);
+                return Some(call("reminder_create", json!({"kind":"reminder","repeat":rule,"text":text})));
+            }
+        }
+    }
+    None
+}
+
+fn delayed_action(s: &str) -> Option<ToolCall> {
+    let rest = s.strip_prefix("через ")?;
+    let (secs, tail) = crate::reminders::parse_duration(rest)?;
+    let tail = tail.trim();
+    if tail.is_empty() {
+        return None;
+    }
+    let first = tail.split_whitespace().next()?;
+    const ACTION_VERBS: &[&str] = &[
+        "закрой", "выключи", "открой", "запусти", "останови", "поставь", "включи", "перезагрузи", "заблокируй",
+    ];
+    ACTION_VERBS.contains(&first).then(|| call("reminder_create", json!({"kind":"action","in_seconds":secs,"text":tail})))
+}
+
+fn strip_prefix_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    (head.to_lowercase().replace('ё', "е") == prefix).then(|| &s[prefix.len()..])
+}
+
+fn strip_trailing_name_original(s: &str) -> &str {
+    let original = s.trim_end();
+    let detection = original.trim_end_matches(['.', '!', '?', ',']);
+    let Some(start) = detection.rfind([' ', ',']).map(|i| i + 1) else { return original };
+    let last = detection[start..].trim_matches(['.', '!', '?', ',']);
+    let lower = last.to_lowercase().replace('ё', "е");
+    if !last.is_empty() && last.len() < detection.len() && (NAMES.contains(&lower.as_str()) || crate::voice::wake::is_name(&lower)) {
+        let before = detection[..start].trim_end_matches([' ', ',', '.', '!']);
+        let before_lower = before.to_lowercase().replace('ё', "е");
+        // In «запомни, что кота зовут Джарвис» the final name is the fact
+        // itself, not a wake word. A comma before the name still means the
+        // user is addressing JARVIS («…в Берлине, Джарвис»).
+        let name_is_payload = before_lower.starts_with("запомни")
+            && [" зовут", " по имени", " называется"].iter().any(|ending| before_lower.ends_with(ending));
+        if !name_is_payload {
+            return before.trim_end();
+        }
+    }
+    original
+}
+
+/// The user's original text without the call name and politeness wrappers,
+/// preserving casing inside the payload.
+fn original_command_text<'a>(text: &'a str) -> &'a str {
+    let mut s = text.trim();
+    for _ in 0..4 {
+        let before = s;
+        if let Some(rest) = ["эй, ", "эй ", "слушай, ", "слушай ", "а ", "ну "].iter().find_map(|lead| strip_prefix_case_insensitive(s, lead)) {
+            s = rest.trim_start();
+        }
+        let end = s.find([',', ' ', '.', ':', '!']).unwrap_or(s.len());
+        let first = &s[..end];
+        let lower = first.to_lowercase().replace('ё', "е");
+        if !first.is_empty() && (NAMES.contains(&lower.as_str()) || crate::voice::wake::is_name(&lower)) {
+            s = s[first.len()..].trim_start_matches([',', ' ', '.', ':', '!']).trim_start();
+        }
+        if s == before {
+            break;
+        }
+    }
+    strip_trailing_name_original(s)
+}
+
+/// Recover the user's original casing for a deterministic memory command.
+/// Voice text is often lowercase anyway, but typed facts should not lose
+/// proper names just because command matching is case-insensitive.
+fn original_memory_fact<'a>(text: &'a str, normalized_fact: &str) -> Option<&'a str> {
+    let s = original_command_text(text);
+    for prefix in ["запомни, что ", "запомни что ", "запомни, ", "запомни "] {
+        if let Some(rest) = strip_prefix_case_insensitive(s, prefix) {
+            let fact = rest.trim().trim_end_matches(['.', '!']).trim();
+            if bare(fact) == normalized_fact {
+                return Some(fact);
+            }
+        }
+    }
+    None
+}
+
+fn original_clipboard_text<'a>(text: &'a str, normalized_text: &str) -> Option<&'a str> {
+    let s = original_command_text(text);
+    for prefix in ["скопируй в буфер фразу ", "скопируй в буфер обмена фразу ", "скопируй фразу "] {
+        if let Some(rest) = strip_prefix_case_insensitive(s, prefix) {
+            // A final full stop is usually speech punctuation, but ! and ?
+            // belong to the phrase the user asked to copy.
+            let copied = rest.trim().trim_end_matches(['.']).trim();
+            if bare(copied) == normalized_text {
+                return Some(copied);
+            }
+        }
+    }
+    None
+}
+
+fn tool_command(s: &str, question: bool, original: &str) -> Option<ToolCall> {
+    // «Запомни, что …» is deterministic: waiting for a small offline model
+    // here only added a chance that it would claim the fact was saved.
+    if !question {
+        for prefix in ["запомни, что ", "запомни что ", "запомни, ", "запомни "] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                let fact = rest.trim().trim_end_matches(['.', '!']).trim();
+                if fact.chars().count() >= 8 && fact.contains(' ') && !matches!(fact, "это" | "эту информацию" | "эти данные") {
+                    let fact = original_memory_fact(original, fact).unwrap_or(fact);
+                    return Some(call("memory_save", json!({ "text": crate::repeat::capitalize_first(fact) })));
+                }
+            }
+        }
+    }
+    if !question {
+        if let Some(call) = scheduled_reminder(s).or_else(|| delayed_action(s)) {
+            return Some(call);
+        }
+    }
     // The stopwatch and timers by voice: every word is about them, nothing
     // else can be meant.
     let clock = match s {
@@ -267,8 +815,8 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
         "сбрось секундомер" | "обнули секундомер" => Some(("stopwatch", json!({"action":"reset"}))),
         "круг" | "отметь круг" | "новый круг" | "отсечка" => Some(("stopwatch", json!({"action":"lap"}))),
         "сколько прошло" | "сколько на секундомере" | "сколько времени прошло" => Some(("stopwatch", json!({"action":"status"}))),
-        "сколько осталось" | "сколько осталось на таймере" | "сколько до конца таймера" | "сколько еще осталось" => Some(("reminders_list", json!({}))),
-        "отмени таймер" | "выключи таймер" | "останови таймер" | "сбрось таймер" | "убери таймер" => Some(("reminder_cancel", json!({}))),
+        "сколько осталось" | "сколько осталось на таймере" | "сколько до конца таймера" | "сколько еще осталось" => Some(("reminders_list", json!({"kind":"timer"}))),
+        "отмени таймер" | "отмени мой таймер" | "выключи таймер" | "останови таймер" | "сбрось таймер" | "убери таймер" => Some(("reminder_cancel", json!({}))),
         "стоп фокус" | "останови фокус" | "выключи фокус" | "отмени фокус" | "сбрось фокус" => Some(("focus_session", json!({"action":"cancel"}))),
         "пауза фокуса" | "фокус на паузу" | "поставь фокус на паузу" | "приостанови фокус" => Some(("focus_session", json!({"action":"pause"}))),
         "продолжи фокус" | "возобнови фокус" | "сними фокус с паузы" => Some(("focus_session", json!({"action":"resume"}))),
@@ -288,13 +836,18 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
         | "сколько процентов в наушниках" | "батарея наушников" | "сколько зарядки у наушников" | "сколько зарядки в наушниках"
         | "проверь заряд наушников" | "покажи заряд наушников" | "сколько заряда у эйрподсов" | "заряд эйрподсов"
         | "сколько заряда у airpods" | "заряд airpods" => Some(("bluetooth_battery", json!({}))),
+        "что у меня сейчас открыто" | "что у меня открыто" | "что сейчас открыто" | "какие окна открыты" | "что открыто на компьютере" => Some(("windows_list", json!({}))),
+        "какие у меня напоминания" | "какие напоминания" | "покажи напоминания" | "список напоминаний" => Some(("reminders_list", json!({}))),
+        "какие вкладки открыты в браузере" | "какие вкладки открыты" | "покажи вкладки браузера" | "какие у меня вкладки" => Some(("browser_tabs", json!({}))),
+        "насколько загружен компьютер" | "как загружен компьютер" | "какая загрузка компьютера" | "покажи загрузку компьютера" => Some(("system_diagnostics", json!({}))),
+        "что у меня в буфере обмена" | "что в буфере обмена" | "покажи буфер обмена" | "прочитай буфер обмена" => Some(("clipboard_read", json!({}))),
         _ => None,
     };
     if let Some((name, args)) = read_only { return Some(call(name, args)); }
     // A question about an action is not permission to perform it.
     if question { return None; }
     let exact = match s {
-        "выключи звук" | "отключи звук" => Some(("system_volume", json!({"action":"mute"}))),
+        "выключи звук" | "отключи звук" | "выключи звук совсем" | "отключи звук совсем" | "выключи звук полностью" => Some(("system_volume", json!({"action":"mute"}))),
         "включи звук" => Some(("system_volume", json!({"action":"unmute"}))),
         "сделай потише" | "потише" | "сделай тише" | "тише" | "еще тише" | "звук тише" | "убавь звук" | "убавь громкость" => Some(("system_volume",json!({"action":"change","delta":-10}))),
         "сделай погромче" | "погромче" | "сделай громче" | "громче" | "еще громче" | "звук громче" | "прибавь звук" | "прибавь громкость" => Some(("system_volume",json!({"action":"change","delta":10}))),
@@ -329,13 +882,14 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
             }
         }
     }
-    for p in ["напомни мне через ", "напомни через "] {
-        if let Some((secs, tail)) = s.strip_prefix(p).and_then(crate::reminders::parse_duration) {
-            let text = tail.strip_prefix("про ").or_else(|| tail.strip_prefix("о ")).unwrap_or(&tail).trim().to_string();
-            if !text.is_empty() && !text.contains(" и ") {
-                return Some(call("reminder_create", json!({"kind":"reminder","in_seconds":secs,"text":text})));
-            }
+    for p in ["скопируй в буфер фразу ", "скопируй в буфер обмена фразу ", "скопируй фразу "] {
+        if let Some(text) = s.strip_prefix(p).map(str::trim).filter(|t| !t.is_empty()) {
+            let text = original_clipboard_text(original, text).unwrap_or(text);
+            return Some(call("clipboard_write", json!({"text":text})));
         }
+    }
+    if matches!(s, "подожди одну секунду" | "подожди секунду") {
+        return Some(call("wait", json!({"seconds":1})));
     }
     if let Some(rest) = ["открой ", "зайди на ", "зайди в ", "перейди на ", "открой сайт "].iter().find_map(|p| s.strip_prefix(p)) {
         if let Some(url) = site(rest.trim()).or_else(|| settings_page(rest.trim())) {
@@ -344,8 +898,10 @@ fn tool_command(s: &str, question: bool) -> Option<ToolCall> {
     }
     if let Some(app) = app_to_open(s) { return Some(call("app_launch", json!({"query": app}))); }
     for (prefix, tool) in [
-        ("поставь громкость на ","system_volume"), ("установи громкость ","system_volume"), ("громкость ","system_volume"),
-        ("поставь яркость на ","display_brightness"), ("установи яркость ","display_brightness"), ("яркость ","display_brightness"),
+        ("поставь громкость на ","system_volume"), ("установи громкость на ","system_volume"), ("установи громкость ","system_volume"),
+        ("сделай громкость ","system_volume"), ("громкость ","system_volume"),
+        ("поставь яркость экрана на ","display_brightness"), ("поставь яркость на ","display_brightness"),
+        ("установи яркость экрана на ","display_brightness"), ("установи яркость ","display_brightness"), ("яркость экрана ","display_brightness"), ("яркость ","display_brightness"),
     ] {
         if let Some(value) = s.strip_prefix(prefix) {
             let n = percent(value)?;
@@ -397,18 +953,10 @@ fn percent(s: &str) -> Option<u8> {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
         return s.parse::<u8>().ok().filter(|n| *n <= 100);
     }
-    let small = ["ноль","один","два","три","четыре","пять","шесть","семь","восемь","девять","десять","одиннадцать","двенадцать","тринадцать","четырнадцать","пятнадцать","шестнадцать","семнадцать","восемнадцать","девятнадцать"];
-    if let Some(n) = small.iter().position(|word| *word == s) { return Some(n as u8); }
-    if s == "сто" { return Some(100); }
-    let tens = ["двадцать","тридцать","сорок","пятьдесят","шестьдесят","семьдесят","восемьдесят","девяносто"];
-    for (i, word) in tens.iter().enumerate() {
-        let base = (i as u8 + 2) * 10;
-        if s == *word { return Some(base); }
-        if let Some(rest) = s.strip_prefix(word).and_then(|r| r.strip_prefix(' ')) {
-            return small[1..10].iter().position(|w| *w == rest).map(|n| base + n as u8 + 1);
-        }
+    if s == "сто" {
+        return Some(100);
     }
-    None
+    small_number(s).filter(|n| *n <= 100)
 }
 
 #[cfg(test)]
@@ -538,8 +1086,9 @@ mod tests {
             ("Джарвис, запусти секундомер", "stopwatch", json!({"action":"start"})),
             ("Стоп секундомер", "stopwatch", json!({"action":"pause"})),
             ("Сколько прошло?", "stopwatch", json!({"action":"status"})),
-            ("Сколько осталось?", "reminders_list", json!({})),
+            ("Сколько осталось?", "reminders_list", json!({"kind":"timer"})),
             ("Отмени таймер", "reminder_cancel", json!({})),
+            ("Отмени мой таймер", "reminder_cancel", json!({})),
             ("Фокус на 25 минут", "focus_session", json!({"action":"start","minutes":25})),
             ("Джарвис, фокус на сорок пять минут.", "focus_session", json!({"action":"start","minutes":45})),
             ("Стоп фокус", "focus_session", json!({"action":"cancel"})),
@@ -550,6 +1099,17 @@ mod tests {
             ("Состояние ПК", "system_diagnostics", json!({})),
             ("Яркость на максимум", "display_brightness", json!({"percent":100})),
             ("Открой перезагрузку", "growth", json!({"action":"reset"})),
+            ("Запомни, что я живу в Алматы", "memory_save", json!({"text":"Я живу в Алматы"})),
+            ("Сделай громкость тридцать процентов", "system_volume", json!({"action":"set","percent":30})),
+            ("Поставь яркость экрана на восемьдесят процентов", "display_brightness", json!({"percent":80})),
+            ("Выключи звук совсем", "system_volume", json!({"action":"mute"})),
+            ("Переключи на следующий трек", "media_control", json!({"action":"next"})),
+            ("Какие у меня напоминания?", "reminders_list", json!({})),
+            ("Какие вкладки открыты в браузере?", "browser_tabs", json!({})),
+            ("Насколько загружен компьютер?", "system_diagnostics", json!({})),
+            ("Что у меня в буфере обмена?", "clipboard_read", json!({})),
+            ("Скопируй в буфер фразу привет мир", "clipboard_write", json!({"text":"привет мир"})),
+            ("Подожди одну секунду", "wait", json!({"seconds":1})),
         ] {
             let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
             assert_eq!(call.name, tool);
@@ -566,6 +1126,187 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_memory_keeps_the_users_casing() {
+        for (text, fact) in [
+            ("Запомни, что я живу в Алматы", "Я живу в Алматы"),
+            ("Джарвис, запомни что я работаю в KazDream", "Я работаю в KazDream"),
+            ("Запомни, что мой брат живёт в Берлине, Джарвис", "Мой брат живёт в Берлине"),
+            ("Запомни, что моего кота зовут Джарвис", "Моего кота зовут Джарвис"),
+        ] {
+            let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
+            let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+            assert_eq!(args["text"], fact, "{text}");
+        }
+    }
+
+    #[test]
+    fn deterministic_clipboard_write_keeps_the_users_casing() {
+        for (text, copied) in [
+            ("Скопируй фразу Привет Мир", "Привет Мир"),
+            ("Джарвис, скопируй в буфер фразу Встреча в Office", "Встреча в Office"),
+            ("Скопируй фразу Привет!", "Привет!"),
+        ] {
+            let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
+            assert_eq!(call.name, "clipboard_write");
+            let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+            assert_eq!(args["text"], copied, "{text}");
+        }
+    }
+
+    #[test]
+    fn list_commands_answer_with_the_actual_short_lists() {
+        let windows = json!({"windows":[
+            {"title":"Настройки — JARVIS"},
+            {"title":"YouTube — Chrome"},
+            {"title":"YouTube — Chrome"}
+        ]});
+        assert_eq!(answer("windows_list", "{}", "Окон: 2", &windows), "Открыты: Настройки — JARVIS, YouTube — Chrome.");
+        let reminders = json!({"items":[
+            {"kind":"timer","text":"","due":"07.12 22:30","fired":false},
+            {"kind":"reminder","text":"позвонить маме","due":"08.12 08:00","fired":false}
+        ]});
+        assert_eq!(
+            answer("reminders_list", "{}", "Активных напоминаний: 2", &reminders),
+            "Напоминания: таймер в 07.12 22:30, позвонить маме в 08.12 08:00."
+        );
+        assert_eq!(
+            answer("reminders_list", "{}", "До конца таймера 5 минут.", &json!({"items":[{"kind":"timer","text":"","due":"07.12 22:30","fired":false}]})),
+            "До конца таймера 5 минут. Напоминания: таймер в 07.12 22:30."
+        );
+        assert_eq!(
+            answer("reminders_list", "{\"kind\":\"timer\"}", "До конца таймера 5 минут.", &json!({"items":[{"kind":"timer","text":"","due":"07.12 22:30","fired":false}]})),
+            "До конца таймера 5 минут."
+        );
+        let tabs = json!({"windows":[{"tabs":[
+            {"title":"YouTube — видео","selected":false},
+            {"title":"Почта — входящие","selected":true}
+        ]}]});
+        assert_eq!(answer("browser_tabs", "{}", "Вкладок: 2", &tabs), "Вкладки: «Почта — входящие», «YouTube — видео».");
+        let clipboard = json!({"untrusted_text":"Привет,\nмир", "files":[]});
+        assert_eq!(answer("clipboard_read", "{}", "В буфере текст (10 символов)", &clipboard), "В буфере: Привет, мир");
+        let files = json!({"untrusted_text":null,"files":["C:\\Users\\me\\report.pdf","/tmp/notes.txt"]});
+        assert_eq!(answer("clipboard_read", "{}", "В буфере файлов: 2", &files), "В буфере файлы: report.pdf, notes.txt.");
+    }
+
+    #[test]
+    fn offline_web_requests_are_conservative() {
+        for text in [
+            "Найди в интернете последние новости про искусственный интеллект",
+            "Какая завтра погода в Москве?",
+            "Погугли курс доллара",
+            "Найди онлайн последние данные",
+        ] {
+            assert!(offline_web_request(text), "{text}");
+        }
+        for text in [
+            "Найди PDF в загрузках за вчера",
+            "Открой сайт погоды",
+            "Открой онлайн кинотеатр",
+            "Переключи на вкладку с почтой",
+            "Какие вкладки открыты",
+            "Найди файл Новости.docx в документах",
+        ] {
+            assert!(!offline_web_request(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn common_schedule_shapes_are_deterministic() {
+        let Some(Fast::Call(call)) = command("Напомни завтра в восемь утра выпить воды") else { panic!("not matched") };
+        assert_eq!(call.name, "reminder_create");
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["kind"], "reminder");
+        assert_eq!(args["text"], "выпить воды");
+        let tomorrow = (Local::now().date_naive() + ChronoDuration::days(1)).format("%Y-%m-%d").to_string();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+
+        for (text, kind, days, hm) in [
+            ("Напоминай мне по будням в девять утра размяться", "weekdays", None, "09:00"),
+            ("Напоминай каждый день в 21:30 почитать книгу", "daily", None, "21:30"),
+            ("Напоминай по выходным в 11:00 позвонить маме", "weekly", Some(vec!["sat", "sun"]), "11:00"),
+        ] {
+            let Some(Fast::Call(call)) = command(text) else { panic!("not matched: {text}") };
+            let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+            assert_eq!(args["repeat"]["kind"], kind, "{text}");
+            assert_eq!(args["repeat"]["at"], hm, "{text}");
+            if let Some(days) = days {
+                assert_eq!(args["repeat"]["days"], json!(days), "{text}");
+            }
+        }
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в двадцать один позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 21:00"));
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в двадцать 03 позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 20:03"));
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в 8: 30 позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:30"));
+        assert_eq!(args["text"], "позвонить маме");
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в 8: 05 позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:05"));
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в восемь: две таблетки принять") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "две таблетки принять");
+
+        let Some(Fast::Call(call)) = command("Напомни завтра в восемь: 2 раза проверить почту") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "2 раза проверить почту");
+
+        let Some(Fast::Call(call)) = command("Напомни мне завтра утром в восемь, пожалуйста, выпить воды") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "выпить воды");
+
+        let Some(Fast::Call(call)) = command("Напомни завтра утром в восемь, две таблетки принять") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "две таблетки принять");
+
+        let Some(Fast::Call(call)) = command("Напомни мне, пожалуйста, через десять минут позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args, json!({"kind":"reminder","in_seconds":600,"text":"позвонить маме"}));
+
+        let Some(Fast::Call(call)) = command("Напомни через час про себя повторить текст") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["in_seconds"], 3600);
+        assert_eq!(args["text"], "про себя повторить текст");
+
+        let Some(Fast::Call(call)) = command("Напомни через десять минут отправить документы через секретаря") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["in_seconds"], 600);
+        assert_eq!(args["text"], "отправить документы через секретаря");
+
+        assert!(!has_second_delay("что поезд отправляется через час"));
+        assert!(has_second_delay("выйти и через двадцать минут позвонить маме"));
+        assert!(has_second_delay("выйти через двадцать минут позвонить маме"));
+
+        let Some(Fast::Call(call)) = command("Через полчаса закрой браузер") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args, json!({"kind":"action","in_seconds":1800,"text":"закрой браузер"}));
+    }
+
+    #[test]
+    fn ambiguous_or_incomplete_schedules_stay_with_the_model() {
+        for text in [
+            "Напомни завтра выпить воды",
+            "Напоминай по будням размяться",
+            "Напомни завтра в восемь утра",
+            "Через полчаса позвонить маме",
+        ] {
+            assert!(command(text).is_none(), "must go to model: {text}");
+        }
+    }
+
+    #[test]
     fn small_talk_is_recognised_for_the_face_and_left_to_the_model() {
         for text in ["Спасибо, Жервис.", "От души, брат.", "А Джарвис, как у тебя дела?", "Привет", "Джарвис, ты тут?"] {
             let emote = match command(text) { Some(Fast::SmallTalk(e)) => Some(e), _ => None };
@@ -576,11 +1317,16 @@ mod tests {
             }
         }
         assert!(matches!(command("Спасибо"), Some(Fast::SmallTalk("wink"))));
+        assert!(matches!(command("Привет, как дела?"), Some(Fast::SmallTalk("laugh"))));
+        assert!(matches!(command("Спасибо, ты молодец"), Some(Fast::SmallTalk("wink"))));
+        assert_eq!(small_talk_answer("Привет, как дела?", "laugh"), "У меня всё хорошо, я на месте.");
+        assert_eq!(small_talk_answer("Спасибо, ты молодец", "wink"), "Приятно слышать.");
+        assert_eq!(small_talk_answer("Добрый вечер", "laugh"), "Добрый вечер. Я на месте.");
     }
 
     #[test]
     fn ambiguous_negated_or_compound_requests_always_go_to_model() {
-        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь"] {
+        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь", "напомни через десять минут выйти и через двадцать минут позвонить маме", "напомни через десять минут выйти, через двадцать минут позвонить маме", "напомни завтра в 8: 2 раза проверить почту", "напомни через час и позвонить маме", "напомни через час и 2 раза проверить почту"] {
             assert!(command(text).is_none(), "must go to model: {text}");
         }
     }

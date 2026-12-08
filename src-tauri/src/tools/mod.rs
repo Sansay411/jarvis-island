@@ -165,6 +165,99 @@ pub struct ToolMeta {
     pub parallel_safe: bool,
 }
 
+/// Curated local/offline tool set for JARVIS-managed small models. It keeps
+/// desktop control, files, reminders, memory and existing browser tabs while
+/// leaving cloud search, coding agents, MCP setup and other heavyweight
+/// specialist tools to the online/full agent.
+pub const COMPACT_OFFLINE_TOOLS: &[&str] = &[
+    "system_volume",
+    "app_volume",
+    "display_brightness",
+    "media_control",
+    "speak_aloud",
+    "bluetooth_battery",
+    "context_snapshot",
+    "wait",
+    "apps_find",
+    "app_launch",
+    "windows_list",
+    "window_action",
+    "open_target",
+    "files_search",
+    "file_read",
+    "clipboard_read",
+    "clipboard_write",
+    "memory_save",
+    "memory_forget",
+    "reminder_create",
+    "reminders_list",
+    "reminder_cancel",
+    "reminder_skip",
+    "stopwatch",
+    "window_layout",
+    "system_diagnostics",
+    "selection_grab",
+    "browser_tabs",
+    "browser_switch_tab",
+    "browser_close_tab",
+    "browser_read_page",
+];
+
+fn strip_schema_meta(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.remove("description");
+            map.remove("default");
+            map.remove("examples");
+            for value in map.values_mut() {
+                strip_schema_meta(value);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                strip_schema_meta(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Small offline models pay for every schema token at the start of a turn.
+/// Keep the wire schema and the facts they need, but replace the long
+/// teaching prose of the full desktop agent with compact operational text.
+pub fn compact_offline_spec(spec: &mut ToolSpec) {
+    spec.description = match spec.name.as_str() {
+        "reminder_create" => "Create a timer, reminder or scheduled action for later; never perform it now.".into(),
+        "memory_save" => "Save one lasting fact about the user in Russian. Never save secrets or passing moods.".into(),
+        "window_layout" => "Save or restore window positions, tile windows or clean the workspace. action required.".into(),
+        "window_action" => "Focus/close/snap/move window by hwnd/query; action=previous switches back.".into(),
+        "files_search" => "Find files by words, extensions, folders and modification time. Returns metadata only.".into(),
+        "system_volume" => "Read, set, change or mute the master output volume; returns the verified level.".into(),
+        "app_launch" => "Open an installed app by query or exact id from apps_find; focuses it if running.".into(),
+        "display_brightness" => "Read or set display brightness percent. Omit percent to read.".into(),
+        "open_target" => "Open a URL, folder, document or Windows settings page.".into(),
+        "context_snapshot" => "Read the current foreground window, open windows and lightweight desktop context.".into(),
+        "selection_grab" => "Read the currently selected text or UI selection when the user refers to it.".into(),
+        "browser_read_page" => "Read text from an already open browser tab; this is not web search.".into(),
+        "apps_find" => "Find installed applications by name words before launching when the exact name is uncertain.".into(),
+        "file_read" => "Read a small text file or an excerpt from a known path.".into(),
+        "system_diagnostics" => "Read CPU, memory, disk, battery and heavy processes.".into(),
+        "reminders_list" => "List active timers, reminders and actions. Optional kind: timer, reminder or action.".into(),
+        "reminder_cancel" => "Cancel by id from reminders_list; without id cancel the running timer that ends first.".into(),
+        "reminder_skip" => "Skip only the next occurrence of a repeating reminder by id, keeping the series.".into(),
+        "speak_aloud" => "Read the supplied text aloud with the configured voice.".into(),
+        _ => spec.description.clone(),
+    };
+    strip_schema_meta(&mut spec.parameters);
+    if spec.name == "speak_aloud" {
+        // Offline speech must use the configured local voice; an optional
+        // cloud voice id would silently turn a local reply into a network call.
+        if let Some(props) = spec.parameters.get_mut("properties").and_then(Value::as_object_mut) {
+            props.remove("voice");
+        }
+    }
+}
+
 /// Every built-in tool, in registration order.
 fn builtin_tools() -> Vec<Tool> {
     system::tools()
@@ -258,6 +351,39 @@ pub fn object(props: Value, required: &[&str]) -> Value {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn compact_offline_tools_exist_in_the_registry() {
+        let registered: BTreeSet<&str> = builtin_tools().into_iter().map(|t| t.name).collect();
+        let missing: Vec<&&str> = COMPACT_OFFLINE_TOOLS.iter().filter(|name| !registered.contains(*name)).collect();
+        assert!(missing.is_empty(), "compact offline tools missing from registry: {missing:?}");
+    }
+
+    #[test]
+    fn compact_specs_keep_required_schema_but_drop_teaching_prose() {
+        let mut specs = builtin_specs();
+        let original = specs.iter().find(|s| s.name == "reminder_create").unwrap().clone();
+        let mut compact = original.clone();
+        compact_offline_spec(&mut compact);
+        assert!(serde_json::to_string(&compact).unwrap().len() < serde_json::to_string(&original).unwrap().len());
+        assert_eq!(compact.parameters["required"], json!(["kind"]));
+        assert!(compact.parameters["properties"]["repeat"]["properties"]["days"].is_object());
+        assert!(compact.parameters["properties"]["repeat"]["properties"]["days"].get("description").is_none());
+        let mut speak = specs.iter().find(|s| s.name == "speak_aloud").unwrap().clone();
+        compact_offline_spec(&mut speak);
+        assert!(speak.parameters["properties"].get("voice").is_none());
+        // Ollama's Qwen XML parser can emit malformed markup for the optional
+        // enum in reminders_list; the backend validates the filter instead.
+        let reminders = specs.iter().find(|s| s.name == "reminders_list").unwrap();
+        assert!(reminders.parameters["properties"]["kind"].get("enum").is_none());
+        let mut compact_reminders = reminders.clone();
+        compact_offline_spec(&mut compact_reminders);
+        assert!(compact_reminders.description.contains("timer, reminder or action"));
+        assert!(!specs.is_empty());
+        for spec in &mut specs {
+            compact_offline_spec(spec);
+        }
+    }
 
     /// `src/store/toolNames.json` lists the built-in tools for the eyes'
     /// activity mapping (`activityOf`, checked by `emote.test.ts`). A new
