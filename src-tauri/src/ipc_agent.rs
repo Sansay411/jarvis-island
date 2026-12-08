@@ -133,6 +133,13 @@ pub async fn settings_save(app: AppHandle, state: State<'_, AppState>, settings:
     platform::blocking(move || save_settings(app, &store, settings)).await
 }
 
+fn voice_refresh_needed(old: &Settings, settings: &Settings) -> bool {
+    serde_json::to_value(&old.voice).ok() != serde_json::to_value(&settings.voice).ok()
+        || old.persona.address != settings.persona.address
+        || crate::store::settings::is_compact_offline_model(&old.provider.model)
+            != crate::store::settings::is_compact_offline_model(&settings.provider.model)
+}
+
 fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings) -> AppResult<()> {
     static SETTINGS_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
     let _edit = SETTINGS_EDIT.lock();
@@ -155,8 +162,7 @@ fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings
     if settings.clipboard.max_items < old.clipboard.max_items || settings.clipboard.keep_days < old.clipboard.keep_days {
         app.state::<Arc<crate::clips::Clips>>().prune_now();
     }
-    let voice_changed = serde_json::to_value(&old.voice).ok() != serde_json::to_value(&settings.voice).ok()
-        || old.persona.address != settings.persona.address;
+    let voice_changed = voice_refresh_needed(&old, &settings);
     let _ = app.emit("settings:changed", ());
     if voice_changed {
         app.state::<Arc<crate::voice::VoiceManager>>().apply_settings();
@@ -949,6 +955,20 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_mode_switch_refreshes_voice_even_when_voice_settings_are_unchanged() {
+        let mut offline = Settings::default();
+        offline.provider.model = "jarvis-qwen3.5:2b".into();
+        let mut online = offline.clone();
+        online.provider.model = "deepseek-flash".into();
+        assert!(voice_refresh_needed(&offline, &online));
+        assert!(voice_refresh_needed(&online, &offline));
+
+        let mut other_offline = offline.clone();
+        other_offline.provider.model = "jarvis-qwen3.5:0.8b".into();
+        assert!(!voice_refresh_needed(&offline, &other_offline));
+    }
 
     #[test]
     fn provider_probe_accepts_a_token_limited_reasoning_reply_but_not_an_empty_stop() {
