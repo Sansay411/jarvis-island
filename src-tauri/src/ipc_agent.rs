@@ -355,6 +355,13 @@ fn emit_pull(app: &AppHandle, model: &str, status: impl Into<String>, done: u64,
     );
 }
 
+async fn ensure_ollama_running_cancellable(root: &str, cancel: &CancellationToken) -> AppResult<()> {
+    tokio::select! {
+        _ = cancel.cancelled() => Err(AppError::Cancelled),
+        _ = ai::probe::ensure_ollama_running(root) => Ok(()),
+    }
+}
+
 fn pull_line_value(line: &[u8]) -> Option<Value> {
     let line = std::str::from_utf8(line).ok()?.trim();
     if line.is_empty() {
@@ -385,7 +392,6 @@ pub async fn ollama_pull(app: AppHandle, base_url: String, model: String) -> App
     if !crate::ai::is_local_url(&root) {
         return Err(AppError::invalid("Скачивание доступно только на локальном сервере Ollama"));
     }
-    ai::probe::ensure_ollama_running(&root).await;
     let cancel = {
         let mut current = OLLAMA_PULL.lock();
         if current.is_some() {
@@ -397,6 +403,11 @@ pub async fn ollama_pull(app: AppHandle, base_url: String, model: String) -> App
     };
 
     emit_pull(&app, &model, "Подключаюсь…", 0, 0, "downloading", None);
+    if ensure_ollama_running_cancellable(&root, &cancel).await.is_err() {
+        emit_pull(&app, &model, "Отменено", 0, 0, "cancelled", None);
+        *OLLAMA_PULL.lock() = None;
+        return Err(AppError::Cancelled);
+    }
     let result = pull_ollama_model(&app, &root, &model, &model, cancel.clone(), true).await;
     *OLLAMA_PULL.lock() = None;
     result
@@ -462,7 +473,6 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
     if !crate::ai::is_local_url(&root) {
         return Err(AppError::invalid("Скачивание доступно только на локальном сервере Ollama"));
     }
-    ai::probe::ensure_ollama_running(&root).await;
     let cancel = {
         let mut current = OLLAMA_PULL.lock();
         if current.is_some() {
@@ -474,6 +484,11 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
     };
 
     emit_pull(&app, &target, "Подключаюсь…", 0, 0, "downloading", None);
+    if ensure_ollama_running_cancellable(&root, &cancel).await.is_err() {
+        emit_pull(&app, &target, "Отменено", 0, 0, "cancelled", None);
+        *OLLAMA_PULL.lock() = None;
+        return Err(AppError::Cancelled);
+    }
     let result = async {
         // Reuse an already prepared JARVIS model instead of overwriting it:
         // deleting a model that existed before this command would destroy user data.
@@ -969,6 +984,16 @@ mod tests {
     fn memory_normalization_deduplicates_yo_and_punctuation() {
         assert_eq!(norm_memory("Пользователь — студент, изучает Rust!"), norm_memory("пользователь студент изучает rust"));
         assert_eq!(norm_memory("Учёба и режим"), norm_memory("учеба и режим"));
+    }
+
+    #[tokio::test]
+    async fn ollama_startup_wait_honours_an_already_cancelled_download() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let started = Instant::now();
+        let result = ensure_ollama_running_cancellable("http://127.0.0.1:9", &cancel).await;
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
