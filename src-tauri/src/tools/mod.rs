@@ -227,13 +227,13 @@ fn strip_schema_meta(v: &mut Value) {
 /// teaching prose of the full desktop agent with compact operational text.
 pub fn compact_offline_spec(spec: &mut ToolSpec) {
     spec.description = match spec.name.as_str() {
-        "reminder_create" => "Create a timer, reminder or scheduled action. Use in_seconds, at_local or repeat {kind,at,days,every_minutes}; never do it now.".into(),
-        "memory_save" => "Save one lasting fact about the user as a short Russian sentence. Never save secrets or passing moods.".into(),
-        "window_layout" => "Save or restore window positions, tile two windows side by side, or clean the workspace. action is required.".into(),
-        "window_action" => "Focus, minimize, maximize, restore, close, snap or move a window by hwnd or query. action=previous switches back.".into(),
-        "files_search" => "Find files by name words, extensions, folders and modification time in the user's folders. Returns metadata only.".into(),
+        "reminder_create" => "Create a timer, reminder or scheduled action for later; never perform it now.".into(),
+        "memory_save" => "Save one lasting fact about the user in Russian. Never save secrets or passing moods.".into(),
+        "window_layout" => "Save or restore window positions, tile windows or clean the workspace. action required.".into(),
+        "window_action" => "Focus/close/snap/move window by hwnd/query; action=previous switches back.".into(),
+        "files_search" => "Find files by words, extensions, folders and modification time. Returns metadata only.".into(),
         "system_volume" => "Read, set, change or mute the master output volume; returns the verified level.".into(),
-        "app_launch" => "Open an installed application by query or exact id from apps_find; focuses it if already running.".into(),
+        "app_launch" => "Open an installed app by query or exact id from apps_find; focuses it if running.".into(),
         "display_brightness" => "Read or set display brightness percent. Omit percent to read.".into(),
         "open_target" => "Open a URL, folder, document or Windows settings page.".into(),
         "context_snapshot" => "Read the current foreground window, open windows and lightweight desktop context.".into(),
@@ -242,6 +242,9 @@ pub fn compact_offline_spec(spec: &mut ToolSpec) {
         "apps_find" => "Find installed applications by name words before launching when the exact name is uncertain.".into(),
         "file_read" => "Read a small text file or an excerpt from a known path.".into(),
         "system_diagnostics" => "Read CPU, memory, disk, battery and heavy processes.".into(),
+        "reminders_list" => "List active timers, reminders and scheduled actions with id, text, due time and repeat rule.".into(),
+        "reminder_cancel" => "Cancel by id from reminders_list; without id cancel the running timer that ends first.".into(),
+        "reminder_skip" => "Skip only the next occurrence of a repeating reminder by id, keeping the series.".into(),
         "speak_aloud" => "Read the supplied text aloud with the configured voice.".into(),
         _ => spec.description.clone(),
     };
