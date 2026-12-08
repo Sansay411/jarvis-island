@@ -586,6 +586,15 @@ fn adjust_hour(mut hour: u8, daytime: Option<&str>) -> u8 {
     hour
 }
 
+/// Whether a reminder text contains a second coordinated delay («выйти и
+/// через двадцать минут позвонить»). A bare «через» inside the fact itself
+/// («поезд отправляется через час») is not another reminder.
+fn has_second_delay(text: &str) -> bool {
+    [" и через ", " а через "].iter().any(|separator| {
+        text.find(separator).is_some_and(|pos| crate::reminders::parse_duration(&text[pos + separator.len()..]).is_some())
+    })
+}
+
 /// Exact common schedules that tiny offline models reliably mangle. Only a
 /// narrow whole-utterance grammar is matched; everything else stays with the LLM.
 fn scheduled_reminder(s: &str) -> Option<ToolCall> {
@@ -597,10 +606,7 @@ fn scheduled_reminder(s: &str) -> Option<ToolCall> {
             let text = text.trim();
             // Two delays in one utterance need two tool calls. The fast path
             // can create only one, so leave the whole compound request to the model.
-            let another_delay = text
-                .split(" через ")
-                .skip(1)
-                .any(|part| crate::reminders::parse_duration(part).is_some());
+            let another_delay = has_second_delay(text);
             if text.is_empty() || another_delay {
                 return None;
             }
@@ -1228,6 +1234,9 @@ mod tests {
         let Some(Fast::Call(call)) = command("Напомни мне, пожалуйста, через десять минут позвонить маме") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args, json!({"kind":"reminder","in_seconds":600,"text":"позвонить маме"}));
+
+        assert!(!has_second_delay("что поезд отправляется через час"));
+        assert!(has_second_delay("выйти и через двадцать минут позвонить маме"));
 
         let Some(Fast::Call(call)) = command("Через полчаса закрой браузер") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
