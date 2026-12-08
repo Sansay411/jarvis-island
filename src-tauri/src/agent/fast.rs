@@ -544,6 +544,12 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
         }
     }
 
+    hour = adjust_hour(hour, daytime);
+    let consumed = words.get(idx.saturating_sub(1))?.2;
+    Some((format!("{hour:02}:{minute:02}"), consumed))
+}
+
+fn adjust_hour(mut hour: u8, daytime: Option<&str>) -> u8 {
     match daytime {
         Some("morning") if hour == 12 => hour = 0,
         Some("day") | Some("evening") if hour < 12 => hour += 12,
@@ -551,8 +557,7 @@ fn time_prefix(s: &str) -> Option<(String, usize)> {
         Some("night") if (7..12).contains(&hour) => hour += 12,
         _ => {}
     }
-    let consumed = words.get(idx.saturating_sub(1))?.2;
-    Some((format!("{hour:02}:{minute:02}"), consumed))
+    hour
 }
 
 /// Exact common schedules that tiny offline models reliably mangle. Only a
@@ -561,17 +566,40 @@ fn scheduled_reminder(s: &str) -> Option<ToolCall> {
     for lead in ["напомни ", "напоминай "] {
         let Some(mut rest) = s.strip_prefix(lead) else { continue };
         rest = rest.strip_prefix("мне ").unwrap_or(rest).trim_start();
-        if let Some(rest) = rest.strip_prefix("завтра в ") {
-            let (hm, used) = time_prefix(rest)?;
-            let text = rest[used..].trim();
+        if let Some(rest) = rest.strip_prefix("через ") {
+            let (secs, text) = crate::reminders::parse_duration(rest)?;
+            let text = text.trim();
             if text.is_empty() {
                 return None;
             }
-            let date = Local::now().date_naive() + ChronoDuration::days(1);
-            return Some(call(
-                "reminder_create",
-                json!({"kind":"reminder","at_local":format!("{} {hm}", date.format("%Y-%m-%d")),"text":text}),
-            ));
+            return Some(call("reminder_create", json!({"kind":"reminder","in_seconds":secs,"text":text})));
+        }
+        for (prefix, daytime) in [
+            ("завтра в ", None),
+            ("завтра утром в ", Some("morning")),
+            ("завтра днём в ", Some("day")),
+            ("завтра днем в ", Some("day")),
+            ("завтра вечером в ", Some("evening")),
+            ("завтра ночью в ", Some("night")),
+        ] {
+            if let Some(rest) = rest.strip_prefix(prefix) {
+                let (hm, used) = time_prefix(rest)?;
+                let text = rest[used..].trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let hm = if let Some(daytime) = daytime {
+                    let (h, m) = hm.split_once(':')?;
+                    format!("{:02}:{}", adjust_hour(h.parse::<u8>().ok()?, Some(daytime)), m)
+                } else {
+                    hm
+                };
+                let date = Local::now().date_naive() + ChronoDuration::days(1);
+                return Some(call(
+                    "reminder_create",
+                    json!({"kind":"reminder","at_local":format!("{} {hm}", date.format("%Y-%m-%d")),"text":text}),
+                ));
+            }
         }
         for (prefix, repeat) in [
             ("по будням в ", json!({"kind":"weekdays"})),
@@ -716,7 +744,7 @@ fn tool_command(s: &str, question: bool, original: &str) -> Option<ToolCall> {
         "круг" | "отметь круг" | "новый круг" | "отсечка" => Some(("stopwatch", json!({"action":"lap"}))),
         "сколько прошло" | "сколько на секундомере" | "сколько времени прошло" => Some(("stopwatch", json!({"action":"status"}))),
         "сколько осталось" | "сколько осталось на таймере" | "сколько до конца таймера" | "сколько еще осталось" => Some(("reminders_list", json!({}))),
-        "отмени таймер" | "выключи таймер" | "останови таймер" | "сбрось таймер" | "убери таймер" => Some(("reminder_cancel", json!({}))),
+        "отмени таймер" | "отмени мой таймер" | "выключи таймер" | "останови таймер" | "сбрось таймер" | "убери таймер" => Some(("reminder_cancel", json!({}))),
         "стоп фокус" | "останови фокус" | "выключи фокус" | "отмени фокус" | "сбрось фокус" => Some(("focus_session", json!({"action":"cancel"}))),
         "пауза фокуса" | "фокус на паузу" | "поставь фокус на паузу" | "приостанови фокус" => Some(("focus_session", json!({"action":"pause"}))),
         "продолжи фокус" | "возобнови фокус" | "сними фокус с паузы" => Some(("focus_session", json!({"action":"resume"}))),
@@ -996,6 +1024,7 @@ mod tests {
             ("Сколько прошло?", "stopwatch", json!({"action":"status"})),
             ("Сколько осталось?", "reminders_list", json!({})),
             ("Отмени таймер", "reminder_cancel", json!({})),
+            ("Отмени мой таймер", "reminder_cancel", json!({})),
             ("Фокус на 25 минут", "focus_session", json!({"action":"start","minutes":25})),
             ("Джарвис, фокус на сорок пять минут.", "focus_session", json!({"action":"start","minutes":45})),
             ("Стоп фокус", "focus_session", json!({"action":"cancel"})),
@@ -1140,6 +1169,15 @@ mod tests {
         let Some(Fast::Call(call)) = command("Напомни завтра в двадцать один позвонить маме") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
         assert_eq!(args["at_local"], format!("{tomorrow} 21:00"));
+
+        let Some(Fast::Call(call)) = command("Напомни мне завтра утром в восемь, пожалуйста, выпить воды") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args["at_local"], format!("{tomorrow} 08:00"));
+        assert_eq!(args["text"], "выпить воды");
+
+        let Some(Fast::Call(call)) = command("Напомни мне, пожалуйста, через десять минут позвонить маме") else { panic!("not matched") };
+        let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
+        assert_eq!(args, json!({"kind":"reminder","in_seconds":600,"text":"позвонить маме"}));
 
         let Some(Fast::Call(call)) = command("Через полчаса закрой браузер") else { panic!("not matched") };
         let args = serde_json::from_str::<Value>(&call.arguments).unwrap();
