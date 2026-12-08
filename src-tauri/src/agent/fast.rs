@@ -577,7 +577,13 @@ fn scheduled_reminder(s: &str) -> Option<ToolCall> {
         if let Some(rest) = rest.strip_prefix("через ") {
             let (secs, text) = crate::reminders::parse_duration(rest)?;
             let text = text.trim();
-            if text.is_empty() {
+            // Two delays in one utterance need two tool calls. The fast path
+            // can create only one, so leave the whole compound request to the model.
+            let another_delay = text
+                .split(" через ")
+                .skip(1)
+                .any(|part| crate::reminders::parse_duration(part).is_some());
+            if text.is_empty() || another_delay {
                 return None;
             }
             return Some(call("reminder_create", json!({"kind":"reminder","in_seconds":secs,"text":text})));
@@ -1229,7 +1235,7 @@ mod tests {
 
     #[test]
     fn ambiguous_negated_or_compound_requests_always_go_to_model() {
-        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь"] {
+        for text in ["не выключай звук", "как выключить звук?", "пауза и открой браузер", "громкость 30 и яркость 40", "громкость 150", "громкость -5", "скажи: выключи звук", "открой калькулятор и посчитай 2+2", "яркость 60?", "выключи звук?", "громкость 30, пожалуйста, и открой почту", "открой последний файл", "открой папку загрузки", "открой сайт ютуб", "открой хром и найди погоду", "открой мне это", "спасибо, а теперь открой почту", "открой ютуб и включи музыку", "громче на 200", "открой настройки чего-нибудь", "напомни через десять минут выйти и через двадцать минут позвонить маме"] {
             assert!(command(text).is_none(), "must go to model: {text}");
         }
     }
