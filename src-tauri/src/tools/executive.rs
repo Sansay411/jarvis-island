@@ -865,7 +865,13 @@ async fn speak_aloud(ctx: ToolCtx, args: Value) -> AppResult<ToolOutput> {
     if clean.is_empty() {
         return Err(AppError::invalid("Текст для озвучивания не может быть пустым"));
     }
-    hub::request_tts(&ctx.app, &clean, a.voice, a.rate, a.interrupt);
+    // Compact offline mode must stay local even if a malformed/recovered
+    // model still emits the optional cloud voice argument.
+    let compact_offline = crate::store::settings::is_compact_offline_model(
+        &ctx.app.state::<crate::state::AppState>().store.settings().provider.model,
+    );
+    let voice = if compact_offline { None } else { a.voice };
+    hub::request_tts(&ctx.app, &clean, voice, a.rate, a.interrupt);
     let preview: String = if clean.chars().count() > 64 {
         format!("{}…", clean.chars().take(64).collect::<String>())
     } else {

@@ -612,13 +612,11 @@ impl VoiceManager {
         interrupt: bool,
     ) -> AppResult<TtsSpeakOutcome> {
         let settings = self.app.state::<AppState>().store.settings();
+        let compact_offline = crate::store::settings::is_compact_offline_model(&settings.provider.model);
         let effective_voice = voice
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| {
-                let sv = settings.voice.tts_voice.trim();
-                if sv.is_empty() { tts::default_voice() } else { sv.to_string() }
-            });
+            .unwrap_or_else(|| tts::voice_for_model(&settings.voice.tts_voice, compact_offline));
         let effective_rate = rate.unwrap_or(settings.voice.tts_rate).clamp(0.5, 2.0);
         let output_dev = settings.voice.output_device.clone();
 
@@ -1022,7 +1020,10 @@ impl VoiceManager {
 
     /// `dormant`: wait for the name instead of starting a conversation.
     pub fn start(self: &Arc<Self>, dormant: bool) -> AppResult<()> {
-        let settings = self.app.state::<AppState>().store.settings();
+        let mut settings = self.app.state::<AppState>().store.settings();
+        if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+            settings.voice.tts_voice = tts::voice_for_model(&settings.voice.tts_voice, true);
+        }
         if !settings.voice.enabled {
             return Err(AppError::invalid("Голосовой режим выключен в настройках"));
         }

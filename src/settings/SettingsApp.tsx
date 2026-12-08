@@ -205,6 +205,7 @@ type Tone = "ok" | "error" | "info";
 const OFFLINE_MODEL_NEEDS_PACK = "Офлайн-модель выбрана. Скачайте голосовой пакет выше и нажмите «Сохранить».";
 const OFFLINE_MODEL_PACK_READY = "Голосовой пакет готов. Нажмите «Сохранить» внизу.";
 const CLOUD_TTS_ID = /^(edge|yandex|eleven|azure|gemini):/;
+const LOCAL_TTS_ID = /^(supertonic-|piper-|windows:|sapi:)/;
 
 const FALLBACK_SETTINGS_VIEW: SettingsView = {
   settings: {
@@ -1357,6 +1358,7 @@ export default function SettingsApp({
   const useOfflineModel = useCallback(
     (model: string) => {
       const supertonicVoice = ttsVoices.find((voice) => voice.id.startsWith("supertonic-3:"))?.id;
+      const localVoice = supertonicVoice ?? ttsVoices.find((voice) => LOCAL_TTS_ID.test(voice.id))?.id;
       set((current) => ({
         ...current,
         provider: { ...current.provider, preset: "ollama", baseUrl: "", model },
@@ -1364,7 +1366,7 @@ export default function SettingsApp({
           ...current.voice,
           engine: "local",
           cloudStt: false,
-          ttsVoice: supertonicVoice ?? current.voice.ttsVoice,
+          ttsVoice: localVoice ?? current.voice.ttsVoice,
         },
       }));
       notify(

@@ -440,6 +440,29 @@ pub fn voices() -> AppResult<Vec<TtsVoice>> {
     Ok(out)
 }
 
+/// True for voices whose synthesis sends the text to a network service.
+/// Edge is keyless, but it is still cloud synthesis rather than offline speech.
+pub fn is_cloud_voice(voice: &str) -> bool {
+    [
+        super::edge::PREFIX,
+        super::yandex::PREFIX,
+        super::gemini_tts::PREFIX,
+        super::elevenlabs::PREFIX,
+        super::azure::PREFIX,
+    ]
+    .iter()
+    .any(|prefix| voice.starts_with(prefix))
+}
+
+/// Effective synthesis voice for a model mode. Compact offline mode must not
+/// send assistant text to a cloud voice merely because that voice was selected
+/// for online use; without a local neural voice it falls back to the platform
+/// voice or fails honestly instead of using the network.
+pub fn voice_for_model(configured: &str, compact_offline: bool) -> String {
+    let chosen = if configured.trim().is_empty() { default_voice() } else { configured.trim().to_string() };
+    if compact_offline && is_cloud_voice(&chosen) { local_voice() } else { chosen }
+}
+
 /// Default voice when user hasn't picked one: ElevenLabs or Azure if explicitly
 /// configured with keys, otherwise free built-in `edge:ru-RU-DmitryNeural`!
 pub fn default_voice() -> String {
@@ -909,6 +932,19 @@ mod tests {
         assert_eq!(cache.get("edge:ru-RU-DmitryNeural", 1.0f32.to_bits(), "phrase-0"), Some(vec![0]));
         assert_eq!(cache.get("edge:ru-RU-DmitryNeural", 1.0f32.to_bits(), "phrase-1"), None);
         assert_eq!(cache.get("edge:ru-RU-DmitryNeural", 1.0f32.to_bits(), "phrase-64"), Some(vec![64]));
+    }
+
+    #[test]
+    fn compact_offline_never_resolves_assistant_speech_to_a_cloud_voice() {
+        for cloud in ["edge:ru-RU-DmitryNeural", "yandex:alena", "gemini:Charon", "eleven:voice", "azure:ru-RU-DmitryNeural"] {
+            assert!(is_cloud_voice(cloud));
+            assert_eq!(voice_for_model(cloud, true), local_voice());
+            assert_eq!(voice_for_model(cloud, false), cloud);
+        }
+        assert_eq!(voice_for_model("", true), local_voice());
+        assert_eq!(voice_for_model("supertonic-3:6", true), "supertonic-3:6");
+        assert!(!is_cloud_voice("supertonic-3:6"));
+        assert!(!is_cloud_voice("piper-ru-ruslan"));
     }
 
     #[test]

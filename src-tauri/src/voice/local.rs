@@ -769,6 +769,10 @@ impl VoiceManager {
         let mut vad = Vad::new(&silero.path())?;
         let store = &self.app.state::<crate::state::AppState>().store;
         let mut settings = store.settings();
+        let mut cfg = cfg;
+        if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+            cfg.tts_voice = super::tts::voice_for_model(&cfg.tts_voice, true);
+        }
         if fallback.is_some() {
             crate::ai::use_auto_provider(&mut settings);
         }
@@ -1519,7 +1523,9 @@ impl VoiceManager {
                             pl.address_vy = s.persona.address == "vy";
                             let speech = self.speech.clone();
                             let live_sp = live_speaker.clone();
-                            let (v_id, v_rate) = (s.voice.tts_voice, s.voice.tts_rate);
+                            let compact_offline = crate::store::settings::is_compact_offline_model(&s.provider.model);
+                            let v_id = super::tts::voice_for_model(&s.voice.tts_voice, compact_offline);
+                            let v_rate = s.voice.tts_rate;
                             tokio::task::spawn_blocking(move || {
                                 if let Ok(sp) = speech.get(&v_id, v_rate) {
                                     *live_sp.lock() = sp;
