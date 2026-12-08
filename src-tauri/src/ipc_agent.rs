@@ -357,6 +357,7 @@ fn emit_pull(app: &AppHandle, model: &str, status: impl Into<String>, done: u64,
 
 async fn ensure_ollama_running_cancellable(root: &str, cancel: &CancellationToken) -> AppResult<()> {
     tokio::select! {
+        biased;
         _ = cancel.cancelled() => Err(AppError::Cancelled),
         _ = ai::probe::ensure_ollama_running(root) => Ok(()),
     }
