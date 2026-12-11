@@ -147,14 +147,24 @@ fn live_voice_restart_needed(old: &Settings, settings: &Settings) -> bool {
         && (old.voice.live_model != settings.voice.live_model || old.voice.live_voice != settings.voice.live_voice)
 }
 
+fn validate_settings_for_save(settings: &Settings) -> AppResult<()> {
+    if settings.local_mode() {
+        if !ai::is_loopback_url(&settings.provider.effective_base_url()) {
+            return Err(AppError::invalid("Для локального режима укажите адрес модели на этом компьютере"));
+        }
+        if settings.provider.model.trim().is_empty() {
+            return Err(AppError::invalid("Выберите модель для ответов в разделе «Режим работы»"));
+        }
+    }
+    Ok(())
+}
+
 fn save_settings(app: AppHandle, store: &crate::store::Store, mut settings: Settings) -> AppResult<()> {
     static SETTINGS_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
     let _edit = SETTINGS_EDIT.lock();
     let old = store.settings();
     settings.apply_mode();
-    if settings.local_mode() && !ai::is_loopback_url(&settings.provider.effective_base_url()) {
-        return Err(AppError::invalid("Для локального режима укажите адрес модели на этом компьютере"));
-    }
+    validate_settings_for_save(&settings)?;
     if old.launch_at_startup != settings.launch_at_startup {
         crate::sync_autostart(&app, settings.launch_at_startup)
             .map_err(|e| AppError::platform(format!("Автозапуск: {e}")))?;
@@ -972,6 +982,20 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_local_settings_requires_a_model() {
+        let mut settings = Settings::default();
+        settings.provider.mode = "local".into();
+        settings.provider.preset = "ollama".into();
+        for model in ["", "   "] {
+            settings.provider.model = model.into();
+            let error = validate_settings_for_save(&settings).unwrap_err();
+            assert_eq!(error.to_string(), "Выберите модель для ответов в разделе «Режим работы»");
+        }
+        settings.provider.model = "qwen:7b".into();
+        assert!(validate_settings_for_save(&settings).is_ok());
+    }
 
     #[test]
     fn live_voice_selection_needs_another_session_but_chat_voice_does_not() {
