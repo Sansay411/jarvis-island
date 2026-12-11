@@ -381,6 +381,7 @@ async fn cancel_prepare(app: &AppHandle, root: &str, target: &str) -> AppError {
     emit_pull(app, target, "Отменено", 0, 0, "cancelled", None);
     let _ = ai::openai::http_client()
         .delete(format!("{root}/api/delete"))
+        .timeout(Duration::from_secs(5))
         .json(&json!({ "model": target }))
         .send()
         .await;
@@ -501,6 +502,7 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
         // deleting a model that existed before this command would destroy user data.
         let existing = ai::openai::http_client()
             .post(format!("{root}/api/show"))
+            .timeout(Duration::from_secs(10))
             .json(&json!({ "model": target }))
             .send()
             .await;
@@ -523,6 +525,7 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
                     // recreate: its weights remain shared with the base model.
                     let _ = ai::openai::http_client()
                         .delete(format!("{root}/api/delete"))
+                        .timeout(Duration::from_secs(5))
                         .json(&json!({ "model": target }))
                         .send()
                         .await;
@@ -536,6 +539,7 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
         emit_pull(&app, &target, "Настраиваю контекст…", 0, 0, "downloading", None);
         let create = ai::openai::http_client()
             .post(format!("{root}/api/create"))
+            .timeout(Duration::from_secs(120))
             .json(&json!({
                 "model": target,
                 "from": model,
@@ -569,6 +573,7 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
         if let Some(detail) = check_error {
             let _ = ai::openai::http_client()
                 .delete(format!("{root}/api/delete"))
+                .timeout(Duration::from_secs(5))
                 .json(&json!({ "model": target }))
                 .send()
                 .await;
@@ -592,21 +597,33 @@ fn track_layer_progress(layers: &mut HashMap<String, (u64, u64)>, digest: &str, 
     if (status_lower.contains("already exists") || status_lower.contains("using existing")) && entry.1 > 0 {
         entry.0 = entry.1;
     }
-    let aggregate_done = layers.values().map(|(done, _)| *done).sum::<u64>();
-    let aggregate_total = layers.values().map(|(_, total)| *total).sum::<u64>();
+    let aggregate_done = layers.values().map(|(done, _)| *done).fold(0, u64::saturating_add);
+    let aggregate_total = layers.values().map(|(_, total)| *total).fold(0, u64::saturating_add);
     if aggregate_total > 0 { (aggregate_done.min(aggregate_total), aggregate_total) } else { (done, total) }
 }
 
+async fn await_pull<T>(
+    cancel: &CancellationToken,
+    timeout: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> AppResult<T> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AppError::Cancelled),
+        result = tokio::time::timeout(timeout, work) => result
+            .map_err(|_| AppError::Timeout("Ollama не прислала данные вовремя".into())),
+    }
+}
+
 async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model: &str, cancel: CancellationToken, emit_done: bool) -> AppResult<()> {
-    let response = ai::openai::http_client()
+    let request = ai::openai::http_client()
         .post(format!("{root}/api/pull"))
         .json(&json!({ "model": model, "stream": true }))
-        .send()
-        .await
-        .map_err(AppError::from)?;
+        .send();
+    let response = await_pull(&cancel, Duration::from_secs(60), request).await??;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let body = await_pull(&cancel, Duration::from_secs(10), response.text()).await?.unwrap_or_default();
         let detail = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
@@ -624,12 +641,12 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
     let mut layers: HashMap<String, (u64, u64)> = HashMap::new();
 
     loop {
-        let chunk = tokio::select! {
-            _ = cancel.cancelled() => {
+        let chunk = match await_pull(&cancel, Duration::from_secs(120), stream.next()).await {
+            Err(AppError::Cancelled) => {
                 emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
                 return Err(AppError::Cancelled);
             }
-            chunk = stream.next() => chunk,
+            result => result?,
         };
         let Some(chunk) = chunk else { break };
         let chunk = chunk.map_err(AppError::from)?;
@@ -954,6 +971,22 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn silent_ollama_request_has_a_deadline_and_can_be_cancelled() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let result = super::await_pull(&cancel, std::time::Duration::ZERO, std::future::pending::<()>()).await;
+        assert!(matches!(result, Err(crate::error::AppError::Timeout(_))));
+        cancel.cancel();
+        let result = super::await_pull(&cancel, std::time::Duration::from_secs(60), std::future::ready(())).await;
+        assert!(matches!(result, Err(crate::error::AppError::Cancelled)));
+    }
+
+    #[test]
+    fn oversized_ollama_counters_saturate() {
+        let mut layers = std::collections::HashMap::new();
+        super::track_layer_progress(&mut layers, "a", "", u64::MAX, u64::MAX);
+        assert_eq!(super::track_layer_progress(&mut layers, "b", "", 1, 2), (u64::MAX, u64::MAX));
+    }
     use super::*;
 
     #[test]
