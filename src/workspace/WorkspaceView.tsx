@@ -167,8 +167,8 @@ function Composer({ visible }: { visible: boolean }) {
             setIsland({ areaVoiceInvited: false });
             void toggleVoice();
           }}
-          aria-label={listeningInChat ? "Слушаю — нажмите, чтобы выключить" : "Голосовой режим"}
-          title={listeningInChat ? "Слушаю — можно говорить или печатать" : "Голосовой режим"}
+          aria-label={listeningInChat ? "Слушаю: нажмите, чтобы выключить" : "Голосовой режим"}
+          title={listeningInChat ? "Слушаю: можно говорить или печатать" : "Голосовой режим"}
         >
           <Icon name="mic" size={16} />
         </button>
@@ -227,6 +227,7 @@ function AssistantMessage({
 
   return (
     <div className={`msg-assistant${item.streaming ? " is-streaming" : ""}${isSpeaking ? " is-speaking" : ""}`}>
+      <div className="instrument-label ws-speaker">Джарвис</div>
       <Markdown text={item.text} />
       {!item.streaming && item.text.trim().length > 0 && (
         <div className="msg-actions">
@@ -396,6 +397,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
     <div className="view view-workspace">
       <div className="brow ws-brow">
         <div className="ws-brow-left">
+          <span className="instrument-label ws-channel">Диалог</span>
           <button
             type="button"
             className="icon-btn"
@@ -412,7 +414,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
               {statusText}
             </span>
           ) : fullControl ? (
-            <span className="ws-autopilot-mark" title="Автопилот включён: Джарвис действует сам. Выключить — в Настройках">
+            <span className="ws-autopilot-mark" title="Автопилот включён: Джарвис действует сам. Выключить: в Настройках">
               <WsIcon name="bolt" size={12} />
             </span>
           ) : null}
@@ -439,7 +441,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
             aria-checked={autoSpeakReplies}
             className={`icon-btn ws-autospeak${autoSpeakReplies ? " is-on" : ""}`}
             onClick={() => void setAutoSpeakReplies(!autoSpeakReplies)}
-            title={autoSpeakReplies ? "Ответы озвучиваются — выключить" : "Озвучивать ответы"}
+            title={autoSpeakReplies ? "Ответы озвучиваются: выключить" : "Озвучивать ответы"}
             aria-label="Озвучивать ответы"
           >
             <WsIcon name={autoSpeakReplies ? "speaker" : "speakerOff"} size={15} />
@@ -469,6 +471,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
 
       {planSteps.length > 0 && (
         <div className="ws-plan-slot">
+          <div className="instrument-label ws-plan-label">Ход задачи</div>
           <MissionPlanCard steps={planSteps} />
         </div>
       )}
@@ -491,6 +494,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
               case "user":
                 return (
                   <div key={it.id} className="msg-user">
+                    <div className="instrument-label ws-speaker">Вы</div>
                     <div className="bubble">{it.text}</div>
                     {(it.area || it.attachments.length > 0) && (
                       <div className="msg-attachments">

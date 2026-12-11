@@ -168,7 +168,7 @@ export function ClipsView() {
           {items.map((c, i) => (
             <Row key={c.id} clip={c} index={i} />
           ))}
-          {loaded && items.length === 0 && <p className="clips-empty">{query ? "Ничего не нашлось." : enabled ? "Пока пусто. Скопируйте что-нибудь — оно появится здесь." : "Пока пусто."}</p>}
+          {loaded && items.length === 0 && <p className="clips-empty">{query ? "Ничего не нашлось." : enabled ? "Пока пусто. Скопируйте что-нибудь: оно появится здесь." : "Пока пусто."}</p>}
         </div>
         {error && <div className="clips-note is-error">{error}</div>}
         <div className="clips-foot">

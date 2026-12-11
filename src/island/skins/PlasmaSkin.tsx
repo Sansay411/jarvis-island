@@ -18,7 +18,7 @@ const MAX_BOLTS = 10;
 const SEGS = 9;
 
 type Rgb = [number, number, number];
-const VIOLET: Rgb = [150, 92, 255];
+const TEAL: Rgb = [49, 169, 175];
 const CYAN: Rgb = [176, 242, 255];
 const EMBER: Rgb = [255, 120, 60];
 const GOLD: Rgb = [255, 214, 160];
@@ -104,7 +104,7 @@ export function PlasmaSkin(props: EyesProps) {
     const flick = !f.reduced && s.flickerIn <= 0;
     if (flick) s.flickerIn = sleep ? 0.35 : 0.05 + (1 - Math.min(1, s.power)) * 0.08;
 
-    const glowC = blend(VIOLET, EMBER, s.err);
+    const glowC = blend(TEAL, EMBER, s.err);
     const hotC = blend(CYAN, GOLD, s.err);
     const life = f.life;
     const count = sleep ? 1 : Math.round(clamp(3 + s.power * 6, 3, MAX_BOLTS));
@@ -169,12 +169,12 @@ export function PlasmaSkin(props: EyesProps) {
       const rx = GLOBE_R * (1 + (f.widen - 1) * 0.35);
       const ry = rx * open;
 
-      // The glass: dark violet inside, a faint rim, a highlight.
+      // Tinted glass with a narrow rim.
       ctx.globalCompositeOperation = "source-over";
       const glass = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, rx);
-      glass.addColorStop(0, c(blend([60, 30, 110], [90, 30, 20], s.err), 0.55));
-      glass.addColorStop(0.85, c(blend([24, 12, 52], [40, 12, 8], s.err), 0.6));
-      glass.addColorStop(1, c([10, 6, 24], 0.2));
+      glass.addColorStop(0, c(blend([31, 77, 78], [90, 30, 20], s.err), 0.55));
+      glass.addColorStop(0.85, c(blend([14, 40, 43], [40, 12, 8], s.err), 0.6));
+      glass.addColorStop(1, c([8, 19, 23], 0.2));
       ctx.fillStyle = glass;
       ctx.beginPath();
       ctx.ellipse(e.x, e.y, rx, ry, 0, 0, Math.PI * 2);

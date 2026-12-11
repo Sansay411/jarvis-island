@@ -95,7 +95,7 @@ export function BatteryRing({
 }
 
 function pct(level: number | null): string {
-  return level == null ? "—" : `${level}%`;
+  return level == null ? "н/д" : `${level}%`;
 }
 
 function partNote(p: BtPart | null, isCase: boolean, lidOpen: boolean | null): string {
@@ -141,7 +141,7 @@ function SingleHero({ d }: { d: BtDevice }) {
     <div className={`bt-single is-${tone}`}>
       <BatteryRing level={level} charging={charging} icon={kindIcon(d.kind)} size={92} stroke={5} dim={level == null} />
       <div className="bt-single-text">
-        <span className="bt-single-level">{level == null ? "—" : level}</span>
+        <span className="bt-single-level">{level == null ? "н/д" : level}</span>
         {level != null && <span className="bt-single-unit">%</span>}
         <span className="bt-single-caption">{level == null ? "заряд не сообщают" : charging ? "заряжаются" : "заряд"}</span>
       </div>
@@ -221,14 +221,14 @@ function Facts({ d }: { d: BtDevice }) {
           </div>
           <div>
             <dt>Расход</dt>
-            <dd>{d.drainPerHour != null ? `${Math.max(1, Math.round(d.drainPerHour))}% в час` : "—"}</dd>
+            <dd>{d.drainPerHour != null ? `${Math.max(1, Math.round(d.drainPerHour))}% в час` : "н/д"}</dd>
           </div>
         </dl>
       ) : (
         <dl className="bt-stats">
           <div>
             <dt>Последний заряд</dt>
-            <dd>{d.battery != null ? `${d.battery}%` : "—"}</dd>
+            <dd>{d.battery != null ? `${d.battery}%` : "н/д"}</dd>
           </div>
           <div>
             <dt>Сейчас</dt>
@@ -265,7 +265,7 @@ function Away({ devices }: { devices: BtDevice[] }) {
             </span>
           ))
         ) : (
-          <span className="bt-away-line is-hint">Подключите их в настройках Bluetooth — заряд появится здесь</span>
+          <span className="bt-away-line is-hint">Подключите их в настройках Bluetooth: заряд появится здесь</span>
         )}
       </div>
     </div>
@@ -281,7 +281,7 @@ function OtherDevices({ list }: { list: BtDevice[] }) {
       {list.map((d) => {
         const level = levelOf(d);
         return (
-          <span key={d.id} className={`bt-chip is-${levelTone(level)}${d.connected ? "" : " is-away"}`} title={`${d.name}${d.connected ? "" : " — не на связи"}`}>
+          <span key={d.id} className={`bt-chip is-${levelTone(level)}${d.connected ? "" : " is-away"}`} title={`${d.name}${d.connected ? "" : ": не на связи"}`}>
             <Icon name={kindIcon(d.kind)} size={12} />
             {named && <span className="bt-chip-name">{d.name}</span>}
             <span className="bt-chip-level">{level != null ? `${level}%` : d.connected ? "на связи" : "нет"}</span>
@@ -315,7 +315,7 @@ export function SoundDeck() {
         <div className="sound-foot">
           <Slider
             icon={audio?.muted ? "muted" : "volume"}
-            label={audio ? `Громкость — ${audio.device}` : "Громкость"}
+            label={audio ? `Громкость: ${audio.device}` : "Громкость"}
             value={audio ? (audio.muted ? 0 : audio.volume) : null}
             iconActive={audio?.muted}
             onIconClick={toggleMute}
@@ -341,7 +341,7 @@ export function HeadsetChip() {
     <button
       type="button"
       className={`brow-headset is-${levelTone(level, charging)}`}
-      title={`${main.model ?? main.name} — заряд`}
+      title={`${main.model ?? main.name}: заряд`}
       onClick={() => setDeck("sound")}
     >
       <Icon name={kindIcon(main.kind)} size={13} />
@@ -382,7 +382,7 @@ export function HeadsetHello() {
         <div className="hello-text">
           <span className="hello-title">{d.model ?? d.name}</span>
           <span className="hello-sub">
-            {low ? `Садятся — осталось ${level ?? "?"}%` : d.audioOutput ? "Подключены · звук здесь" : "Подключены"}
+            {low ? `Садятся: осталось ${level ?? "?"}%` : d.audioOutput ? "Подключены · звук здесь" : "Подключены"}
           </span>
         </div>
         <div className="hello-parts">

@@ -47,14 +47,14 @@ export function MentorSection({ draft, set }: Props) {
         <Row label="Строго во время фокуса" hint="Пока идёт фокус или блок «Работа», «Учёба», «Проекты» в календаре, короткие видео закрываются сразу.">
           <Switch label="Строго во время фокуса" checked={m.strictFocus} onChange={(v) => put({ strictFocus: v })} />
         </Row>
-        <Row label="Тихие часы" hint="Ночью лента крадёт сон. В эти часы короткие видео закрываются сразу. Пусто — выключено.">
+        <Row label="Тихие часы" hint="Ночью лента крадёт сон. В эти часы короткие видео закрываются сразу. Пусто · выключено.">
           <span className="row-pair">
             <ClearableTimeInput value={m.nightFrom} ariaLabel="С" onChange={(v) => put({ nightFrom: v })} />
-            <span>—</span>
+            <span>-</span>
             <ClearableTimeInput value={m.nightTo} ariaLabel="До" onChange={(v) => put({ nightTo: v })} />
           </span>
         </Row>
-        <Row label="Говорить вслух" hint="«TikTok уже десять минут. Я закрыл…» — голосом Джарвиса.">
+        <Row label="Говорить вслух" hint="«TikTok уже десять минут. Я закрыл…» · голосом Джарвиса.">
           <Switch label="Говорить вслух" checked={m.speak} onChange={(v) => put({ speak: v })} />
         </Row>
       </Group>
@@ -72,7 +72,7 @@ export function MentorSection({ draft, set }: Props) {
       </Group>
 
       <Group title="Мой план на момент тяги">
-        <Row label="Если потянет в ленту, то я…" hint="Свой план «если — то» срабатывает намного чаще простого намерения. Джарвис покажет его, когда закроет ленту." wide>
+        <Row label="Если потянет в ленту, то я…" hint="Свой план «если · то» срабатывает намного чаще простого намерения. Джарвис покажет его, когда закроет ленту." wide>
           <input value={m.ifThen} placeholder="сделаю 20 приседаний и одну карточку английского" onChange={(e) => put({ ifThen: e.target.value })} />
         </Row>
         <Row label="Слова учебных видео" hint="Через запятую. Ролик с таким словом в названии не тратит минуты YouTube." wide>
@@ -146,11 +146,11 @@ export function CalendarSection({ draft, set, notify }: Props) {
         <Row label="Рабочий день" hint="«Спланировать день» ставит глубокую работу и учёбу внутрь него.">
           <span className="row-pair">
             <input type="time" value={p.workStart} onChange={(e) => put({ workStart: e.target.value })} aria-label="Начало" />
-            <span>—</span>
+            <span>-</span>
             <input type="time" value={p.workEnd} onChange={(e) => put({ workEnd: e.target.value })} aria-label="Конец" />
           </span>
         </Row>
-        <Row label="Напоминать на острове за, мин" hint="Остров откроется с событием и кнопкой «Фокус», а в компактном виде покажет обратный отсчёт. 0 — не напоминать.">
+        <Row label="Напоминать на острове за, мин" hint="Остров откроется с событием и кнопкой «Фокус», а в компактном виде покажет обратный отсчёт. 0 · не напоминать.">
           <ClampedNumberInput min={0} max={60} value={p.islandRemind} onChange={(v) => put({ islandRemind: v })} />
         </Row>
         <Row label="Окно календаря" hint="Как в Google: неделя, день, месяц, перетаскивание и растягивание событий. Клавиши T, D, W, M, C.">
@@ -322,7 +322,7 @@ export function TelegramSection({ draft, set, notify }: Props) {
         {st?.hasToken && (
           <Row
             label={st.bound ? "Свой чат привязан" : "Привязать свой чат"}
-            hint={st.link ? "Откройте ссылку на телефоне и нажмите «Start». Ссылка одноразовая." : `Бот отвечает только одному чату — ${vy ? "вашему" : "твоему"}.`}
+            hint={st.link ? "Откройте ссылку на телефоне и нажмите «Start». Ссылка одноразовая." : `Бот отвечает только одному чату · ${vy ? "вашему" : "твоему"}.`}
           >
             {st.bound ? (
               <button type="button" className="btn" disabled={busy} onClick={() => void run("telegram_unbind", {}, "Чат отвязан")}>
@@ -342,16 +342,16 @@ export function TelegramSection({ draft, set, notify }: Props) {
         <Row label="Бот включён">
           <Switch label="Бот включён" checked={t.enabled} onChange={(v) => put({ enabled: v })} />
         </Row>
-        <Row label="Утренний план" hint={`План дня, задачи и ${vy ? "ваш" : "твой"} план «если — то». Пусто — не присылать.`}>
+        <Row label="Утренний план" hint={`План дня, задачи и ${vy ? "ваш" : "твой"} план «если · то». Пусто · не присылать.`}>
           <ClearableTimeInput value={t.morning} ariaLabel="Время утреннего плана" onChange={(v) => put({ morning: v })} />
         </Row>
-        <Row label="Вечерний итог" hint="Статистика дня и итог из трёх вопросов. Пусто — не присылать.">
+        <Row label="Вечерний итог" hint="Статистика дня и итог из трёх вопросов. Пусто · не присылать.">
           <ClearableTimeInput value={t.evening} ariaLabel="Время вечернего итога" onChange={(v) => put({ evening: v })} />
         </Row>
-        <Row label="Напоминать о событии за, мин" hint="0 — не напоминать. С кнопкой «Начать фокус на компьютере».">
+        <Row label="Напоминать о событии за, мин" hint="0 · не напоминать. С кнопкой «Начать фокус на компьютере».">
           <ClampedNumberInput min={0} max={120} value={t.remindBefore} onChange={(v) => put({ remindBefore: v })} />
         </Row>
-        <Row label="Просьбы Джарвису с телефона" hint="Обычное сообщение боту — задача Джарвису на компьютере. Всё, что что-то меняет, ждёт подтверждения на компьютере.">
+        <Row label="Просьбы Джарвису с телефона" hint="Обычное сообщение боту · задача Джарвису на компьютере. Всё, что что-то меняет, ждёт подтверждения на компьютере.">
           <Switch label="Просьбы с телефона" checked={t.agent} onChange={(v) => put({ agent: v })} />
         </Row>
       </Group>

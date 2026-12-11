@@ -1,5 +1,5 @@
 .view-workspace {
-  background: radial-gradient(120% 60% at 50% 0%, rgba(255, 255, 255, 0.024), transparent 60%);
+  background: var(--obsidian);
 }
 
 /* ---------- executive brow (collision-free 3-column grid around centered Eyes) ---------- */
@@ -11,7 +11,8 @@
   grid-template-columns: minmax(0, 1fr) 72px minmax(0, 1fr);
   align-items: center;
   gap: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  border-bottom: 1px solid var(--line);
+  background: var(--graphite-1);
 }
 
 .ws-brow-left {
@@ -489,7 +490,7 @@
   margin: auto 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
 }
 .ws-empty-head {
   display: flex;
@@ -549,7 +550,7 @@
 }
 .routine-card:hover:not(:disabled) {
   background: var(--graphite-2);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 0 0 1px var(--select);
 }
 .routine-card:active:not(:disabled) {
   transform: scale(0.985);
@@ -713,7 +714,7 @@
   letter-spacing: 0.01em;
 }
 .scheduled-head-icon {
-  color: var(--amber);
+  color: var(--select);
 }
 .scheduled-count {
   margin-left: auto;
@@ -839,6 +840,64 @@
   color: var(--amber-hi);
   box-shadow: inset 0 0 0 1px rgba(255, 178, 63, 0.45);
 }
+
+.view-workspace .ws-brow {
+  border-bottom: 2px solid var(--line-strong);
+  background: var(--obsidian-deep);
+}
+.view-workspace .ws-channel { color: var(--select-hi); margin-inline: 8px 4px; }
+.view-workspace .ws-speaker { color: var(--text-3); margin-bottom: 5px; }
+.view-workspace .ws-body { padding-inline: clamp(16px, 4%, 45px); gap: 6px; }
+.view-workspace .ws-plan-slot { padding-inline: clamp(16px, 4%, 45px); }
+.view-workspace .mission-plan { border-radius: var(--r-xs); border-left: 3px solid var(--amber-ink); }
+.view-workspace .msg-user,
+.view-workspace .msg-assistant { margin-block: 0; }
+.view-workspace .msg-user .bubble {
+  border-radius: var(--r-xs);
+  border-right: 3px solid var(--select);
+}
+.view-workspace .msg-assistant {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 12px;
+}
+.view-workspace .composer {
+  background: var(--graphite-2);
+  border-top: 2px solid var(--line-strong);
+  padding-inline: clamp(16px, 4%, 45px);
+}
+.view-workspace .composer-box { border-radius: var(--r-xs); }
+.view-workspace button:active:not(:disabled) { scale: .95; }
+.view-workspace:has(> .ws-plan-slot) {
+  display: grid;
+  grid-template: "bar bar" auto "plan body" minmax(0, 1fr) "jobs jobs" auto "compose compose" auto / minmax(0, 176px) minmax(0, 1fr);
+}
+.view-workspace > .ws-brow { grid-area: bar; }
+.view-workspace > .ws-plan-slot {
+  grid-area: plan;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 8px;
+  border-right: 1px solid var(--line-strong);
+  background: var(--obsidian-deep);
+}
+.ws-plan-label { color: var(--text-3); padding: 3px 2px 8px; }
+.ws-plan-slot .mission-plan-toggle {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 12px;
+}
+.ws-plan-slot .mission-plan-sep { display: none; }
+.ws-plan-slot .mission-plan-meta { grid-area: 2 / 1 / 3 / -1; white-space: normal; }
+.ws-plan-slot .ws-mission-step {
+  grid-template-columns: 15px minmax(0, 1fr);
+  align-items: start;
+  padding-inline: 2px;
+  gap: 3px;
+}
+.ws-plan-slot .ws-mission-step-title { white-space: normal; overflow-wrap: anywhere; }
+.ws-plan-slot .ws-mission-step-state { grid-column: 2; white-space: normal; }
+.view-workspace > .ws-body { grid-area: body; }
+.view-workspace > .jobs-strip { grid-area: jobs; }
+.view-workspace > .composer { grid-area: compose; }
 .routine-auto-toggle {
   display: inline-flex;
   align-items: center;
@@ -866,9 +925,9 @@
   gap: 4px;
 }
 .msg-user .bubble {
-  background: var(--graphite-3);
-  border-radius: 14px 14px 4px 14px;
-  padding: 7px 12px;
+  background: var(--select-deep);
+  border-radius: var(--r-md) var(--r-md) var(--r-xs) var(--r-md);
+  padding: var(--space-2) var(--space-3);
   font-size: var(--fs-13);
   color: var(--text-1);
   white-space: pre-wrap;
@@ -1370,13 +1429,13 @@
   align-items: flex-end;
   gap: 6px;
   padding: 5px 6px 5px 14px;
-  border-radius: 18px;
-  background: var(--graphite-1);
-  box-shadow: inset 0 0 0 1px var(--line-strong), 0 1px 0 rgba(255, 255, 255, 0.03);
+  border-radius: var(--r-md);
+  background: var(--graphite-2);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: box-shadow var(--dur-fast) var(--ease-out);
 }
 .composer-box:focus-within {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px var(--select);
 }
 .composer-box textarea {
   flex: 1;

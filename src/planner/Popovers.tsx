@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errorMessage, isTauri } from "../lib/ipc";
-import { CATEGORIES, COLORS, categoryOf, eventColor, hexOf, usePlanner, type CalEvent } from "../store/planner";
+import { CATEGORIES, COLORS, categoryOf, eventColor, calendarSwatch, usePlanner, type CalEvent } from "../store/planner";
 import { addDays, addMinutes, durationLabel, isoDate, isoDateTime, minutesOfDay, parseLocal, spanLabel, startOfDay, timeLabel } from "./dates";
 import { PIcon } from "./icons";
 import type { Draft } from "./TimeGrid";
@@ -78,7 +78,7 @@ export function TimeSelect({ value, onChange, from, label }: { value: number; on
 export function CategorySelect({ value, onChange }: { value: string; onChange: (c: string) => void }) {
   return (
     <span className="pl-cat-select">
-      <i style={{ background: hexOf(categoryOf(value).color) }} />
+      <i style={{ background: calendarSwatch(categoryOf(value).color) }} />
       <select className="pl-select" aria-label="Календарь" value={value} onChange={(e) => onChange(e.target.value)}>
         {CATEGORIES.filter((c) => c.id !== "google" || value === "google").map((c) => (
           <option key={c.id} value={c.id}>
@@ -98,7 +98,7 @@ export function Swatches({ value, category, onChange }: { value: string; categor
         role="radio"
         aria-checked={value === ""}
         className={`pl-swatch is-default${value === "" ? " is-on" : ""}`}
-        style={{ background: hexOf(categoryOf(category).color) }}
+        style={{ background: calendarSwatch(categoryOf(category).color) }}
         title="Цвет календаря"
         onClick={() => onChange("")}
       />
@@ -109,7 +109,7 @@ export function Swatches({ value, category, onChange }: { value: string; categor
           role="radio"
           aria-checked={value === c.id}
           className={`pl-swatch${value === c.id ? " is-on" : ""}`}
-          style={{ background: c.hex }}
+          style={{ background: calendarSwatch(c.id) }}
           title={c.label}
           onClick={() => onChange(c.id)}
         />
@@ -218,7 +218,7 @@ export function QuickCreate({
                         onDraft({ ...draft, start, end: new Date(start.getTime() + len) });
                       }}
                     />
-                    <span className="pl-dash">–</span>
+                    <span className="pl-dash" aria-hidden="true">-</span>
                     <TimeSelect label="Конец" value={to} from={from} onChange={(m) => onDraft({ ...draft, end: addMinutes(startOfDay(draft.start), m) })} />
                   </>
                 )}
@@ -338,7 +338,7 @@ export function EventCard({ ev, anchor, onClose, onEdit }: { ev: CalEvent; ancho
             <PIcon name="trash" />
           </button>
           <button type="button" className="pl-icon-btn" aria-label="Цвет" title="Цвет" onClick={() => setColors((v) => !v)}>
-            <span className="pl-dot-btn" style={{ background: hexOf(color) }} />
+            <span className="pl-dot-btn" style={{ background: calendarSwatch(color) }} />
           </button>
           <button
             type="button"
@@ -377,7 +377,7 @@ export function EventCard({ ev, anchor, onClose, onEdit }: { ev: CalEvent; ancho
         )}
         <div className="pl-card-body">
           <div className="pl-card-head">
-            <span className="pl-card-square" style={{ background: hexOf(color) }} />
+            <span className="pl-card-square" style={{ background: calendarSwatch(color) }} />
             <div>
               <div className={`pl-card-title${ev.done ? " is-done" : ""}`}>{ev.title}</div>
               <div className="pl-card-when">{spanLabel(ev.start, ev.end, ev.allDay)}</div>
@@ -497,7 +497,7 @@ export function EventEditor({ init, onClose }: { init: EditorInit; onClose: () =
                 if (!Number.isNaN(shift)) setEndDay(isoDate(addDays(parseLocal(endDay), shift)));
               }} aria-label="Дата начала" />
               {!allDay && <TimeSelect label="Начало" value={from} onChange={(m) => { setTo(Math.min(1440, m + (to - from))); setFrom(m); }} />}
-              <span className="pl-dash">–</span>
+              <span className="pl-dash" aria-hidden="true">-</span>
               {!allDay && <TimeSelect label="Конец" value={to} from={startDay === endDay ? from : undefined} onChange={setTo} />}
               <input className="pl-date-input" type="date" value={endDay} min={startDay} onChange={(e) => setEndDay(e.target.value)} aria-label="Дата окончания" />
             </div>
