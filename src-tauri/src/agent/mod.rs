@@ -366,13 +366,29 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{head}… [обрезано]")
 }
 
-fn external_tool_output(out: ToolOutput) -> String {
+fn external_tool_output(name: &str, out: ToolOutput) -> String {
+    const LIMIT: usize = 6000;
     let ToolOutput { ok, summary, data, .. } = out;
     let full = json!({ "ok": ok, "summary": summary, "data": data }).to_string();
-    if full.chars().count() <= 6000 {
+    if full.chars().count() <= LIMIT {
         return full;
     }
-    json!({ "ok": ok, "summary": truncate_chars(&summary, 500), "data": null, "truncated": true }).to_string()
+    let mut truncated = json!({ "ok": ok, "summary": truncate_chars(&summary, 500), "data": null, "truncated": true });
+    if let Some(hits) = (name == "brain_search").then(|| data["hits"].as_array()).flatten() {
+        truncated["data"] = json!({ "hits": [] });
+        let mut remaining = LIMIT.saturating_sub(truncated.to_string().chars().count());
+        let mut kept = Vec::new();
+        for hit in hits {
+            let cost = hit.to_string().chars().count() + usize::from(!kept.is_empty());
+            if cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            kept.push(hit.clone());
+        }
+        truncated["data"]["hits"] = Value::Array(kept);
+    }
+    truncated.to_string()
 }
 
 fn parse_tool_arguments(raw: &str) -> AppResult<Value> {
@@ -669,7 +685,7 @@ impl Agent {
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
         match self.execute_one(&turn, &call, args, scope, risk, None).await {
-            Ok(out) => external_tool_output(out),
+            Ok(out) => external_tool_output(name, out),
             Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
         }
     }
@@ -2025,10 +2041,28 @@ mod tests {
 
     #[test]
     fn external_tool_output_keeps_json_when_the_result_is_large() {
-        let short = external_tool_output(ToolOutput::ok("Готово", json!({ "count": 1 })));
+        let short = external_tool_output("test", ToolOutput::ok("Готово", json!({ "count": 1 })));
         assert_eq!(serde_json::from_str::<Value>(&short).unwrap(), json!({ "ok": true, "summary": "Готово", "data": { "count": 1 } }));
-        let long = external_tool_output(ToolOutput::fail("Не удалось", json!({ "details": "текст".repeat(2000) })));
+        let long = external_tool_output("test", ToolOutput::fail("Не удалось", json!({ "details": "текст".repeat(2000) })));
         assert_eq!(serde_json::from_str::<Value>(&long).unwrap(), json!({ "ok": false, "summary": "Не удалось", "data": null, "truncated": true }));
+    }
+
+    #[test]
+    fn truncated_note_search_keeps_as_many_ranked_hits_as_fit() {
+        let hits: Vec<Value> = (0..8).map(|i| json!({
+            "path": format!("заметки/заметка-{i}.md"),
+            "lines": vec![format!("1: {}", r#"«строка» "цитата""#.repeat(11)); 4],
+        })).collect();
+        let summary = "Нашёл в заметках: 8";
+        let encoded = external_tool_output("brain_search", ToolOutput::ok(summary, json!({ "hits": hits })));
+        assert!(encoded.chars().count() <= 6000);
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["summary"], summary);
+        assert_eq!(parsed["truncated"], true);
+        let kept = parsed["data"]["hits"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < hits.len());
+        assert_eq!(kept, &hits[..kept.len()]);
+        assert!(encoded.chars().count() + 1 + hits[kept.len()].to_string().chars().count() > 6000);
     }
 
     #[test]
