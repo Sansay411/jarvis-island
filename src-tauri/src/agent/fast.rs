@@ -357,18 +357,17 @@ fn quick_math(s: &str) -> Option<String> {
     }
     // Percentage: "15 процентов от 2400" / "15% от 2400"
     if let Some((left, right)) = expr.split_once(" от ") {
-        let p_str = left
-            .trim()
-            .trim_end_matches("процентов")
-            .trim_end_matches("процента")
-            .trim_end_matches("процент")
-            .trim_end_matches('%')
+        let p_str = ["процентов", "процента", "процент", "%"]
+            .iter()
+            .find_map(|suffix| left.trim().strip_suffix(suffix))?
             .trim()
             .replace(',', ".");
         let n_str = right.trim().replace(',', ".");
         if let (Ok(p), Ok(n)) = (p_str.parse::<f64>(), n_str.parse::<f64>()) {
-            if p.is_finite() && n.is_finite() {
-                return Some(format!("{}.", format_num(p * n / 100.0)));
+            let product = p * n;
+            let result = if product.is_infinite() { p / 100.0 * n } else { product / 100.0 };
+            if result.is_finite() {
+                return Some(format!("{}.", format_num(result)));
             }
         }
     }
@@ -461,8 +460,10 @@ pub fn is_pure_knowledge_question(text: &str) -> bool {
         "установ", "скачай", "отправ", "телеграм", "почт", "письм", "заметк", "http://", "https://", "www.",
         ".ru", ".com", "2025", "2026", "последн", "актуальн", "свеж", "погугли", "в интернете",
         "меня", "мой ", "моя ", "мое ", "мои ", "моем ", "моей ", "я просил", "я говорил",
-        "я спрашивал", "мы обсуждали", "помнишь", "позавчера", "ранее", "прошлый раз",
+        "мою ", "моих ", "моего ", "моему ", "я спрашивал", "мы обсуждали", "мы говорили",
+        "помнишь", "позавчера", "ранее", "прошлый раз",
         "выделен", "скопирован", "отсюда", "оттуда",
+        "переведи это", "объясни это", "в этой строке", "в этом тексте",
     ];
     if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) || needs_desktop_context(&s) {
         return false;
@@ -1099,6 +1100,17 @@ mod tests {
     use serde_json::{json, Value};
 
     #[test]
+    fn quick_math_requires_an_explicit_percent_and_a_finite_result() {
+        assert!(matches!(command_with("Джарвис, сколько будет 15 процентов от 2400?", false),
+            Some(Fast::Reply(answer)) if answer == "360."));
+        assert!(matches!(command_with("Посчитай 15% от 2400", false),
+            Some(Fast::Reply(answer)) if answer == "360."));
+        for text in ["Джарвис, сколько будет 15 от 2400?", "Сколько будет 1e308% от 1e308?"] {
+            assert!(command_with(text, false).is_none(), "{text}");
+        }
+    }
+
+    #[test]
     fn knowledge_route_excludes_personal_history_and_desktop_context() {
         for text in [
             "как меня зовут",
@@ -1119,12 +1131,17 @@ mod tests {
             "переведи отсюда на английский",
             "переведи скопированный текст на английский",
             "объясни https://example.org",
+            "Переведи это на английский",
+            "Объясни мою ошибку",
+            "Что означает это слово в этой строке?",
+            "Расскажи о том, о чём мы говорили",
             "",
         ] {
             assert!(!is_pure_knowledge_question(text), "{text}");
         }
         assert!(is_pure_knowledge_question("что такое квантовая запутанность"));
         assert!(is_pure_knowledge_question("как работает HTTPS"));
+        assert!(is_pure_knowledge_question("переведи привет на английский"));
     }
 
     #[test]
