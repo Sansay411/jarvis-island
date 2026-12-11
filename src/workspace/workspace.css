@@ -867,6 +867,37 @@
 }
 .view-workspace .composer-box { border-radius: var(--r-xs); }
 .view-workspace button:active:not(:disabled) { scale: .95; }
+.view-workspace:has(> .ws-plan-slot) {
+  display: grid;
+  grid-template: "bar bar" auto "plan body" minmax(0, 1fr) "jobs jobs" auto "compose compose" auto / minmax(0, 176px) minmax(0, 1fr);
+}
+.view-workspace > .ws-brow { grid-area: bar; }
+.view-workspace > .ws-plan-slot {
+  grid-area: plan;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 8px;
+  border-right: 1px solid var(--line-strong);
+  background: var(--obsidian-deep);
+}
+.ws-plan-label { color: var(--text-3); padding: 3px 2px 8px; }
+.ws-plan-slot .mission-plan-toggle {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 12px;
+}
+.ws-plan-slot .mission-plan-sep { display: none; }
+.ws-plan-slot .mission-plan-meta { grid-area: 2 / 1 / 3 / -1; white-space: normal; }
+.ws-plan-slot .ws-mission-step {
+  grid-template-columns: 15px minmax(0, 1fr);
+  align-items: start;
+  padding-inline: 2px;
+  gap: 3px;
+}
+.ws-plan-slot .ws-mission-step-title { white-space: normal; overflow-wrap: anywhere; }
+.ws-plan-slot .ws-mission-step-state { grid-column: 2; white-space: normal; }
+.view-workspace > .ws-body { grid-area: body; }
+.view-workspace > .jobs-strip { grid-area: jobs; }
+.view-workspace > .composer { grid-area: compose; }
 .routine-auto-toggle {
   display: inline-flex;
   align-items: center;

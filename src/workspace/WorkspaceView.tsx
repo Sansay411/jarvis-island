@@ -471,6 +471,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
 
       {planSteps.length > 0 && (
         <div className="ws-plan-slot">
+          <div className="instrument-label ws-plan-label">Ход задачи</div>
           <MissionPlanCard steps={planSteps} />
         </div>
       )}
