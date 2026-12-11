@@ -1232,7 +1232,7 @@ impl Agent {
             } else if wrapping_up {
                 Some(600)
             } else if turn.voice {
-                Some(512)
+                Some(1024)
             } else {
                 Some(2560)
             };
@@ -1464,8 +1464,9 @@ impl Agent {
         while tail.first().is_some_and(|m| m.role != Role::User) {
             tail.remove(0);
         }
+        let memories = self.state().store.memories().unwrap_or_default();
         let mut messages = Vec::with_capacity(tail.len() + 1);
-        messages.push(ChatMessage::text(Role::System, prompt::knowledge_system_prompt(&turn.settings, turn.voice)));
+        messages.push(ChatMessage::text(Role::System, prompt::knowledge_system_prompt(&turn.settings, &memories, turn.voice)));
         messages.extend(tail);
 
         let max_out = if turn.voice { Some(512) } else { Some(1536) };

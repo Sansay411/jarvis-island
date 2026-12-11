@@ -204,30 +204,59 @@ pub const COMPACT_OFFLINE_TOOLS: &[&str] = &[
 ];
 
 fn strip_schema_meta(v: &mut Value) {
+    rewrite_schema_meta(v, None);
+}
+
+fn compact_online_schema(v: &mut Value) {
+    rewrite_schema_meta(v, Some(72));
+}
+
+fn rewrite_schema_meta(v: &mut Value, description_limit: Option<usize>) {
     match v {
         Value::Object(map) => {
-            map.remove("description");
             map.remove("default");
             map.remove("examples");
-            for value in map.values_mut() {
-                strip_schema_meta(value);
+            if let Some(limit) = description_limit {
+                map.remove("$schema");
+                map.remove("title");
+                if let Some(Value::String(description)) = map.get_mut("description") {
+                    if description.chars().count() > limit {
+                        *description = description.chars().take(limit - 1).chain(['…']).collect();
+                    }
+                }
+            } else if map.get("description").is_some_and(Value::is_string) {
+                map.remove("description");
+            }
+            for (key, value) in map {
+                match key.as_str() {
+                    "properties" | "patternProperties" | "definitions" | "$defs" | "dependentSchemas" | "dependencies" => {
+                        if let Value::Object(schemas) = value {
+                            for schema in schemas.values_mut() {
+                                rewrite_schema_meta(schema, description_limit);
+                            }
+                        }
+                    }
+                    "items" | "additionalItems" | "prefixItems" | "contains" | "additionalProperties"
+                    | "unevaluatedItems" | "unevaluatedProperties" | "propertyNames"
+                    | "allOf" | "anyOf" | "oneOf" | "not" | "if" | "then" | "else" => {
+                        rewrite_schema_meta(value, description_limit);
+                    }
+                    _ => {}
+                }
             }
         }
         Value::Array(items) => {
             for value in items {
-                strip_schema_meta(value);
+                rewrite_schema_meta(value, description_limit);
             }
         }
         _ => {}
     }
 }
 
-/// Strip redundant per-property metadata (`description`, `default`, `examples`)
-/// from online tool schemas to cut input token overhead across all ~79 tools
-/// while preserving top-level tool descriptions, parameter names, types, enums,
-/// and `required` fields — and keeping the prefix cache byte-identical.
+/// Drop redundant schema metadata but keep short argument hints and the wire schema.
 pub fn compact_online_spec(spec: &mut ToolSpec) {
-    strip_schema_meta(&mut spec.parameters);
+    compact_online_schema(&mut spec.parameters);
 }
 
 /// Small offline models pay for every schema token at the start of a turn.
@@ -359,6 +388,47 @@ pub fn object(props: Value, required: &[&str]) -> Value {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn compact_schemas_keep_skill_description_parameter() {
+        let original = builtin_specs().into_iter().find(|spec| spec.name == "skill_save").unwrap();
+        let mut online = original.clone();
+        compact_online_spec(&mut online);
+        assert_eq!(online.parameters["properties"]["description"]["type"], json!("string"));
+        assert_eq!(online.parameters["required"], original.parameters["required"]);
+        let mut offline = original;
+        compact_offline_spec(&mut offline);
+        assert_eq!(offline.parameters["properties"]["description"]["type"], json!("string"));
+    }
+
+    #[test]
+    fn compact_online_schema_shortens_hints_without_mutating_property_names_or_literals() {
+        let mut schema = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "Test",
+            "properties": {
+                "default": { "type": "object", "enum": [{"title": "keep", "default": true}] },
+                "examples": {},
+                "$schema": {},
+                "title": { "anyOf": [{ "description": "я".repeat(80), "default": 1, "examples": [2] }] },
+                "verbose": { "description": "Short hint" },
+                "malformed": { "description": null }
+            },
+            "required": ["default"]
+        });
+        compact_online_schema(&mut schema);
+        assert_eq!(schema, json!({
+            "properties": {
+                "default": { "type": "object", "enum": [{"title": "keep", "default": true}] },
+                "examples": {},
+                "$schema": {},
+                "title": { "anyOf": [{ "description": format!("{}…", "я".repeat(71)) }] },
+                "verbose": { "description": "Short hint" },
+                "malformed": { "description": null }
+            },
+            "required": ["default"]
+        }));
+    }
 
     #[test]
     fn compact_offline_tools_exist_in_the_registry() {

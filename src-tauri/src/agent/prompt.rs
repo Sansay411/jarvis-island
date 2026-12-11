@@ -96,9 +96,8 @@ pub fn system_prompt(p: &PromptInputs) -> String {
     let mut known = String::new();
     if !p.memories.is_empty() {
         known.push_str("\n\nMemory:\n");
-        let skip = p.memories.len().saturating_sub(60);
-        for m in p.memories.iter().skip(skip) {
-            known.push_str(&format!("  [{}] {}\n", m.id, m.text));
+        for m in p.memories {
+            known.push_str(&format!("  [{}] {}\n", m.id, single_line_cut(&m.text, 140)));
         }
     }
     let lessons = if p.compact { String::new() } else { crate::learn::prompt_block(p.lessons) };
@@ -130,8 +129,8 @@ pub fn system_prompt(p: &PromptInputs) -> String {
 }
 
 /// Compact prompt for pure knowledge/explanation/translation questions that
-/// need no PC tools (~140 tokens, zero tool schemas).
-pub fn knowledge_system_prompt(settings: &Settings, voice: bool) -> String {
+/// need no PC tools, with a bounded slice of personal context.
+pub fn knowledge_system_prompt(settings: &Settings, memories: &[Memory], voice: bool) -> String {
     let p = &settings.persona;
     let name = p.user_name.trim();
     let name_line = if name.is_empty() { String::new() } else { format!(" User's name: {name}.") };
@@ -141,10 +140,17 @@ pub fn knowledge_system_prompt(settings: &Settings, voice: bool) -> String {
     } else {
         "\nChat reply: clear, accurate, concise, well-structured when helpful. No filler («Конечно!», «Отличный вопрос») or AI disclaimers."
     };
-    format!(
+    let mut prompt = format!(
         "You are JARVIS — a sharp, helpful desktop assistant. Reply in Russian unless asked in another language (address with «{addr}»).{name_line} Style: «{}» (humour {}%). Answer directly and accurately.{format_rule}",
         p.style, p.humor
-    )
+    );
+    if !memories.is_empty() {
+        prompt.push_str("\nKnown about user:");
+        for m in &memories[memories.len().saturating_sub(12)..] {
+            prompt.push_str(&format!("\n- {}", single_line_cut(&m.text, 120)));
+        }
+    }
+    prompt
 }
 
 /// Compact prompt for pure small-talk turns (no tools, no capability map, ~250 tokens).
@@ -614,11 +620,54 @@ fn persona(p: &crate::store::settings::PersonaSettings) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{capability_map, format_skills_index, local_time_line, player_line, system_prompt, PromptInputs, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_LINES};
+    use super::{capability_map, format_skills_index, knowledge_system_prompt, local_time_line, player_line, system_prompt, PromptInputs, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_LINES};
     use crate::platform::media::MediaState;
     use crate::skills::{SkillSource, SkillSummary};
     use crate::store::settings::Settings;
+    use crate::store::Memory;
     use chrono::NaiveDate;
+
+    #[test]
+    fn knowledge_prompt_preserves_persona_and_bounds_recent_memories() {
+        let mut settings = Settings::default();
+        settings.persona.user_name = " Артём ".into();
+        settings.persona.address = "vy".into();
+        let empty = knowledge_system_prompt(&settings, &[], false);
+        assert!(empty.contains("User's name: Артём."));
+        assert!(empty.contains("address with «вы»"));
+        assert!(empty.contains("Chat reply:"));
+        assert!(!empty.contains("Known about user:"));
+
+        let memories: Vec<_> = (1..=13).map(|id| Memory {
+            id, text: format!("Запись [{id}]\n{}", "я".repeat(120)), created_at: String::new(),
+        }).collect();
+        let voice = knowledge_system_prompt(&settings, &memories, true);
+        assert!(voice.contains("no Markdown, digits, lists"));
+        let (_, known) = voice.split_once("\nKnown about user:\n").unwrap();
+        assert_eq!(known.lines().count(), 12);
+        assert!(!known.contains("[1]"));
+        assert!(known.contains("[13]"));
+        assert!(known.lines().all(|line| line.chars().count() == 122 && line.ends_with('…')));
+    }
+
+    #[test]
+    fn full_prompt_keeps_every_memory_id_with_short_single_line_text() {
+        let settings = Settings::default();
+        let memories: Vec<_> = (1..=61).map(|id| Memory {
+            id, text: format!("Факт\n{}", "я".repeat(140)), created_at: String::new(),
+        }).collect();
+        let full = system_prompt(&PromptInputs {
+            settings: &settings, memories: &memories, lessons: &[], skills: &[], tools: &[],
+            home: None, voice: false, compact: false,
+        });
+        for m in &memories {
+            let prefix = format!("  [{}] ", m.id);
+            let text = full.lines().find_map(|line| line.strip_prefix(&prefix)).unwrap();
+            assert!(text.starts_with("Факт "));
+            assert_eq!(text.chars().count(), 140);
+            assert!(text.ends_with('…'));
+        }
+    }
 
     fn mk_skill(i: usize, desc: &str) -> SkillSummary {
         SkillSummary {

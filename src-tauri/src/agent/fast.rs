@@ -431,6 +431,9 @@ pub fn is_pure_knowledge_question(text: &str) -> bool {
         "температур", "комп", "процесс", "батаре", "диск", "терминал", "проект", "приложен",
         "установ", "скачай", "отправ", "телеграм", "почт", "письм", "заметк", "http", "www.",
         ".ru", ".com", "2025", "2026", "последн", "актуальн", "свеж", "погугли", "в интернете",
+        "меня", "мой ", "моя ", "мое ", "мои ", "моем ", "моей ", "я просил", "я говорил",
+        "я спрашивал", "мы обсуждали", "помнишь", "позавчера", "ранее", "прошлый раз",
+        "выделен", "скопирован", "отсюда", "оттуда",
     ];
     if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) {
         return false;
@@ -1065,6 +1068,25 @@ fn percent(s: &str) -> Option<u8> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn knowledge_route_excludes_personal_history_and_desktop_context() {
+        for text in [
+            "как меня зовут",
+            "что я просил вчера",
+            "объясни мой проект",
+            "объясни, как меня зовут",
+            "расскажи о том, что я говорил",
+            "объясни моё решение",
+            "Переведи выделенное на английский",
+            "переведи отсюда на английский",
+            "переведи скопированный текст на английский",
+            "",
+        ] {
+            assert!(!is_pure_knowledge_question(text), "{text}");
+        }
+        assert!(is_pure_knowledge_question("что такое квантовая запутанность"));
+    }
 
     #[test]
     fn fast_volume_answer_speaks_verified_value_without_reading_hardware_name() {

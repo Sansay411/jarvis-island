@@ -113,7 +113,8 @@ fn track3_bench_local() {
         compact: true,
     });
     let sys_smalltalk = prompt::smalltalk_system_prompt(&settings, true);
-    let sys_knowledge = prompt::knowledge_system_prompt(&settings, true);
+    let sys_knowledge = prompt::knowledge_system_prompt(&settings, &mem_0, true);
+    let sys_knowledge_12 = prompt::knowledge_system_prompt(&settings, &mem_20, true);
 
     let full_tools_bytes = specs_json_bytes(&all_specs);
     let mut online_compact_specs = all_specs.clone();
@@ -130,6 +131,7 @@ fn track3_bench_local() {
     println!("System prompt (full, 120 mem): {} B (~{} tok)", sys_full_120.len(), est_tokens(sys_full_120.len()));
     println!("System prompt (compact, 20m):  {} B (~{} tok)", sys_compact.len(), est_tokens(sys_compact.len()));
     println!("System prompt (knowledge):     {} B (~{} tok)", sys_knowledge.len(), est_tokens(sys_knowledge.len()));
+    println!("System prompt (knowledge, 12 recent mem): {} B (~{} tok)", sys_knowledge_12.len(), est_tokens(sys_knowledge_12.len()));
     println!("System prompt (smalltalk):     {} B (~{} tok)", sys_smalltalk.len(), est_tokens(sys_smalltalk.len()));
     println!("Tool schemas (raw all {}):     {} B (~{} tok)", all_specs.len(), full_tools_bytes, est_tokens(full_tools_bytes));
     println!("Tool schemas (online compact {}): {} B (~{} tok)", online_compact_specs.len(), online_compact_bytes, est_tokens(online_compact_bytes));
@@ -177,7 +179,7 @@ fn track3_bench_local() {
                 smalltalk_hits += 1;
                 "smalltalk (~250 tok)"
             }
-            None if fast::is_pure_knowledge_question(phrase) => "knowledge (~140 tok, 0 tools)",
+            None if fast::is_pure_knowledge_question(phrase) => "knowledge (0 tools)",
             None => "full_llm",
         };
         println!("  [{cat:10}] {phrase:<48} -> {route}");
