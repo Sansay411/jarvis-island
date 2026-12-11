@@ -78,7 +78,7 @@ fn use_gemini_live(engine: &str, has_key: bool) -> bool {
 /// voice path must stay on this machine even when older or hand-edited
 /// settings still name a cloud engine or cloud SpeechKit.
 fn enforce_compact_offline_voice(settings: &mut crate::store::settings::Settings) -> bool {
-    if !crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+    if !settings.local_speech_only() {
         return false;
     }
     settings.voice.engine = "local".into();
@@ -627,11 +627,11 @@ impl VoiceManager {
         interrupt: bool,
     ) -> AppResult<TtsSpeakOutcome> {
         let settings = self.app.state::<AppState>().store.settings();
-        let compact_offline = crate::store::settings::is_compact_offline_model(&settings.provider.model);
         let effective_voice = voice
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| tts::voice_for_model(&settings.voice.tts_voice, compact_offline));
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(&settings.voice.tts_voice);
+        let effective_voice = tts::voice_for_model(effective_voice, settings.local_speech_only());
         let effective_rate = rate.unwrap_or(settings.voice.tts_rate).clamp(0.5, 2.0);
         let output_dev = settings.voice.output_device.clone();
 
@@ -878,12 +878,10 @@ impl VoiceManager {
     pub async fn tts_benchmark(self: &Arc<Self>, voice: Option<String>) -> AppResult<TtsBenchResult> {
         let settings = self.app.state::<AppState>().store.settings();
         let effective_voice = voice
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| {
-                let sv = settings.voice.tts_voice.trim();
-                if sv.is_empty() { tts::default_voice() } else { sv.to_string() }
-            });
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(&settings.voice.tts_voice);
+        let effective_voice = tts::voice_for_model(effective_voice, settings.local_speech_only());
         let rate = settings.voice.tts_rate.clamp(0.5, 2.0);
         let speech = self.speech.clone();
 
@@ -983,7 +981,13 @@ impl VoiceManager {
     /// Keep the name listener in line with the settings (app start, saving
     /// settings, models downloaded), and pre-warm the free Edge Neural WS pool.
     pub fn apply_settings(self: &Arc<Self>) {
-        let v = self.app.state::<AppState>().store.settings().voice;
+        self.apply_edited_settings(false);
+    }
+
+    pub fn apply_edited_settings(self: &Arc<Self>, restart: bool) {
+        let mut settings = self.app.state::<AppState>().store.settings();
+        enforce_compact_offline_voice(&mut settings);
+        let v = settings.voice;
         // Sensitivity and noise suppression apply to an open microphone at once.
         if let Some(audio) = self.mic_audio() {
             audio.set_conditioner_config(conditioner::ConditionerConfig::from_voice_settings(&v));
@@ -1005,10 +1009,13 @@ impl VoiceManager {
             if let Some(sess) = s.as_ref() {
                 let devices_changed = sess.input_device != v.input_device || sess.output_device != v.output_device;
                 let engine_changed = sess.engine != v.engine;
-                if let Some(tx) = &sess.ctl {
-                    let _ = tx.send(Ctl::RefreshSettings);
+                let restart = restart || devices_changed || engine_changed;
+                if !restart {
+                    if let Some(tx) = &sess.ctl {
+                        let _ = tx.send(Ctl::RefreshSettings);
+                    }
                 }
-                devices_changed || engine_changed
+                restart
             } else {
                 false
             }
@@ -1017,7 +1024,9 @@ impl VoiceManager {
             let was_active = self.is_active();
             self.stop();
             if was_active || self.wake_word_on() {
-                let _ = self.start(!was_active);
+                if let Err(e) = self.start(!was_active) {
+                    self.set_state(VoiceState::Error, Some(e.to_string()), None);
+                }
             }
             return;
         }

@@ -129,6 +129,8 @@ pub fn is_local_or_custom(preset_id: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderSettings {
+    /// Empty for installations configured before the mode selector.
+    pub mode: String,
     pub preset: String,
     /// Overrides the preset URL (workspace domains, custom gateways).
     pub base_url: String,
@@ -144,6 +146,7 @@ impl Default for ProviderSettings {
     fn default() -> Self {
         let p = preset("auto");
         ProviderSettings {
+            mode: String::new(),
             preset: p.id.into(),
             base_url: String::new(),
             model: p.default_model.into(),
@@ -173,14 +176,10 @@ pub struct VoiceSettings {
     /// Gemini Live model and its voice (`voice::gemini_live`).
     pub live_model: String,
     pub live_voice: String,
-    /// Recognition model id from `voice::models::ASSETS`.
-    pub stt_model: String,
     /// Voice id from `voice::tts::voices()`; empty = best downloaded voice.
     pub tts_voice: String,
     /// Speaking rate, 0.5–2.0.
     pub tts_rate: f32,
-    /// Pitch adjustment in semitones / percent (-20..=20), default 0.
-    pub tts_pitch: i32,
     /// Automatically read assistant chat replies aloud via TTS.
     pub auto_speak_replies: bool,
     /// Keep the microphone open and start a conversation on «Джарвис…».
@@ -216,10 +215,8 @@ impl Default for VoiceSettings {
             engine: "auto".into(),
             live_model: crate::voice::gemini_live::DEFAULT_MODEL.into(),
             live_voice: "Charon".into(),
-            stt_model: "gigaam-v4".into(),
             tts_voice: String::new(),
             tts_rate: 1.1,
-            tts_pitch: 0,
             auto_speak_replies: false,
             wake_word: false,
             realtime_url: "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime".into(),
@@ -585,6 +582,54 @@ pub struct Settings {
     pub telegram: TelegramSettings,
     pub onboarding: OnboardingSettings,
     pub brain: BrainSettings,
+}
+
+impl Settings {
+    pub fn local_mode(&self) -> bool {
+        self.provider.mode == "local"
+    }
+
+    pub fn local_speech_only(&self) -> bool {
+        self.local_mode() || is_compact_offline_model(&self.provider.model)
+    }
+
+    pub fn apply_mode(&mut self) {
+        match self.provider.mode.as_str() {
+            "cloud" => {
+                self.provider.preset = "jarvis-cloud".into();
+                self.provider.base_url.clear();
+                self.provider.model = preset("jarvis-cloud").default_model.into();
+                self.provider.vision_model.clear();
+                self.provider.fallbacks.clear();
+                self.voice.engine = "local".into();
+                self.voice.cloud_stt = true;
+                if self.voice.tts_voice.is_empty() || (crate::voice::tts::is_cloud_voice(&self.voice.tts_voice)
+                    && !self.voice.tts_voice.starts_with("edge:"))
+                {
+                    self.voice.tts_voice = "edge:ru-RU-DmitryNeural".into();
+                }
+            }
+            "own" => {
+                self.provider.fallbacks.retain(|fb| fb.preset != "jarvis-cloud" && fb.preset != "auto");
+                self.voice.cloud_stt = false;
+                if self.voice.engine != "gemini-live" {
+                    self.voice.engine = "local".into();
+                }
+                if self.voice.tts_voice.is_empty() || self.voice.tts_voice.starts_with("edge:") || self.voice.tts_voice.starts_with("yandex:") {
+                    self.voice.tts_voice = "local:auto".into();
+                }
+            }
+            "local" => {
+                self.provider.fallbacks.clear();
+                self.voice.engine = "local".into();
+                self.voice.cloud_stt = false;
+                if self.voice.tts_voice.is_empty() || crate::voice::tts::is_cloud_voice(&self.voice.tts_voice) {
+                    self.voice.tts_voice = "local:auto".into();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// «Второй мозг»: the user's notes folder (`crate::brain`).

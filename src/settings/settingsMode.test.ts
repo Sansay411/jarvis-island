@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import type { Settings } from "./SettingsApp";
+import { chooseMode, isLoopbackEndpoint, presetsForMode } from "./settingsMode";
+
+const presets = [
+  { id: "jarvis-cloud", defaultModel: "deepseek-flash" },
+  { id: "gemini", defaultModel: "gemini-3.1-flash-lite" },
+  { id: "ollama", defaultModel: "" },
+  { id: "lmstudio", defaultModel: "" },
+  { id: "auto", defaultModel: "" },
+];
+
+const legacy: Pick<Settings, "provider" | "voice"> = {
+  provider: { preset: "auto", baseUrl: "https://example.com", model: "old", visionModel: "old", temperature: 0.3, fallbacks: [{ preset: "jarvis-cloud", model: "deepseek-flash" }] },
+  voice: {
+    enabled: true, engine: "gemini-live", ttsVoice: "gemini:Charon", ttsRate: 1.2, autoSpeakReplies: false,
+    wakeWord: true, realtimeUrl: "", model: "", voice: "", reuseLlmKey: false,
+    inputDevice: "USB", outputDevice: "", duckMedia: false, cloudStt: true, circleToAsk: true,
+    micGainMode: "manual", micGainDb: 8, noiseSuppression: "strong",
+  },
+};
+
+describe("settings modes", () => {
+  it("switches the text model and speech together without resetting hardware preferences", () => {
+    const local = chooseMode(legacy, "local", presets);
+    expect(local.provider).toMatchObject({ mode: "local", preset: "ollama", baseUrl: "", model: "", visionModel: "", fallbacks: [] });
+    expect(local.voice).toMatchObject({ engine: "local", cloudStt: false, ttsVoice: "local:auto", wakeWord: true, inputDevice: "USB", micGainDb: 8 });
+    expect(chooseMode(local, "local", presets)).toBe(local);
+    const cloud = chooseMode(local, "cloud", presets);
+    expect(cloud.provider).toMatchObject({ preset: "jarvis-cloud", model: "deepseek-flash" });
+    expect(cloud.voice).toMatchObject({ cloudStt: true, ttsVoice: "edge:ru-RU-DmitryNeural" });
+    const own = chooseMode(cloud, "own", presets);
+    expect(own.provider).toMatchObject({ preset: "gemini", model: "gemini-3.1-flash-lite" });
+    expect(own.voice).toMatchObject({ cloudStt: false, engine: "local", ttsVoice: "local:auto" });
+  });
+
+  it("does not offer conflicting providers and only accepts loopback model endpoints in local mode", () => {
+    expect(presetsForMode(presets, "own").map((p) => p.id)).toEqual(["gemini"]);
+    expect(presetsForMode(presets, "local").map((p) => p.id)).toEqual(["ollama", "lmstudio"]);
+    expect(isLoopbackEndpoint("http://127.0.0.1:11434/v1")).toBe(true);
+    expect(isLoopbackEndpoint("http://[::1]:1234/v1")).toBe(true);
+    expect(isLoopbackEndpoint("https://localhost.example/v1")).toBe(false);
+    expect(isLoopbackEndpoint("http://127.example.com/v1")).toBe(false);
+    expect(isLoopbackEndpoint("file://localhost/v1")).toBe(false);
+  });
+});

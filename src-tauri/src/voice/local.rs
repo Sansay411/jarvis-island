@@ -770,7 +770,7 @@ impl VoiceManager {
         let store = &self.app.state::<crate::state::AppState>().store;
         let mut settings = store.settings();
         let mut cfg = cfg;
-        if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+        if settings.local_speech_only() {
             cfg.cloud_stt = false;
             cfg.tts_voice = super::tts::voice_for_model(&cfg.tts_voice, true);
         }
@@ -788,7 +788,7 @@ impl VoiceManager {
             if dormant { crate::platform::in_background(|| engine.ensure(&p)) } else { engine.ensure(&p) }
         });
 
-        let (voice, rate) = (cfg.tts_voice.clone(), cfg.tts_rate);
+        let (voice, rate) = (super::tts::voice_for_model(&cfg.tts_voice, settings.local_speech_only()), cfg.tts_rate);
         let speech=self.speech.clone();
         let speaker = tokio::task::spawn_blocking(move || {
             if dormant { crate::platform::in_background(|| speech.get(&voice,rate)) } else { speech.get(&voice,rate) }
@@ -833,6 +833,7 @@ impl VoiceManager {
         let (synth_tx, mut synth_rx) = mpsc::unbounded_channel::<(u64, String)>();
         let synth_generation=Arc::new(std::sync::atomic::AtomicU64::new(0));
         let live_speaker = Arc::new(parking_lot::Mutex::new(speaker));
+        let speaker_revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
         {
             let ev_tx = ev_tx.clone();
             let live_speaker = live_speaker.clone();
@@ -1523,13 +1524,17 @@ impl VoiceManager {
                             pl.address_vy = s.persona.address == "vy";
                             let speech = self.speech.clone();
                             let live_sp = live_speaker.clone();
-                            let compact_offline = crate::store::settings::is_compact_offline_model(&s.provider.model);
-                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback && !compact_offline;
-                            let v_id = super::tts::voice_for_model(&s.voice.tts_voice, compact_offline);
+                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback && !s.local_speech_only();
+                            let v_id = super::tts::voice_for_model(&s.voice.tts_voice, s.local_speech_only());
                             let v_rate = s.voice.tts_rate;
+                            let revision = speaker_revision.clone();
+                            let requested = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                             tokio::task::spawn_blocking(move || {
                                 if let Ok(sp) = speech.get(&v_id, v_rate) {
-                                    *live_sp.lock() = sp;
+                                    let mut current = live_sp.lock();
+                                    if revision.load(std::sync::atomic::Ordering::SeqCst) == requested {
+                                        *current = sp;
+                                    }
                                 }
                             });
                             if !pl.wake_enabled && !pl.awake {
