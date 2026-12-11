@@ -268,9 +268,9 @@ export default function AreaPickApp({ qaState, onQaConfirmRect, onQaConfirmWindo
         <span className="areapick-hint-dot" />
         <span>Выделите область</span>
         <span className="areapick-hint-sep">·</span>
-        <span className="areapick-hint-key">клик — окно</span>
+        <span className="areapick-hint-key">клик · окно</span>
         <span className="areapick-hint-sep">·</span>
-        <span className="areapick-hint-key">Esc — отмена</span>
+        <span className="areapick-hint-key">Esc · отмена</span>
       </div>
 
       {hoveredWindow && !selection && (

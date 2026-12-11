@@ -43,7 +43,7 @@ export function meterFraction(db: number): number {
 
 /** «−32 дБ» with a real minus sign; «—» for no signal. */
 export function formatDb(db: number): string {
-  if (!Number.isFinite(db) || db <= -89.5) return "—";
+  if (!Number.isFinite(db) || db <= -89.5) return "н/д";
   const r = Math.round(db);
   return r < 0 ? `−${Math.abs(r)} дБ` : `${r} дБ`;
 }
