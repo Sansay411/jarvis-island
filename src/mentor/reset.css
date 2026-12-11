@@ -2759,8 +2759,8 @@ body.reset-window[data-theme="dark"] {
   min-height: 40px;
   gap: 14px;
   padding-inline: 12px;
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--graphite-1);
+  color: var(--text-1);
 }
 .rs-feed-top .rs-dots { margin-right: auto; }
 .rs-feed-top .rs-dots i:not(.is-on) { background: var(--graphite-4); }
