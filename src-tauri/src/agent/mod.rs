@@ -42,6 +42,25 @@ const HISTORY_BLOCK: usize = 8;
 /// the user it had pressed Enter after a cancelled confirmation.
 const NOT_EXECUTED: &str = r#"{"ok":false,"code":"not_executed","error":"Не выполнено: задачу остановили до этого действия."}"#;
 
+#[derive(Default)]
+struct CallBatch {
+    results: Vec<(ToolCall, AppResult<ToolOutput>)>,
+    cancelled: bool,
+}
+
+impl CallBatch {
+    fn record(&mut self, wave: impl IntoIterator<Item = (ToolCall, AppResult<ToolOutput>)>, cancel: &CancellationToken) {
+        for (call, result) in wave {
+            if matches!(result, Err(AppError::Cancelled)) {
+                self.cancelled = true;
+            } else {
+                self.results.push((call, result));
+            }
+        }
+        self.cancelled |= cancel.is_cancelled();
+    }
+}
+
 /// Models occasionally name a valid tool even when that tool was not offered
 /// in this turn. Never execute those calls: compact/offline turns omit whole
 /// families on purpose, and wrapping-up steps offer no side effects at all.
@@ -1095,9 +1114,11 @@ impl Agent {
                         req_msg.tool_calls.push(call.clone());
                         self.push_history(conversation_id, req_msg, None, None, persist);
                         self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
-                        let results = self.execute_calls(turn, &[call], None).await?;
-                        self.learn_from(turn, &text, &mut failed, &results);
-                        for (call, result) in results {
+                        let batch = self.execute_calls(turn, &[call], None).await;
+                        if !batch.cancelled {
+                            self.learn_from(turn, &text, &mut failed, &batch.results);
+                        }
+                        for (call, result) in batch.results {
                             let title = self.title_for(&call);
                             let output = match result {
                                 Ok(out) => out,
@@ -1106,6 +1127,9 @@ impl Agent {
                             };
                             let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
                             self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
+                            if batch.cancelled || turn.cancel.is_cancelled() {
+                                return Err(AppError::Cancelled);
+                            }
                             let answer = if output.ok {
                                 Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
                             } else if call.name == "media_control" {
@@ -1121,6 +1145,9 @@ impl Agent {
                                 self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
                                 return Ok(false);
                             }
+                        }
+                        if batch.cancelled || turn.cancel.is_cancelled() {
+                            return Err(AppError::Cancelled);
                         }
                     }
                     _ => {}
@@ -1375,8 +1402,9 @@ impl Agent {
             } else {
                 None
             };
-            let valid_results = if calls.is_empty() { Vec::new() } else { self.execute_calls(turn, &calls, vision.as_ref()).await? };
-            let mut valid_by_id: HashMap<String, (ToolCall, AppResult<ToolOutput>)> = valid_results
+            let batch = self.execute_calls(turn, &calls, vision.as_ref()).await;
+            let cancelled = batch.cancelled || turn.cancel.is_cancelled();
+            let mut valid_by_id: HashMap<String, (ToolCall, AppResult<ToolOutput>)> = batch.results
                 .into_iter()
                 .map(|(call, result)| (call.id.clone(), (call, result)))
                 .collect();
@@ -1385,8 +1413,8 @@ impl Agent {
             // next step can choose an offered tool instead of disappearing.
             let results: Vec<(ToolCall, AppResult<ToolOutput>)> = original_calls
                 .iter()
-                .map(|call| {
-                    valid_by_id.remove(&call.id).unwrap_or_else(|| {
+                .filter_map(|call| {
+                    valid_by_id.remove(&call.id).or_else(|| (!cancelled).then(|| {
                         (
                             call.clone(),
                             Err(AppError::invalid(format!(
@@ -1394,10 +1422,12 @@ impl Agent {
                                 call.name
                             ))),
                         )
-                    })
+                    }))
                 })
                 .collect();
-            self.learn_from(turn, &request, &mut failed, &results);
+            if !cancelled {
+                self.learn_from(turn, &request, &mut failed, &results);
+            }
             let mut images = Vec::new();
             let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
             for (call, res) in &results {
@@ -1441,6 +1471,9 @@ impl Agent {
                 };
                 step_results.push((call.name.clone(), call.arguments.clone(), content.clone()));
                 self.push_history(conversation_id, ChatMessage::tool_result(&call.id, content), Some(&title), Some(ok), persist);
+            }
+            if cancelled || turn.cancel.is_cancelled() {
+                return Err(AppError::Cancelled);
             }
             if guard.step(step_results.iter().map(|(n, a, r)| (n.as_str(), a.as_str(), r.as_str()))) {
                 tracing::warn!(turn = %turn.id, "same calls keep returning the same results, winding the turn up");
@@ -1742,7 +1775,7 @@ impl Agent {
         }
     }
 
-    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], vision: Option<&ToolVision>) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
+    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], vision: Option<&ToolVision>) -> CallBatch {
         // Parse and assess everything first.
         let mut prepared = Vec::new();
         for call in calls {
@@ -1774,9 +1807,9 @@ impl Agent {
         }
 
         // Execute in ordered waves: consecutive Low-risk parallel_safe calls run concurrently.
-        let mut out = Vec::with_capacity(prepared.len());
+        let mut batch = CallBatch::default();
         let mut iter = prepared.into_iter().peekable();
-        while iter.peek().is_some() {
+        while iter.peek().is_some() && !batch.cancelled && !turn.cancel.is_cancelled() {
             let can_parallel = iter.peek().is_some_and(|(_, a, r, p)| a.is_ok() && *p && *r == Risk::Low);
             if can_parallel {
                 let mut wave = Vec::new();
@@ -1787,21 +1820,14 @@ impl Agent {
                     let (call, args, risk, _) = wave.pop().unwrap();
                     let (a, scope) = args.unwrap();
                     let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
-                    if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
-                        return Err(AppError::Cancelled);
-                    }
-                    out.push((call, res));
+                    batch.record([(call, res)], &turn.cancel);
                 } else {
                     let futs = wave.into_iter().map(|(call, args, risk, _)| async move {
                         let (a, scope) = args.unwrap();
                         let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
                         (call, res)
                     });
-                    let wave_out = futures_util::future::join_all(futs).await;
-                    if turn.cancel.is_cancelled() || wave_out.iter().any(|(_, r)| matches!(r, Err(AppError::Cancelled))) {
-                        return Err(AppError::Cancelled);
-                    }
-                    out.extend(wave_out);
+                    batch.record(futures_util::future::join_all(futs).await, &turn.cancel);
                 }
             } else {
                 let (call, args, risk, _) = iter.next().unwrap();
@@ -1809,13 +1835,11 @@ impl Agent {
                     Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk, vision).await,
                     Err(e) => Err(e),
                 };
-                if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
-                    return Err(AppError::Cancelled);
-                }
-                out.push((call, res));
+                batch.record([(call, res)], &turn.cancel);
             }
         }
-        Ok(out)
+        batch.cancelled |= turn.cancel.is_cancelled();
+        batch
     }
 
     async fn ask_confirmation(&self, turn: &Turn, call: &ToolCall, title: &str, risk: Risk, args: &Value) -> AppResult<bool> {
@@ -2008,10 +2032,41 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_dangling_calls, external_tool_output, parse_tool_arguments, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
+    use super::{answer_dangling_calls, external_tool_output, parse_tool_arguments, retain_offered_calls, still_confirmed, truncate_chars, AppError, ApprovalScope, CallBatch, NOT_EXECUTED};
     use crate::ai::types::{ChatMessage, Role, ToolCall, ToolSpec};
     use crate::tools::ToolOutput;
     use serde_json::{json, Value};
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn cancelled_tool_batch_keeps_completed_results_from_both_waves() {
+        let call = |id: &str| ToolCall { id: id.into(), name: "tool".into(), arguments: "{}".into(), extra: None };
+        let cancel = CancellationToken::new();
+        let mut batch = CallBatch::default();
+        batch.record([(call("first"), Ok(ToolOutput::ok("Done", json!({}))))], &cancel);
+        cancel.cancel();
+        batch.record([
+            (call("interrupted"), Err(AppError::Cancelled)),
+            (call("completed"), Ok(ToolOutput::ok("Done", json!({})))),
+        ], &cancel);
+
+        assert!(batch.cancelled);
+        let mut assistant = ChatMessage::text(Role::Assistant, "");
+        assistant.tool_calls = ["first", "interrupted", "completed", "unstarted"].map(call).into();
+        let mut history = vec![assistant];
+        history.extend(batch.results.into_iter().map(|(call, result)| {
+            ChatMessage::tool_result(&call.id, json!({"ok": result.unwrap().ok}).to_string())
+        }));
+        let history = answer_dangling_calls(history);
+        for msg in &history[1..] {
+            match msg.tool_call_id.as_deref() {
+                Some("first" | "completed") => assert_eq!(msg.joined_text(), r#"{"ok":true}"#),
+                Some("interrupted" | "unstarted") => assert_eq!(msg.joined_text(), NOT_EXECUTED),
+                other => panic!("unexpected tool result: {other:?}"),
+            }
+        }
+        assert_eq!(history.len(), 5);
+    }
 
     #[test]
     fn unoffered_valid_tool_calls_are_never_executed() {
