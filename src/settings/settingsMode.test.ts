@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Settings } from "./SettingsApp";
-import { chooseMode, isLoopbackEndpoint, presetsForMode } from "./settingsMode";
+import { chooseMode, isLoopbackEndpoint, presetsForMode, selectOfflineOllamaProvider } from "./settingsMode";
 
 const presets = [
   { id: "jarvis-cloud", defaultModel: "deepseek-flash" },
@@ -21,6 +21,16 @@ const legacy: Pick<Settings, "provider" | "voice"> = {
 };
 
 describe("settings modes", () => {
+  it("keeps the Ollama endpoint and screen model when selecting a ready chat model", () => {
+    const provider = { ...legacy.provider, preset: "ollama", baseUrl: "http://127.0.0.1:21434/v1", visionModel: "llava:7b" };
+    expect(selectOfflineOllamaProvider(provider, "jarvis-qwen3.5:2b")).toMatchObject({
+      mode: "local", preset: "ollama", model: "jarvis-qwen3.5:2b", baseUrl: provider.baseUrl, visionModel: "llava:7b",
+    });
+    expect(selectOfflineOllamaProvider(legacy.provider, "jarvis-qwen3.5:2b")).toMatchObject({
+      mode: "local", preset: "ollama", baseUrl: "", visionModel: "",
+    });
+  });
+
   it("switches the text model and speech together without resetting hardware preferences", () => {
     const local = chooseMode(legacy, "local", presets);
     expect(local.provider).toMatchObject({ mode: "local", preset: "ollama", baseUrl: "", model: "", visionModel: "", fallbacks: [] });

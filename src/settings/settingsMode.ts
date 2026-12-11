@@ -35,6 +35,19 @@ export function isLoopbackEndpoint(value: string): boolean {
 
 type Preset = { id: string; defaultModel: string };
 
+export function selectOfflineOllamaProvider(provider: Settings["provider"], model: string): Settings["provider"] {
+  const sameServer = provider.preset === "ollama";
+  return {
+    ...provider,
+    mode: "local",
+    preset: "ollama",
+    baseUrl: sameServer ? provider.baseUrl : "",
+    model,
+    visionModel: sameServer ? provider.visionModel : "",
+    fallbacks: [],
+  };
+}
+
 export function presetsForMode<T extends Preset>(presets: readonly T[], mode?: AssistantMode): T[] {
   if (mode === "local") return presets.filter((p) => p.id === "ollama" || p.id === "lmstudio");
   if (mode === "own") return presets.filter((p) => !["auto", "jarvis-cloud", "ollama", "lmstudio"].includes(p.id));

@@ -10,7 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
 import { LOCAL_TTS_ID, offlineVoiceAfterPackDownload, offlineVoiceDownloadCompleted } from "./offlineVoice";
-import { apiOrigin, chooseMode, LOCAL_AUTO_VOICE, MODE_HINTS, MODES, presetsForMode, type AssistantMode } from "./settingsMode";
+import { apiOrigin, chooseMode, LOCAL_AUTO_VOICE, MODE_HINTS, MODES, presetsForMode, selectOfflineOllamaProvider, type AssistantMode } from "./settingsMode";
 import { settingsPlatformCopy } from "../lib/platform";
 import {
   CURATED_EDGE_VOICES,
@@ -1348,7 +1348,7 @@ export default function SettingsApp({
       const localVoice = supertonicVoice ?? ttsVoices.find((voice) => LOCAL_TTS_ID.test(voice.id))?.id;
       set((current) => ({
         ...current,
-        provider: { ...current.provider, mode: "local", preset: "ollama", baseUrl: "", model, visionModel: "", fallbacks: [] },
+        provider: selectOfflineOllamaProvider(current.provider, model),
         voice: {
           ...current.voice,
           engine: "local",
