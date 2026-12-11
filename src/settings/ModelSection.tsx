@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
 import { hasTauri } from "../lib/workspace-ipc";
 import { Row } from "./controls";
+import { isLoopbackEndpoint, type AssistantMode } from "./settingsMode";
 import {
   buildProbeBadges,
   isLocalOrCustomPreset,
@@ -28,6 +29,7 @@ export interface ProviderPreset {
 }
 
 export interface ProviderDraft {
+  mode?: AssistantMode;
   preset: string;
   baseUrl: string;
   model: string;
@@ -113,17 +115,6 @@ export interface ModelSectionQaMock {
   models?: ModelsListResult | null;
   probe?: ModelProbe | null;
   probeError?: string | null;
-}
-
-export interface OfflineVoicePackView {
-  ready: boolean;
-  loading: boolean;
-  sizeLabel: string;
-  downloading: boolean;
-  percent: number | null;
-  error: string | null;
-  onDownload: () => void;
-  onCancel: () => void;
 }
 
 interface OfflineProfile {
@@ -384,7 +375,6 @@ export function ModelSection({
   onPatchProvider,
   onTest,
   onUseOfflineModel,
-  offlineVoicePack,
   renderKeyField,
   qaMock,
 }: {
@@ -397,12 +387,13 @@ export function ModelSection({
   onPatchProvider: (patch: Partial<ProviderDraft>) => void;
   onTest: () => void;
   onUseOfflineModel?: (model: string) => void;
-  offlineVoicePack?: OfflineVoicePackView;
   renderKeyField: (baseUrl: string) => ReactNode;
   qaMock?: ModelSectionQaMock | null;
 }) {
   const isLocal = isLocalOrCustomPreset(preset.id);
   const effectiveUrl = (provider.baseUrl.trim() || preset.baseUrl).replace(/\/+$/, "");
+  const invalidLocalEndpoint = provider.mode === "local" && !isLoopbackEndpoint(effectiveUrl);
+  const cloud = provider.mode === "cloud";
 
   const [modelsList, setModelsList] = useState<ModelsListResult | null>(qaMock?.models ?? null);
   const [modelsLoading, setModelsLoading] = useState(false);
@@ -424,7 +415,7 @@ export function ModelSection({
   }, [qaMock]);
 
   const fetchModels = useCallback(async () => {
-    if (!isLocal || !effectiveUrl) {
+    if (!isLocal || !effectiveUrl || invalidLocalEndpoint) {
       setModelsList(null);
       setModelsError(null);
       return;
@@ -447,12 +438,12 @@ export function ModelSection({
     } finally {
       if (modelsSeq.current === seq) setModelsLoading(false);
     }
-  }, [isLocal, effectiveUrl, preset.id]);
+  }, [isLocal, effectiveUrl, invalidLocalEndpoint, preset.id]);
 
   const runProbe = useCallback(
     async (opts?: { active?: boolean; refresh?: boolean }) => {
       const model = provider.model.trim();
-      if (!isLocal || !effectiveUrl || !model) {
+      if (!isLocal || !effectiveUrl || invalidLocalEndpoint || !model) {
         setProbe(null);
         setProbeError(null);
         return;
@@ -486,7 +477,7 @@ export function ModelSection({
         }
       }
     },
-    [isLocal, effectiveUrl, preset.id, provider.model],
+    [isLocal, effectiveUrl, invalidLocalEndpoint, preset.id, provider.model],
   );
 
   const selectOfflineModel = useCallback(
@@ -520,7 +511,7 @@ export function ModelSection({
 
   const startOfflineDownload = useCallback(
     async (profile: OfflineProfile) => {
-      if (!hasTauri()) return;
+      if (!hasTauri() || invalidLocalEndpoint) return;
       setPull({ model: profile.target, status: "Подключаюсь…", done: 0, total: 0, state: "downloading", error: null });
       try {
         const prepared = await invoke<string>("ollama_prepare", {
@@ -540,7 +531,7 @@ export function ModelSection({
         }
       }
     },
-    [effectiveUrl, fetchModels, selectOfflineModel],
+    [effectiveUrl, fetchModels, invalidLocalEndpoint, selectOfflineModel],
   );
 
   const cancelOfflineDownload = useCallback(() => {
@@ -589,13 +580,12 @@ export function ModelSection({
     !modelsLoading && (modelsError !== null || (pull?.state === "error" && isOllamaConnectionError(pull.error ?? "")));
 
   const offlineCard = preset.id === "ollama" && (
-    <section className="offline-card" aria-label="Офлайн-режим">
+    <section className="offline-card" aria-label="Готовые модели Ollama">
       <div className="offline-head">
         <div>
-          <h3>Офлайн-режим</h3>
+          <h3>Готовые модели Ollama</h3>
           <p>
-            Разговор и команды остаются на этом компьютере. Интернет-поиск и свежие факты недоступны; для них используйте
-            онлайн-провайдера.
+            Выберите модель по объёму памяти компьютера. После первого скачивания она работает без сети.
           </p>
         </div>
       </div>
@@ -623,7 +613,7 @@ export function ModelSection({
                     Использовать
                   </button>
                 ) : (
-                  <button type="button" className="btn btn-primary" disabled={pullActive || !hasTauri()} onClick={() => void startOfflineDownload(profile)}>
+                  <button type="button" className="btn btn-primary" disabled={pullActive || invalidLocalEndpoint || !hasTauri()} onClick={() => void startOfflineDownload(profile)}>
                     {thisPull ? "Скачиваю…" : installedModelIds.has(profile.base) ? "Настроить" : "Скачать"}
                   </button>
                 )}
@@ -632,34 +622,6 @@ export function ModelSection({
           );
         })}
       </div>
-
-      {offlineVoicePack && (
-        <div className="offline-voice-pack">
-          <div>
-            <strong>Голос без интернета</strong>
-            <span>GigaAM v4 распознаёт речь, Supertonic 3 отвечает голосом на этом ПК.</span>
-          </div>
-          {offlineVoicePack.loading ? (
-            <span className="progress-text">Проверяю…</span>
-          ) : offlineVoicePack.ready ? (
-            <span className="ok-text">Готово</span>
-          ) : offlineVoicePack.downloading ? (
-            <span className="offline-pack-progress">
-              <span className="progress-text">Скачиваю{offlineVoicePack.percent !== null ? `, ${offlineVoicePack.percent}%` : "…"}</span>
-              <button type="button" className="btn" onClick={offlineVoicePack.onCancel}>
-                Отмена
-              </button>
-            </span>
-          ) : (
-            <span className="offline-pack-action">
-              {offlineVoicePack.error && <span className="error-text">{offlineVoicePack.error}</span>}
-              <button type="button" className="btn" disabled={!hasTauri()} onClick={offlineVoicePack.onDownload}>
-                {offlineVoicePack.error ? "Попробовать снова" : `Скачать, ${offlineVoicePack.sizeLabel}`}
-              </button>
-            </span>
-          )}
-        </div>
-      )}
 
       {pull && (
         <div className={`offline-progress${pull.state === "error" ? " is-error" : ""}`} role="status">
@@ -801,27 +763,9 @@ export function ModelSection({
 
   return (
     <div className="group">
-      <div className="mode-explainer" aria-label="Онлайн и офлайн режимы">
-        <div>
-          <strong>Онлайн</strong>
-          <span>Gemini, DeepSeek или Jarvis Cloud: лучшее качество ответов, интернет-поиск и свежие факты. Нужен интернет.</span>
-        </div>
-        <div>
-          <strong>Офлайн</strong>
-          <span>Ollama + GigaAM + Supertonic: разговор, память, напоминания и команды ПК без интернета. Свежие факты и веб-поиск недоступны.</span>
-          {preset.id !== "ollama" && (
-            <button
-              type="button"
-              className="mode-switch"
-              onClick={() => onPatchProvider({ preset: "ollama", baseUrl: "", model: "" })}
-            >
-              Настроить офлайн
-            </button>
-          )}
-        </div>
-      </div>
+      <h2>Модель для ответов</h2>
       <div className="group-rows">
-        <Row label="Провайдер">
+        {cloud ? <Row label="DeepSeek Flash" hint="Работает через Jarvis Cloud. Ключ не нужен."><span>Jarvis Cloud</span></Row> : <Row label={provider.mode === "local" ? "Сервер на компьютере" : "Провайдер"}>
           <select
             value={provider.preset}
             onChange={(e) => {
@@ -840,7 +784,9 @@ export function ModelSection({
               </option>
             ))}
           </select>
-        </Row>
+        </Row>}
+
+        {invalidLocalEndpoint && <p className="error-text">Укажите адрес на этом компьютере, например http://localhost:11434/v1.</p>}
 
         {offlineCard}
 
@@ -855,7 +801,7 @@ export function ModelSection({
             )}
             {hasLlmKey && llmKeyMatchesOrigin === false && preset.id !== "custom" && preset.id !== "gemini" && (
               <p className="probe-key-hint">
-                Сохранённый ключ относится к другому провайдеру — нажмите «Заменить», чтобы указать ключ для {preset.label}.
+                Сохранённый ключ относится к другому провайдеру. Нажмите «Заменить», чтобы указать ключ для {preset.label}.
               </p>
             )}
           </>
@@ -956,7 +902,7 @@ export function ModelSection({
 
         {showVisionFieldOutside && visionModelRow}
 
-        {preset.id !== "auto" && (!isLocal || preset.id !== "custom" || !showVisionFieldOutside) && (
+        {!cloud && preset.id !== "auto" && (!isLocal || preset.id !== "custom" || !showVisionFieldOutside) && (
           <details className="more">
             <summary>{isLocal ? "Дополнительные настройки сервера" : "Адрес API и модель для экрана"}</summary>
             {(!isLocal || preset.id !== "custom") && apiUrlRow}
@@ -967,9 +913,9 @@ export function ModelSection({
 
         {preset.id === "auto" ? (
           <p className="probe-key-hint">Gemini 3.1 Flash Lite отвечает на текст и изображения. Если Gemini недоступен, используется Jarvis Cloud.</p>
-        ) : (
+        ) : !cloud && provider.mode !== "local" ? (
           <FallbackRows provider={provider} presets={presets} onChange={(fallbacks) => onPatchProvider({ fallbacks })} />
-        )}
+        ) : null}
         <datalist id="gemini-models">
           {GEMINI_MODELS.map((m) => (
             <option key={m} value={m} />
@@ -977,7 +923,7 @@ export function ModelSection({
         </datalist>
 
         <Row label="Проверить подключение" hint="Короткий запрос к модели с текущими настройками.">
-          <button className="btn" disabled={busy} onClick={onTest}>
+          <button className="btn" disabled={busy || invalidLocalEndpoint || !hasTauri()} onClick={onTest}>
             {busy ? "Проверяю…" : "Проверить"}
           </button>
         </Row>

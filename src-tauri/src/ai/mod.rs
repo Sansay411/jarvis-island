@@ -120,6 +120,17 @@ pub fn is_local_url(base_url: &str) -> bool {
     })
 }
 
+pub fn is_loopback_url(base_url: &str) -> bool {
+    url::Url::parse(base_url.trim()).ok().is_some_and(|u| {
+        matches!(u.scheme(), "http" | "https") && match u.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        }
+    })
+}
+
 /// Keep JARVIS-managed compact Ollama models warm during active use without
 /// pinning several gigabytes indefinitely.
 pub const OLLAMA_OFFLINE_KEEP_ALIVE: &str = "15m";
@@ -173,6 +184,15 @@ pub fn resolve_key_for_url(preset_id: &str, base_url: &str, store: &Store, requi
 /// presets that need no key, so switching providers (or pointing at a local
 /// server) can't leak it elsewhere.
 pub fn client_from_settings(s: &Settings, store: &Store) -> AppResult<OpenAiCompatible> {
+    if s.local_mode()
+        && (!matches!(s.provider.preset.as_str(), "ollama" | "lmstudio" | "custom")
+            || !is_loopback_url(&s.provider.effective_base_url()))
+    {
+        return Err(AppError::invalid("Локальный режим требует адрес модели на этом компьютере, например http://localhost:11434/v1"));
+    }
+    if s.provider.mode == "own" && matches!(s.provider.preset.as_str(), "auto" | "jarvis-cloud" | "ollama" | "lmstudio") {
+        return Err(AppError::invalid("Выберите провайдера для режима «Свои ключи»"));
+    }
     if s.provider.preset == "auto" {
         let key = gemini::key();
         let preset = settings::preset(auto_preset(key.is_some()));
@@ -186,7 +206,7 @@ pub fn client_from_settings(s: &Settings, store: &Store) -> AppResult<OpenAiComp
     if s.provider.model.trim().is_empty() {
         return Err(AppError::invalid("Укажите модель в настройках"));
     }
-    if preset.id == "deepseek" && s.provider.base_url.trim().is_empty() {
+    if preset.id == "deepseek" && s.provider.mode != "own" && s.provider.base_url.trim().is_empty() {
         let (key, _) = llm_key_binding(store)?;
         if key.is_none() {
             // DeepSeek without an own key (installs from before Jarvis
@@ -209,7 +229,9 @@ fn auto_preset(has_gemini_key: bool) -> &'static str {
 }
 
 pub fn use_auto_provider(s: &mut Settings) {
-    s.provider = settings::ProviderSettings { temperature: s.provider.temperature, ..Default::default() };
+    if s.provider.mode.is_empty() {
+        s.provider = settings::ProviderSettings { temperature: s.provider.temperature, ..Default::default() };
+    }
 }
 
 /// Whether a failed request means the model can't serve right now (limit,
@@ -249,6 +271,9 @@ pub(crate) fn vision_model(settings: &Settings) -> &str {
 /// skipping the ones that can't be built and the main model itself.
 pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible) -> Vec<(String, OpenAiCompatible)> {
     let mut out: Vec<(String, OpenAiCompatible)> = Vec::new();
+    if s.local_mode() || s.provider.mode == "cloud" {
+        return out;
+    }
     if s.provider.preset == "auto" {
         let cloud = settings::preset("jarvis-cloud");
         if primary.base_url != cloud.base_url {
@@ -267,6 +292,12 @@ pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible)
             continue;
         }
         let mut alt = s.clone();
+        if s.provider.mode == "own" && matches!(preset.id, "jarvis-cloud" | "auto") {
+            continue;
+        }
+        if matches!(preset.id, "ollama" | "lmstudio") {
+            alt.provider.mode.clear();
+        }
         alt.provider.preset = preset.id.to_string();
         // The main provider's own URL override applies to its other models.
         alt.provider.base_url = if preset.id == s.provider.preset { s.provider.base_url.clone() } else { String::new() };
@@ -306,6 +337,20 @@ mod tests {
         replace_key_binding(&store, "https://new.example/v1", "new", write, delete).unwrap();
         assert_eq!(read(), (Some("new".into()), "https://new.example".into()));
         assert_eq!(vault.borrow().len(), 1);
+    }
+
+    #[test]
+    fn explicit_local_mode_rejects_remote_provider_and_backups() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.mode = "local".into();
+        settings.provider.preset = "ollama".into();
+        settings.provider.base_url = "http://remote.local:11434/v1".into();
+        assert!(super::client_from_settings(&settings, &store).is_err());
+        settings.provider.base_url = "http://[::1]:11434/v1".into();
+        let primary = super::client_from_settings(&settings, &store).unwrap();
+        assert!(super::fallback_clients(&settings, &store, &primary).is_empty());
+        assert!(!super::is_loopback_url("https://localhost.example/v1"));
     }
 
     #[test]

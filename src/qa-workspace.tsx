@@ -8,7 +8,7 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./island/island.css";
 import { WorkspaceView } from "./workspace/WorkspaceView";
-import SettingsApp from "./settings/SettingsApp";
+import SettingsApp, { type SpeechModel } from "./settings/SettingsApp";
 import type { ModelSectionQaMock } from "./settings/ModelSection";
 import { Eyes } from "./island/Eyes";
 import { BROW_H, bottomRadius, notchPath } from "./island/geometry";
@@ -16,7 +16,13 @@ import { useAgent, type ChatItem, type PlanStep } from "./store/agent";
 import { usePrefs } from "./store/prefs";
 import { ensureWorkspaceFeeds, useWorkspaceTts } from "./lib/workspace-ipc";
 
-type QaScene = "workspace-active" | "workspace-empty" | "settings-voice" | "settings-behaviour" | "settings-skills" | "settings-model" | "settings-persona" | "settings-memory";
+type QaScene = "workspace-active" | "workspace-empty" | "settings-voice" | "settings-behaviour" | "settings-skills" | "settings-model" | "settings-mode" | "settings-persona" | "settings-memory";
+
+const QA_SPEECH_MODELS: SpeechModel[] = [
+  { id: "gigaam-v4", kind: "stt", label: "GigaAM v4", size: 145_000_000, installed: true },
+  { id: "silero-vad", kind: "vad", label: "Silero VAD", size: 1_800_000, installed: true },
+  { id: "supertonic-3", kind: "tts", label: "Supertonic 3", size: 150_000_000, installed: false },
+];
 
 const QA_MODEL_MOCK: ModelSectionQaMock = {
   models: {
@@ -249,6 +255,7 @@ function getInitialScene(): QaScene {
     p === "settings-behaviour" ||
     p === "settings-skills" ||
     p === "settings-model" ||
+    p === "settings-mode" ||
     p === "settings-persona" ||
     p === "settings-memory" ||
     p === "workspace-active"
@@ -287,13 +294,16 @@ function QaWorkspaceApp() {
       {scene === "workspace-active" || scene === "workspace-empty" ? (
         <IslandWorkspaceFrame />
       ) : scene === "settings-voice" ? (
-        <SettingsApp initialSection="voice" />
+        <SettingsApp key={scene} initialSection="voice" qaInitialProvider={{ mode: "cloud" }} qaSpeechModels={QA_SPEECH_MODELS} />
+      ) : scene === "settings-mode" ? (
+        <SettingsApp key={scene} initialSection="model" qaInitialProvider={{ mode: "cloud" }} />
       ) : scene === "settings-skills" ? (
         <SettingsApp initialSection="skills" />
       ) : scene === "settings-model" ? (
         <SettingsApp
+          key={scene}
           initialSection="model"
-          qaInitialProvider={{ preset: "ollama", baseUrl: "", model: "qwen2.5:7b", visionModel: "" }}
+          qaInitialProvider={{ mode: "local", preset: "ollama", baseUrl: "", model: "qwen2.5:7b", visionModel: "" }}
           qaModelMock={QA_MODEL_MOCK}
         />
       ) : scene === "settings-persona" ? (
@@ -301,7 +311,7 @@ function QaWorkspaceApp() {
       ) : scene === "settings-memory" ? (
         <SettingsApp initialSection="memory" />
       ) : (
-        <SettingsApp initialSection="behaviour" />
+        <SettingsApp key={scene} initialSection="behaviour" />
       )}
 
       {/* Compact QA Scene Switcher Dock */}
@@ -329,12 +339,13 @@ function QaWorkspaceApp() {
           [
             ["workspace-active", "1 · Чат + План + TTS"],
             ["workspace-empty", "2 · Пустой чат + Сценарии"],
-            ["settings-voice", "3 · Настройки: Голос HD"],
+            ["settings-voice", "3 · Голос"],
             ["settings-behaviour", "4 · Настройки: Автопилот"],
             ["settings-skills", "5 · Настройки: Навыки"],
-            ["settings-model", "6 · Настройки: Модель"],
+            ["settings-model", "6 · Локальная модель"],
             ["settings-persona", "7 · Настройки: Облик и Характер"],
             ["settings-memory", "8 · Настройки: Память и уроки"],
+            ["settings-mode", "9 · Режим работы"],
           ] as [QaScene, string][]
         ).map(([id, label]) => {
           const on = scene === id;

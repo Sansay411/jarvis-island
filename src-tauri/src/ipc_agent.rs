@@ -79,6 +79,7 @@ pub struct SettingsView {
     pub presets: &'static [ProviderPreset],
     pub has_llm_key: bool,
     pub llm_key_matches_origin: bool,
+    pub llm_key_origin: String,
     pub has_voice_key: bool,
     pub has_azure_key: bool,
     pub azure_region: String,
@@ -115,6 +116,7 @@ fn settings_view(app: &AppHandle, store: &crate::store::Store) -> SettingsView {
         presets: PRESETS,
         has_llm_key,
         llm_key_matches_origin,
+        llm_key_origin: key_origin,
         has_voice_key: secrets::exists(secrets::VOICE_API_KEY),
         has_azure_key: crate::voice::azure::configured(),
         azure_region,
@@ -136,19 +138,41 @@ pub async fn settings_save(app: AppHandle, state: State<'_, AppState>, settings:
 fn voice_refresh_needed(old: &Settings, settings: &Settings) -> bool {
     serde_json::to_value(&old.voice).ok() != serde_json::to_value(&settings.voice).ok()
         || old.persona.address != settings.persona.address
-        || crate::store::settings::is_compact_offline_model(&old.provider.model)
-            != crate::store::settings::is_compact_offline_model(&settings.provider.model)
+        || old.local_speech_only() != settings.local_speech_only()
+        || old.provider.mode != settings.provider.mode
 }
 
-fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings) -> AppResult<()> {
+fn live_voice_restart_needed(old: &Settings, settings: &Settings) -> bool {
+    matches!(settings.voice.engine.as_str(), "auto" | "gemini-live")
+        && (old.voice.live_model != settings.voice.live_model || old.voice.live_voice != settings.voice.live_voice)
+}
+
+fn validate_settings_for_save(settings: &Settings) -> AppResult<()> {
+    if settings.local_mode() {
+        if !ai::is_loopback_url(&settings.provider.effective_base_url()) {
+            return Err(AppError::invalid("Для локального режима укажите адрес модели на этом компьютере"));
+        }
+        if settings.provider.model.trim().is_empty() {
+            return Err(AppError::invalid("Выберите модель для ответов в разделе «Режим работы»"));
+        }
+    }
+    Ok(())
+}
+
+fn save_settings(app: AppHandle, store: &crate::store::Store, mut settings: Settings) -> AppResult<()> {
     static SETTINGS_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
     let _edit = SETTINGS_EDIT.lock();
     let old = store.settings();
+    settings.apply_mode();
+    validate_settings_for_save(&settings)?;
     if old.launch_at_startup != settings.launch_at_startup {
         crate::sync_autostart(&app, settings.launch_at_startup)
             .map_err(|e| AppError::platform(format!("Автозапуск: {e}")))?;
     }
     store.save_settings(&settings)?;
+    if settings.local_speech_only() && !old.local_speech_only() {
+        app.state::<Arc<crate::voice::VoiceManager>>().stop_speaking();
+    }
     if old.shortcuts.workspace != settings.shortcuts.workspace
         || old.shortcuts.voice != settings.shortcuts.voice
         || old.shortcuts.clipboard != settings.shortcuts.clipboard
@@ -165,7 +189,9 @@ fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings
     let voice_changed = voice_refresh_needed(&old, &settings);
     let _ = app.emit("settings:changed", ());
     if voice_changed {
-        app.state::<Arc<crate::voice::VoiceManager>>().apply_settings();
+        app.state::<Arc<crate::voice::VoiceManager>>().apply_edited_settings(
+            live_voice_restart_needed(&old, &settings) || old.provider.mode != settings.provider.mode,
+        );
     }
     Ok(())
 }
@@ -230,7 +256,7 @@ fn save_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind, v
     if matches!(kind, SecretKind::Gemini) {
         crate::voice::gemini_tts::forget_refusal();
     }
-    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
+    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs | SecretKind::Gemini) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
     }
     let _ = app.emit("settings:changed", ());
@@ -253,7 +279,7 @@ fn clear_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind) 
     if matches!(kind, SecretKind::Azure) {
         let _ = secrets::delete(secrets::AZURE_SPEECH_REGION);
     }
-    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
+    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs | SecretKind::Gemini) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
     }
     let _ = app.emit("settings:changed", ());
@@ -271,8 +297,9 @@ pub struct ProviderTest {
 
 /// Send a tiny request to verify endpoint, key and model.
 #[tauri::command]
-pub async fn provider_test(state: State<'_, AppState>) -> AppResult<ProviderTest> {
-    let settings = state.store.settings();
+pub async fn provider_test(state: State<'_, AppState>, settings: Option<Settings>) -> AppResult<ProviderTest> {
+    let mut settings = settings.unwrap_or_else(|| state.store.settings());
+    settings.apply_mode();
     let client = ai::client_from_settings(&settings, &state.store)?;
     let started = Instant::now();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -955,6 +982,34 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_local_settings_requires_a_model() {
+        let mut settings = Settings::default();
+        settings.provider.mode = "local".into();
+        settings.provider.preset = "ollama".into();
+        for model in ["", "   "] {
+            settings.provider.model = model.into();
+            let error = validate_settings_for_save(&settings).unwrap_err();
+            assert_eq!(error.to_string(), "Выберите модель для ответов в разделе «Режим работы»");
+        }
+        settings.provider.model = "qwen:7b".into();
+        assert!(validate_settings_for_save(&settings).is_ok());
+    }
+
+    #[test]
+    fn live_voice_selection_needs_another_session_but_chat_voice_does_not() {
+        let mut old = Settings::default();
+        old.voice.engine = "gemini-live".into();
+        let mut new = old.clone();
+        new.voice.tts_rate = 1.5;
+        assert!(voice_refresh_needed(&old, &new));
+        assert!(!live_voice_restart_needed(&old, &new));
+        new.voice.live_voice = "Aoede".into();
+        assert!(live_voice_restart_needed(&old, &new));
+        new.voice.engine = "local".into();
+        assert!(!live_voice_restart_needed(&old, &new));
+    }
 
     #[test]
     fn compact_mode_switch_refreshes_voice_even_when_voice_settings_are_unchanged() {

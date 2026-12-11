@@ -45,10 +45,8 @@ const FALLBACK_SETTINGS: Settings = {
   voice: {
     enabled: true,
     engine: "local",
-    sttModel: "gigaam-v4",
     ttsVoice: "edge:ru-RU-DmitryNeural",
     ttsRate: 1.1,
-    ttsPitch: 0,
     autoSpeakReplies: false,
     wakeWord: false,
     realtimeUrl: "",
