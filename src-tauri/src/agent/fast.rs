@@ -414,14 +414,18 @@ fn format_num(v: f64) -> String {
     }
 }
 
-fn needs_desktop_context(text: &str) -> bool {
+fn needs_external_context(text: &str) -> bool {
     let has_cue = |s: &str| {
-        ["экран", "окн", "монитор", "диспле", "изображен", "картинк", "фотограф", "скрин"]
-            .iter()
-            .any(|cue| s.contains(cue))
+        [
+            "экран", "окн", "монитор", "диспле", "изображен", "картинк", "фотограф", "скрин",
+            "мою ", "моих ", "моего ", "моему ", "мы говорили",
+            "переведи это", "объясни это", "в этой строке", "в этом тексте",
+        ]
+        .iter()
+        .any(|cue| s.contains(cue))
             || s.split(|c: char| !c.is_alphanumeric()).any(|word| word == "фото")
     };
-    let quoted = [('«', '»'), ('"', '"'), ('“', '”')]
+    let quoted = [('«', '»'), ('"', '"'), ('“', '”'), ('„', '“')]
         .into_iter()
         .filter_map(|(open, close)| {
             let (before, rest) = text.split_once(open)?;
@@ -460,12 +464,10 @@ pub fn is_pure_knowledge_question(text: &str) -> bool {
         "установ", "скачай", "отправ", "телеграм", "почт", "письм", "заметк", "http://", "https://", "www.",
         ".ru", ".com", "2025", "2026", "последн", "актуальн", "свеж", "погугли", "в интернете",
         "меня", "мой ", "моя ", "мое ", "мои ", "моем ", "моей ", "я просил", "я говорил",
-        "мою ", "моих ", "моего ", "моему ", "я спрашивал", "мы обсуждали", "мы говорили",
-        "помнишь", "позавчера", "ранее", "прошлый раз",
+        "я спрашивал", "мы обсуждали", "помнишь", "позавчера", "ранее", "прошлый раз",
         "выделен", "скопирован", "отсюда", "оттуда",
-        "переведи это", "объясни это", "в этой строке", "в этом тексте",
     ];
-    if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) || needs_desktop_context(&s) {
+    if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) || needs_external_context(&s) {
         return false;
     }
     const KNOWLEDGE_STARTS: &[&str] = &[
@@ -1153,6 +1155,15 @@ mod tests {
         assert!(!is_pure_knowledge_question("Переведи на мониторе: заголовок"));
         assert!(!is_pure_knowledge_question("Переведи слово «выход» на экране"));
         assert!(!is_pure_knowledge_question("Объясни: что написано на экране?"));
+    }
+
+    #[test]
+    fn inline_translation_ignores_context_references_in_the_supplied_text_only() {
+        assert!(is_pure_knowledge_question("Переведи „в этой строке опечатка“ на английский"));
+        assert!(is_pure_knowledge_question("Переведи на английский: в этом тексте опечатка"));
+        assert!(is_pure_knowledge_question("Переведи «исправь мою ошибку» на английский"));
+        assert!(!is_pure_knowledge_question("Переведи это"));
+        assert!(!is_pure_knowledge_question("Переведи слово «опечатка» в этой строке"));
     }
 
     #[test]
