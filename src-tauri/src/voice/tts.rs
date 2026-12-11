@@ -459,6 +459,9 @@ pub fn is_cloud_voice(voice: &str) -> bool {
 /// for online use; without a local neural voice it falls back to the platform
 /// voice or fails honestly instead of using the network.
 pub fn voice_for_model(configured: &str, compact_offline: bool) -> String {
+    if configured == "local:auto" || compact_offline && configured.trim().is_empty() {
+        return local_voice();
+    }
     let chosen = if configured.trim().is_empty() { default_voice() } else { configured.trim().to_string() };
     if compact_offline && is_cloud_voice(&chosen) { local_voice() } else { chosen }
 }
@@ -513,11 +516,7 @@ pub fn local_voice() -> String {
 impl Speaker {
     /// `voice`: an id from `voices()`; empty = `default_voice()`.
     pub fn new(voice: &str, rate: f64) -> AppResult<Speaker> {
-        let voice = if voice.trim().is_empty() {
-            default_voice()
-        } else {
-            voice.trim().to_string()
-        };
+        let voice = voice_for_model(voice, false);
         if let Some(id) = voice.strip_prefix(super::edge::PREFIX) {
             return Ok(Speaker::Edge(
                 super::edge::EdgeVoice::new(id, rate)?,

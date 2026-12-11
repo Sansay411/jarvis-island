@@ -16,10 +16,8 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     voice: {
       enabled: true,
       engine: "local",
-      sttModel: "gigaam-v4",
       ttsVoice: "",
       ttsRate: 1.1,
-      ttsPitch: 0,
       autoSpeakReplies: false,
       wakeWord: false,
       realtimeUrl: "",
