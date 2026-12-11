@@ -363,6 +363,9 @@ fn quick_math(s: &str) -> Option<String> {
             .trim()
             .replace(',', ".");
         let n_str = right.trim().replace(',', ".");
+        if let Some(result) = decimal_result(&p_str, &n_str, '%') {
+            return Some(result);
+        }
         if let (Ok(p), Ok(n)) = (p_str.parse::<f64>(), n_str.parse::<f64>()) {
             let product = p * n;
             let result = if product.is_infinite() { p / 100.0 * n } else { product / 100.0 };
@@ -385,6 +388,9 @@ fn quick_math(s: &str) -> Option<String> {
         if parts.len() == 2 {
             let a_str = parts[0].trim().replace(',', ".");
             let b_str = parts[1].trim().replace(',', ".");
+            if let Some(result) = decimal_result(&a_str, &b_str, op) {
+                return Some(result);
+            }
             if let (Ok(a), Ok(b)) = (a_str.parse::<f64>(), b_str.parse::<f64>()) {
                 if !a.is_finite() || !b.is_finite() {
                     return None;
@@ -405,19 +411,94 @@ fn quick_math(s: &str) -> Option<String> {
     None
 }
 
+struct Decimal {
+    units: i128,
+    scale: u32,
+}
+
+impl Decimal {
+    fn parse(text: &str) -> Option<Self> {
+        let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+            None => (text, 0),
+        };
+        let unsigned = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        if unsigned == "." || unsigned.is_empty()
+            || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let fraction = fraction.trim_end_matches('0');
+        let sign = if mantissa.starts_with('-') { "-" } else { "" };
+        let mut units: i128 = format!("{sign}0{whole}{fraction}").parse().ok()?;
+        if units == 0 {
+            return Some(Self { units, scale: 0 });
+        }
+        let scale = i32::try_from(fraction.len()).ok()?.checked_sub(exponent)?;
+        if scale < 0 {
+            units = units.checked_mul(10_i128.checked_pow(scale.unsigned_abs())?)?;
+        } else if scale > 324 {
+            return None;
+        }
+        Some(Self { units, scale: scale.max(0) as u32 })
+    }
+
+    fn at_scale(&self, scale: u32) -> Option<i128> {
+        if self.units == 0 {
+            return Some(0);
+        }
+        self.units.checked_mul(10_i128.checked_pow(scale - self.scale)?)
+    }
+}
+
+fn decimal_result(left: &str, right: &str, op: char) -> Option<String> {
+    if op == '/' {
+        return None;
+    }
+    let (a, b) = (Decimal::parse(left)?, Decimal::parse(right)?);
+    let (units, scale) = match op {
+        '+' | '-' => {
+            let scale = a.scale.max(b.scale);
+            let (a, b) = (a.at_scale(scale)?, b.at_scale(scale)?);
+            let units = if op == '+' { a.checked_add(b)? } else { a.checked_sub(b)? };
+            (units, scale)
+        }
+        '*' | '%' => (a.units.checked_mul(b.units)?, a.scale + b.scale + if op == '%' { 2 } else { 0 }),
+        _ => return None,
+    };
+    if units == 0 {
+        return Some("0".into());
+    }
+    Some(render_decimal(units.unsigned_abs().to_string(), scale as i32, units < 0))
+}
+
 fn format_num(v: f64) -> String {
     if v == 0.0 {
         return "0".into();
     }
-    let exact = v.to_string();
-    if exact.split_once('.').is_some_and(|(_, fraction)| fraction.len() > 12) {
-        if let Ok(rounded) = format!("{v:.12}").parse::<f64>() {
-            if rounded != 0.0 && v.to_bits().abs_diff(rounded.to_bits()) <= 1 {
-                return rounded.to_string();
-            }
+    let scientific = format!("{:.14e}", v.abs());
+    let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+    let exponent: i32 = exponent.parse().expect("scientific exponent");
+    render_decimal(mantissa.replace('.', ""), 14 - exponent, v < 0.0)
+}
+
+fn render_decimal(mut digits: String, scale: i32, negative: bool) -> String {
+    if scale > 0 {
+        let scale = scale as usize;
+        if digits.len() > scale {
+            digits.insert(digits.len() - scale, '.');
+        } else {
+            digits = format!("0.{digits:0>scale$}");
         }
+        digits.truncate(digits.trim_end_matches('0').trim_end_matches('.').len());
+    } else {
+        digits.extend(std::iter::repeat_n('0', scale.unsigned_abs() as usize));
     }
-    exact
+    if negative {
+        digits.insert(0, '-');
+    }
+    digits
 }
 
 fn needs_external_context(text: &str) -> bool {
@@ -1125,7 +1206,12 @@ mod tests {
             ("100000000000 + 0.0625", "100000000000.0625"),
             ("0.000000000001 + 0.000000000001", "0.000000000002"),
             ("0.0000000000001 + 0.0000000000001", "0.0000000000002"),
+            ("0.3 - 0.2", "0.1"),
             ("0.1 + 0.2", "0.3"),
+            ("1000000000000000000 + 128", "1000000000000000128"),
+            ("15 * 24", "360"),
+            ("15 процентов от 2400", "360"),
+            ("10 / 3", "3.33333333333333"),
             ("0,1 + 0,2", "0.3"),
             ("0.00001 / 2", "0.000005"),
             ("1% от 0,001", "0.00001"),
