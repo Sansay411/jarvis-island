@@ -377,8 +377,7 @@ fn pull_line_value(line: &[u8]) -> Option<Value> {
     serde_json::from_str(line).ok()
 }
 
-async fn cancel_prepare(app: &AppHandle, root: &str, target: &str) -> AppError {
-    emit_pull(app, target, "Отменено", 0, 0, "cancelled", None);
+async fn cancel_prepare(root: &str, target: &str) -> AppError {
     let _ = ai::openai::http_client()
         .delete(format!("{root}/api/delete"))
         .timeout(Duration::from_secs(5))
@@ -386,6 +385,25 @@ async fn cancel_prepare(app: &AppHandle, root: &str, target: &str) -> AppError {
         .send()
         .await;
     AppError::Cancelled
+}
+
+async fn finish_ollama_pull<T>(
+    work: impl std::future::Future<Output = AppResult<T>>,
+    emit: impl FnOnce(&str, &'static str, Option<String>),
+) -> AppResult<T> {
+    let result = work.await;
+    match &result {
+        Ok(_) => emit("Готово", "done", None),
+        Err(AppError::Cancelled) => emit("Отменено", "cancelled", None),
+        Err(e) => emit("Ошибка", "error", Some(e.to_string())),
+    }
+    result
+}
+
+fn emit_pull_finished(app: &AppHandle, model: &str, status: &str, state: &'static str, error: Option<String>) {
+    let mut current = OLLAMA_PULL.lock();
+    *current = None;
+    emit_pull(app, model, status, 0, 0, state, error);
 }
 
 /// Pull a model through Ollama's native API with progress events.
@@ -411,14 +429,10 @@ pub async fn ollama_pull(app: AppHandle, base_url: String, model: String) -> App
     };
 
     emit_pull(&app, &model, "Подключаюсь…", 0, 0, "downloading", None);
-    if ensure_ollama_running_cancellable(&root, &cancel).await.is_err() {
-        emit_pull(&app, &model, "Отменено", 0, 0, "cancelled", None);
-        *OLLAMA_PULL.lock() = None;
-        return Err(AppError::Cancelled);
-    }
-    let result = pull_ollama_model(&app, &root, &model, &model, cancel.clone(), true).await;
-    *OLLAMA_PULL.lock() = None;
-    result
+    finish_ollama_pull(async {
+        ensure_ollama_running_cancellable(&root, &cancel).await?;
+        pull_ollama_model(&app, &root, &model, &model, &cancel).await
+    }, |status, state, error| emit_pull_finished(&app, &model, status, state, error)).await
 }
 
 #[tauri::command]
@@ -507,12 +521,8 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
     };
 
     emit_pull(&app, &target, "Подключаюсь…", 0, 0, "downloading", None);
-    if ensure_ollama_running_cancellable(&root, &cancel).await.is_err() {
-        emit_pull(&app, &target, "Отменено", 0, 0, "cancelled", None);
-        *OLLAMA_PULL.lock() = None;
-        return Err(AppError::Cancelled);
-    }
-    let result = async {
+    finish_ollama_pull(async {
+        ensure_ollama_running_cancellable(&root, &cancel).await?;
         // Reuse an already prepared JARVIS model instead of overwriting it:
         // deleting a model that existed before this command would destroy user data.
         let existing = prepared_model_exists(&cancel, Duration::from_secs(10), async {
@@ -526,17 +536,11 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
         if existing {
             emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
             let checked = tokio::select! {
-                _ = cancel.cancelled() => {
-                    emit_pull(&app, &target, "Отменено", 0, 0, "cancelled", None);
-                    return Err(AppError::Cancelled);
-                }
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
                 r = check_prepared_model_starts(&root, &target) => r,
             };
             match checked {
-                Ok(()) => {
-                    emit_pull(&app, &target, "Модель уже установлена", 0, 0, "done", None);
-                    return Ok(target);
-                }
+                Ok(()) => return Ok(target.clone()),
                 Err(_) => {
                     // A partial or stale JARVIS-managed derivative is cheap to
                     // recreate: its weights remain shared with the base model.
@@ -549,9 +553,9 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
                 }
             }
         }
-        pull_ollama_model(&app, &root, &model, &target, cancel.clone(), false).await?;
+        pull_ollama_model(&app, &root, &model, &target, &cancel).await?;
         if cancel.is_cancelled() {
-            return Err(cancel_prepare(&app, &root, &target).await);
+            return Err(AppError::Cancelled);
         }
         emit_pull(&app, &target, "Настраиваю контекст…", 0, 0, "downloading", None);
         let create = ai::openai::http_client()
@@ -568,22 +572,24 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
             }))
             .send();
         let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(cancel_prepare(&app, &root, &target).await),
+            _ = cancel.cancelled() => return Err(cancel_prepare(&root, &target).await),
             r = create => r.map_err(AppError::from)?,
         };
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = tokio::select! {
+            _ = cancel.cancelled() => return Err(cancel_prepare(&root, &target).await),
+            r = response.text() => r?,
+        };
         if !status.is_success() {
             let detail = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
                 .unwrap_or_else(|| format!("Ollama ответила HTTP {status}"));
-            emit_pull(&app, &target, "Ошибка", 0, 0, "error", Some(detail.clone()));
             return Err(AppError::Network(detail));
         }
         emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
         let checked = tokio::select! {
-            _ = cancel.cancelled() => return Err(cancel_prepare(&app, &root, &target).await),
+            _ = cancel.cancelled() => return Err(cancel_prepare(&root, &target).await),
             r = check_prepared_model_starts(&root, &target) => r,
         };
         let check_error = checked.err();
@@ -595,15 +601,10 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
                 .send()
                 .await;
             let detail = format!("Модель скачалась, но не запустилась: {detail}");
-            emit_pull(&app, &target, "Ошибка", 0, 0, "error", Some(detail.clone()));
             return Err(AppError::Network(detail));
         }
-        emit_pull(&app, &target, "Готово", 0, 0, "done", None);
-        Ok(target)
-    }
-    .await;
-    *OLLAMA_PULL.lock() = None;
-    result
+        Ok(target.clone())
+    }, |status, state, error| emit_pull_finished(&app, &target, status, state, error)).await
 }
 
 fn track_layer_progress(layers: &mut HashMap<String, (u64, u64)>, digest: &str, status: &str, done: u64, total: u64) -> (u64, u64) {
@@ -632,39 +633,31 @@ async fn await_pull<T>(
     }
 }
 
-async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model: &str, cancel: CancellationToken, emit_done: bool) -> AppResult<()> {
+async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model: &str, cancel: &CancellationToken) -> AppResult<()> {
     let request = ai::openai::http_client()
         .post(format!("{root}/api/pull"))
         .json(&json!({ "model": model, "stream": true }))
         .send();
-    let response = await_pull(&cancel, Duration::from_secs(60), request).await??;
+    let response = await_pull(cancel, Duration::from_secs(60), request).await??;
     let status = response.status();
     if !status.is_success() {
-        let body = await_pull(&cancel, Duration::from_secs(10), response.text()).await?.unwrap_or_default();
+        let body = await_pull(cancel, Duration::from_secs(10), response.text()).await?.unwrap_or_default();
         let detail = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| format!("Ollama ответила HTTP {status}"));
-        emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(detail.clone()));
         return Err(AppError::Network(detail));
     }
 
     let mut stream = response.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    let mut saw_success = false;
     let mut last_percent = None::<u64>;
     // Ollama reports every layer independently. Aggregate them so the UI does
     // not jump backwards when another digest starts or finishes.
     let mut layers: HashMap<String, (u64, u64)> = HashMap::new();
 
     loop {
-        let chunk = match await_pull(&cancel, Duration::from_secs(120), stream.next()).await {
-            Err(AppError::Cancelled) => {
-                emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
-                return Err(AppError::Cancelled);
-            }
-            result => result?,
-        };
+        let chunk = await_pull(cancel, Duration::from_secs(120), stream.next()).await?;
         let Some(chunk) = chunk else { break };
         let chunk = chunk.map_err(AppError::from)?;
         buf.extend_from_slice(&chunk);
@@ -673,7 +666,6 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
             let Some(v) = pull_line_value(&line) else { continue };
             if let Some(error) = v.get("error").and_then(Value::as_str) {
                 let error = error.chars().take(240).collect::<String>();
-                emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(error.clone()));
                 return Err(AppError::Network(error));
             }
             let status_text = v.get("status").and_then(Value::as_str).unwrap_or("").to_string();
@@ -682,12 +674,7 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
             if let Some(digest) = v.get("digest").and_then(Value::as_str) {
                 (done, total) = track_layer_progress(&mut layers, digest, &status_text, done, total);
             }
-            if status_text.eq_ignore_ascii_case("success") {
-                saw_success = true;
-                if emit_done {
-                    emit_pull(app, event_model, "Готово", total.max(done), total.max(done), "done", None);
-                }
-            } else {
+            if !status_text.eq_ignore_ascii_case("success") {
                 let percent = if total > 0 { done.saturating_mul(100) / total } else { 0 };
                 if Some(percent) != last_percent || total == 0 {
                     emit_pull(app, event_model, if status_text.is_empty() { "Скачиваю…" } else { status_text.as_str() }, done, total, "downloading", None);
@@ -701,24 +688,14 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
         if let Some(v) = pull_line_value(&buf) {
             if let Some(error) = v.get("error").and_then(Value::as_str) {
                 let error = error.chars().take(240).collect::<String>();
-                emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(error.clone()));
                 return Err(AppError::Network(error));
-            }
-            if v.get("status").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("success")) {
-                saw_success = true;
             }
         }
     }
     if cancel.is_cancelled() {
-        emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
         return Err(AppError::Cancelled);
     }
-    if emit_done {
-        // Ollama sometimes ends an already-present pull without an explicit
-        // success line; either way the model is usable when the stream closes.
-        let _ = saw_success;
-        emit_pull(app, event_model, "Готово", 0, 0, "done", None);
-    }
+    // Ollama sometimes ends an already-present pull without an explicit success line.
     Ok(())
 }
 
@@ -988,6 +965,27 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn pull_emits_a_terminal_state_even_before_the_first_response() {
+        let cancel = CancellationToken::new();
+        let work = await_pull(&cancel, Duration::from_secs(60), std::future::pending::<()>());
+        let stop = async { tokio::task::yield_now().await; cancel.cancel() };
+        let mut events = Vec::new();
+        let (result, ()) = tokio::join!(finish_ollama_pull(work, |_, state, error| events.push((state, error))), stop);
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert_eq!(events, [("cancelled", None)]);
+
+        let result = finish_ollama_pull(
+            await_pull(&CancellationToken::new(), Duration::ZERO, std::future::pending::<()>()),
+            |_, state, error| events.push((state, error)),
+        ).await;
+        assert!(matches!(result, Err(AppError::Timeout(_))));
+        assert!(matches!(&events[1..], [("error", Some(_))]));
+
+        finish_ollama_pull(std::future::ready(Ok(())), |_, state, error| events.push((state, error))).await.unwrap();
+        assert_eq!(events[2..], [("done", None)]);
+    }
+
     #[tokio::test]
     async fn only_a_not_found_response_marks_the_prepared_model_absent() {
         let cancel = CancellationToken::new();
