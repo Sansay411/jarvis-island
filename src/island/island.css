@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   pointer-events: none;
-  transition: opacity 180ms var(--ease-out);
+  transition: opacity var(--dur-enter) var(--ease-out);
 }
 .stage.is-hidden {
   opacity: 0;
@@ -29,11 +29,24 @@
   overflow: hidden;
 }
 
-.island-ambient {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  transition: background 320ms var(--ease-out);
+.island-plate {
+  fill: var(--obsidian);
+  stroke: var(--line-strong);
+  transition: stroke var(--dur-med) var(--ease-out), fill var(--dur-med) var(--ease-out);
+}
+.stage[data-live] .island-plate {
+  stroke: color-mix(in srgb, var(--amber), var(--line-strong) 52%);
+}
+.stage[data-island-mode="drop"] .island-plate {
+  fill: var(--select-deep);
+  stroke: var(--select);
+}
+.stage[data-island-mode="notice"] .island-plate {
+  stroke: var(--danger);
+}
+.stage.has-notch .island-plate {
+  fill: #000;
+  stroke: none;
 }
 
 .island-content {
@@ -363,7 +376,6 @@
 @media (prefers-reduced-motion: reduce) {
   .stage.has-notch .island-clip { transition: none; }
 }
-.stage.has-notch .island-ambient,
 .stage.has-notch .island-eyes {
   display: none;
 }
@@ -2729,8 +2741,9 @@
 }
 .wing-bar {
   width: 3px;
-  height: 4px;
-  border-radius: var(--r-pill);
+  height: 18px;
+  scale: 1 0.2;
+  border-radius: var(--r-xs);
   background: var(--text-2);
 }
 .wings.is-speaking .wing-bar {
@@ -2812,7 +2825,7 @@
   text-overflow: ellipsis;
 }
 .voice-clock.is-urgent .voice-clock-digits {
-  animation: timer-urgent 1s var(--ease-out) infinite;
+  color: var(--danger);
 }
 
 .voice-area-chip {
@@ -3131,18 +3144,7 @@
 }
 .compact-timer.is-urgent,
 .clock-row.is-urgent .clock-digits {
-  animation: timer-urgent 1s var(--ease-out) infinite;
-}
-@keyframes timer-urgent {
-  0%,
-  100% {
-    opacity: 1;
-    text-shadow: 0 0 8px var(--amber-glow);
-  }
-  50% {
-    opacity: 0.55;
-    text-shadow: none;
-  }
+  color: var(--danger);
 }
 .compact-timer.is-stopwatch {
   color: var(--text-1);
@@ -3156,18 +3158,8 @@
 }
 .is-running .clock-dot {
   background: var(--amber);
-  box-shadow: 0 0 6px var(--amber-glow);
-  animation: clock-blink 1s steps(2, jump-none) infinite;
-}
-@keyframes clock-blink {
-  50% {
-    opacity: 0.25;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .compact-timer.is-urgent,
-  .clock-row.is-urgent .clock-digits,
-  .is-running .clock-dot,
   .eq-bars.is-playing .eq-bar {
     animation: none;
   }

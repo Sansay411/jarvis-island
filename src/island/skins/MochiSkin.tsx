@@ -142,9 +142,7 @@ export function MochiSkin(props: EyesProps) {
     tilt.set(mood === "thinking" ? -7 : mood === "sleep" ? 4 : 0);
   }, [tx, ty, mood, sxBase, syBase, tilt]);
 
-  // A poke, a laugh or joy: a jiggle; sleep: slow breathing.
   const squish = useMotionValue(0);
-  const breath = useMotionValue(0);
   useEffect(() => {
     if (m.reduced) return;
     if (emote === "boop" || emote === "laugh" || emote === "surprised") {
@@ -156,22 +154,13 @@ export function MochiSkin(props: EyesProps) {
     const c = animate(squish, [0, 0.55, -0.35, 0], { duration: 0.62, ease: "easeInOut", repeat: 2 });
     return () => c.stop();
   }, [mood, m.reduced, squish]);
-  useEffect(() => {
-    if (m.reduced || mood !== "sleep") {
-      breath.set(0);
-      return;
-    }
-    const c = animate(breath, [0, 1, 0], { duration: 3.6, ease: "easeInOut", repeat: Infinity });
-    return () => c.stop();
-  }, [mood, m.reduced, breath]);
-
   const hopVel = useVelocity(m.hop);
   const voice = mood === "listening" || mood === "speaking";
   const lean = useTransform(() => m.gx.get() * 0.9 + (mood === "listening" ? 0.8 : 0));
   const stretch = useTransform(() => Math.max(-0.16, Math.min(0.16, -hopVel.get() * 0.0042)));
-  const sx = useTransform(() => sxBase.get() * (1 - stretch.get() * 0.6 + squish.get() * 0.09) * (1 + breath.get() * 0.025));
+  const sx = useTransform(() => sxBase.get() * (1 - stretch.get() * 0.6 + squish.get() * 0.09));
   const sy = useTransform(
-    () => syBase.get() * (1 + stretch.get() - squish.get() * 0.12) * (1 - breath.get() * 0.035) * (1 + (voice ? m.lvl.get() * 0.07 : 0)),
+    () => syBase.get() * (1 + stretch.get() - squish.get() * 0.12) * (1 + (voice ? m.lvl.get() * 0.07 : 0)),
   );
   const body = useTransform(() => blobPath(sx.get(), sy.get(), lean.get()));
   const bodyY = useTransform(() => m.hop.get() * 0.95);
@@ -324,25 +313,6 @@ export function MochiSkin(props: EyesProps) {
         {smile && <motion.path d={smileD} stroke={INK} strokeWidth={0.6} strokeLinecap="round" fill="none" />}
         {frown && <motion.path d={frownD} stroke={INK} strokeWidth={0.6} strokeLinecap="round" fill="none" />}
       </motion.g>
-
-      {/* Sleep: little z's float up from the top right */}
-      {sleep && !m.reduced && (
-        <g fill="#f7f5f0" fontFamily="Onest Variable, sans-serif" fontWeight={700}>
-          {[0, 1, 2].map((i) => (
-            <motion.text
-              key={i}
-              x={CX + RX * 0.7 + i * 2.2}
-              y={CY - RY * 0.4}
-              fontSize={3 + i * 0.9}
-              initial={{ opacity: 0, y: 0 }}
-              animate={{ opacity: [0, 0.85, 0], y: [0, -5 - i * 2] }}
-              transition={{ duration: 2.4, delay: i * 0.8, repeat: Infinity, repeatDelay: 0.2 }}
-            >
-              z
-            </motion.text>
-          ))}
-        </g>
-      )}
 
       <ActivityGlyph activity={activity} color="#f7f5f0" variant="soft" reduced={m.reduced} scale={scale} />
     </svg>

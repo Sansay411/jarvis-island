@@ -1,8 +1,5 @@
 // Voice conversation, built around the face: the eyes stay in the centre of
-// the brow and the sound spreads from them as two short wings — the newest
-// level next to the eyes, older ones drifting outward, the mic while the user
-// talks, JARVIS's own output (amber) while it speaks. Below sits the line
-// being said; a running timer or stopwatch gets its own pill under it.
+// the brow and the sound is shown as two short level meters.
 
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -14,6 +11,8 @@ import { useAgent } from "../../store/agent";
 import { useArea } from "../../store/area";
 import { useNextTimer, type Reminder } from "../../store/reminders";
 import { clock, elapsedMs, useStopwatch, useTick } from "../../store/stopwatch";
+import { usePrefs } from "../../store/prefs";
+import { useInterfaceReducedMotion } from "../../styles/motion";
 
 const WING = 4;
 const LABEL: Record<VoiceState, string> = {
@@ -30,39 +29,33 @@ const LABEL: Record<VoiceState, string> = {
 /** Two mirrored wings of bars on either side of the eyes. */
 function Wings({ state }: { state: VoiceState }) {
   const bars = useRef<(HTMLSpanElement | null)[]>([]);
-  const history = useRef<number[]>(new Array(WING).fill(0));
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const reduced = useInterfaceReducedMotion(usePrefs((s) => s.reduceMotion));
 
   useEffect(() => {
-    let raf = 0;
-    let last = 0;
-    let phase = 0;
-    const frame = (t: number) => {
-      raf = requestAnimationFrame(frame);
-      if (t - last < 40) return; // ~25 fps is plenty for audio levels
-      last = t;
-      const s = stateRef.current;
-      const level = s === "speaking" ? outputLevel.get() : s === "hearing" || s === "listening" ? inputLevel.get() : 0;
-      const h = history.current;
-      h.pop();
-      h.unshift(level);
-      phase += 0.35;
+    const signal = state === "speaking" ? outputLevel : state === "hearing" || state === "listening" ? inputLevel : null;
+    let frame: number | null = null;
+    const paint = () => {
+      frame = null;
+      const level = Math.max(0, Math.min(1, signal?.get() ?? 0));
       for (let i = 0; i < WING * 2; i++) {
-        // Left wing: index 0 is the outermost; right wing: WING is next to the eyes.
-        const lag = i < WING ? WING - 1 - i : i - WING;
-        const v = h[lag] ?? 0;
-        const height =
-          s === "thinking"
-            ? 4 + 3 * (0.5 + 0.5 * Math.sin(phase - lag * 0.9)) // a slow ripple while thinking
-            : 4 + v * (18 - lag * 3);
+        const step = i < WING ? WING - 1 - i : i - WING;
+        const strength = Math.max(0, Math.min(1, level * WING - step));
         const el = bars.current[i];
-        if (el) el.style.height = `${height.toFixed(1)}px`;
+        if (el) {
+          el.style.scale = `1 ${reduced ? 0.55 : 0.2 + strength * (0.8 - step * 0.1)}`;
+          el.style.opacity = reduced && strength < 0.5 ? "0.35" : "";
+        }
       }
     };
-    raf = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(raf);
-  }, []);
+    paint();
+    const off = signal?.on("change", () => {
+      if (frame === null && !document.hidden) frame = requestAnimationFrame(paint);
+    });
+    return () => {
+      off?.();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [state, reduced]);
 
   const bar = (i: number) => <span key={i} ref={(el) => void (bars.current[i] = el)} className="wing-bar" style={{ opacity: 1 - (i < WING ? WING - 1 - i : i - WING) * 0.18 }} />;
   return (
@@ -195,7 +188,7 @@ export function VoiceView() {
       </div>
       <p className={`voice-line${mine ? " is-user" : ""}`} aria-live="polite">
         {words.length === 0 && state !== "error" ? (
-          <span className="voice-hint">{state === "thinking" ? "Секунду…" : "Говорите — я слушаю"}</span>
+          <span className="voice-hint">{state === "thinking" ? "Готовлю ответ" : "Говорите"}</span>
         ) : (
           words.map((w, i) => (
             <span key={`${words.length}-${i}`} className={i === words.length - 1 && state !== "error" ? "word is-new" : "word"}>

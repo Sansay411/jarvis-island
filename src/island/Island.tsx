@@ -2,8 +2,8 @@
 // Geometry is driven by springs; the native hit-tester receives the target
 // rect on every state change so the transparent canvas never blocks clicks.
 
-import { AnimatePresence, motion, useMotionValue, useSpring, useTransform } from "motion/react";
-import { duration, easeOut, springs, useInterfaceReducedMotion } from "../styles/motion";
+import { AnimatePresence, LayoutGroup, motion, useMotionValue, useSpring, useTransform } from "motion/react";
+import { duration, easeOut, instant, springs, useInterfaceReducedMotion } from "../styles/motion";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "@tauri-apps/api/core";
@@ -415,34 +415,7 @@ export function Island() {
   const companionOut = useCompanionOut();
   const voiceState = useVoice((s) => s.state);
 
-  // Eyes follow live `outputLevel` whenever voice session OR standalone TTS is speaking.
-  const speaking = useRef(false);
-  speaking.current = voiceState === "speaking" || ttsSpeaking;
-  const fallbackPulse = useMotionValue(0);
-  useEffect(() => {
-    if (!ttsSpeaking || reduced) {
-      fallbackPulse.set(0);
-      return;
-    }
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = (now: number) => {
-      // Yield 100% to real PCM output amplitude if `voice:level` is active.
-      if (outputLevel.get() > 0.025) {
-        fallbackPulse.set(0);
-      } else {
-        const dt = (now - t0) / 1000;
-        fallbackPulse.set(0.32 + 0.24 * Math.sin(dt * 10.5) + 0.14 * Math.sin(dt * 4.3));
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [ttsSpeaking, reduced, fallbackPulse]);
-
-  const voiceLevel = useTransform(() =>
-    speaking.current ? Math.max(outputLevel.get(), fallbackPulse.get()) : inputLevel.get(),
-  );
+  const voiceLevel = voiceState === "speaking" || ttsSpeaking ? outputLevel : inputLevel;
 
   const timerFinale = useTimerFinale(timer?.dueAt ?? null);
   const clockRows = useClockRows();
@@ -597,18 +570,6 @@ export function Island() {
   const svgW = useTransform(() => w.get() + (notch.hasNotch ? 0 : shoulderFor(h.get()) * 2));
   const svgLeft = useTransform(h, (hv) => notch.hasNotch ? 0 : -shoulderFor(hv));
 
-  // State-derived ambient bottom glow (zero generic gradients; strictly real state).
-  const ambientGlow = useMemo(() => {
-    // One source of light: JARVIS itself, a low amber line at the lower
-    // rim while it talks or works. The cover of what plays tints only the
-    // timeline — washing half the deck in it read as a smear (2026-11-21).
-    if (lip || mode === "compact") return "none";
-    if (ttsSpeaking || mode === "voice" || missionActive) {
-      return "radial-gradient(46% 14% at 50% 100%, rgba(var(--skin-rgb, 255, 178, 63), 0.16) 0%, rgba(var(--skin-rgb, 255, 178, 63), 0.04) 60%, transparent 100%)";
-    }
-    return "none";
-  }, [lip, mode, ttsSpeaking, missionActive]);
-
   // Gaze follows the pointer while it is over the island.
   const lookX = useSpring(0, { stiffness: 200, damping: 24 });
   const onPointerMove = (e: ReactPointerEvent) => {
@@ -620,6 +581,9 @@ export function Island() {
   return (
     <div
       className={`stage${notch.hasNotch ? " has-notch" : ""}${visible ? "" : " is-hidden"}${withMedia && mediaPlaying ? " is-music" : ""}`}
+      data-motion={reduced ? "reduce" : undefined}
+      data-island-mode={mode}
+      data-live={ttsSpeaking || mode === "voice" || missionActive ? "" : undefined}
       data-skin={skin}
       style={{
         ...skinCssVars(skin),
@@ -628,6 +592,7 @@ export function Island() {
         ["--compact-height" as string]: `${dims.h}px`,
       }}
     >
+      <LayoutGroup id="island">
       <motion.div
         className="island"
         style={{ width: w, height: h }}
@@ -644,32 +609,19 @@ export function Island() {
         }}
       >
         <motion.svg className="island-shape" style={{ width: svgW, height: h, left: svgLeft }} aria-hidden="true">
-          <defs>
-            <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-              <stop offset="0.52" stopColor="#ffffff" stopOpacity="0.045" />
-              <stop offset="1" stopColor="#ffffff" stopOpacity="0.14" />
-            </linearGradient>
-            <radialGradient id="sheen" cx="0.5" cy="0" r="0.96">
-              <stop offset="0" stopColor="#111116" />
-              <stop offset="0.58" stopColor="#070709" />
-              <stop offset="1" stopColor="#040406" />
-            </radialGradient>
-          </defs>
-          <motion.path d={d} fill={notch.hasNotch ? "#000" : "url(#sheen)"} stroke={notch.hasNotch ? "none" : "url(#rim)"} strokeWidth={1} />
+          <motion.path d={d} className="island-plate" strokeWidth={1} />
         </motion.svg>
 
         <motion.div className="island-clip" style={{ top: mode === "compact" ? 0 : notch.top, borderBottomLeftRadius: r, borderBottomRightRadius: r }}>
-          <div className="island-ambient" style={{ background: ambientGlow }} aria-hidden="true" />
-
           <AnimatePresence initial={false} mode="popLayout">
             {mode !== "workspace" && (
               <motion.div
                 key={mode}
                 className="island-content"
                 style={{ width: dims.w, height: dims.h - (mode === "compact" ? 0 : notch.top) }}
-                initial={{ opacity: 0, scale: 0.99 }}
-                animate={{ opacity: 1, scale: 1, transition: { duration: reduced ? 0 : duration.enter, ease: easeOut } }}
+                initial={reduced ? false : { opacity: 0, y: -5 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={reduced ? instant : { opacity: { duration: duration.enter, ease: easeOut }, y: springs.control }}
                 exit={{ opacity: 0, transition: { duration: reduced ? 0 : duration.exit } }}
               >
                 {mode === "compact" && <CompactView />}
@@ -714,16 +666,20 @@ export function Island() {
               aria-hidden={mode !== "workspace"}
               inert={mode !== "workspace"}
               initial={false}
-              animate={{ opacity: mode === "workspace" ? 1 : 0 }}
-              transition={{ duration: reduced ? 0 : 0.12 }}
+              animate={{ opacity: mode === "workspace" ? 1 : 0, y: mode === "workspace" || reduced ? 0 : -6 }}
+              transition={reduced ? instant : { opacity: { duration: duration.enter, ease: easeOut }, y: springs.control }}
             >
               <WorkspaceView visible={mode === "workspace"} />
             </motion.div>
           )}
         </motion.div>
 
-        <div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}`} style={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}>
-          <Eyes
+        <motion.div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}`}
+          initial={false}
+          animate={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}
+          transition={reduced ? instant : springs.shell}
+        >
+          {visible && !(companionOut && !lip) && !notch.hasNotch && <Eyes
             mood={mode === "voice" ? voiceMood(voiceState, agentMood) : moodFor(mode, agentMood, hovered, ttsSpeaking)}
             level={voiceLevel}
             lookX={mode === "compact" ? zero : lookX}
@@ -737,9 +693,10 @@ export function Island() {
             alarm={mode === "notice"}
             activity={activity}
             onBoop={lip ? undefined : () => emote("boop")}
-          />
-        </div>
+          />}
+        </motion.div>
       </motion.div>
+      </LayoutGroup>
     </div>
   );
 }

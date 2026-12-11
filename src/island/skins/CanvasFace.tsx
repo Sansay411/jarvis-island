@@ -2,13 +2,12 @@
 // «Синапс», «Затмение», «Ртуть», «Плазма»). It sizes the backing store to
 // scale × devicePixelRatio, maps drawing units to the 44×30 face box (with a
 // margin of `pad` units around it for glow, trails and corona), snapshots the
-// shared face motion into a plain `FaceFrame` and runs the frame loop:
-// full rate while JARVIS is busy, a slow idle rate otherwise, nothing while
-// the window is hidden, and only on motion changes under reduced motion.
+// shared face motion into a plain `FaceFrame`.
 
 import { useEffect, useRef } from "react";
 import type { Activity, Emote } from "../../store/emote";
 import { ActivityGlyph } from "./ActivityGlyph";
+import { createFrameDriver } from "./frameDriver";
 import type { EyeMood, EyesProps } from "./types";
 import { BOX_H, BOX_W, EYE_W, lidClip, type FaceMotion } from "./useFaceMotion";
 
@@ -69,15 +68,13 @@ export interface CanvasFaceProps {
   m: FaceMotion;
   pad: number;
   draw: (f: FaceFrame) => void;
-  /** Frames per second while idle (default 24). */
-  idleFps?: number;
   glyphColor: string;
 }
 
-const BUSY: ReadonlySet<EyeMood> = new Set(["attentive", "thinking", "listening", "speaking", "happy", "error"]);
+const LIVE: ReadonlySet<EyeMood> = new Set(["thinking", "listening", "speaking"]);
 
-export function CanvasFace({ face, m, pad, draw, idleFps = 24, glyphColor }: CanvasFaceProps) {
-  const { mood, scale = 1, emote = null, bob = false, alarm = false, activity = null, onBoop } = face;
+export function CanvasFace({ face, m, pad, draw, glyphColor }: CanvasFaceProps) {
+  const { mood, scale = 1, emote = null, emoteSeq, bob = false, alarm = false, activity = null, onBoop } = face;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const clock = useRef({ t: 0, first: true });
   const drawRef = useRef(draw);
@@ -177,40 +174,43 @@ export function CanvasFace({ face, m, pad, draw, idleFps = 24, glyphColor }: Can
   const frameRef = useRef(frame);
   frameRef.current = frame;
 
-  // Redraw on every change of the shared motion (blinks, gaze, emotes):
-  // under reduced motion this is the only thing that draws.
-  useEffect(() => {
-    frameRef.current(0);
-    const values = [m.gx, m.lift, m.lvl, m.blinkL, m.blinkR, m.widen, m.sizeL, m.sizeR, m.lidL, m.lidR, m.tiltL, m.tiltR, m.life, m.hop];
-    const offs = values.map((v) => v.on("change", () => live.current.reduced && frameRef.current(0)));
-    return () => offs.forEach((off) => off());
-  }, [mood, emote, activity, scale, m.reduced]);
+  const { gx, lift, lvl, hL, hR, leftX, rightX, yL, yR, lidL, lidR, tiltL, tiltR, life, hop, widen, blinkL, blinkR, sizeL, sizeR, reduced } = m;
 
   useEffect(() => {
-    if (m.reduced) {
-      frameRef.current(0);
-      return;
-    }
-    const busy = BUSY.has(mood) || Boolean(activity) || Boolean(emote) || bob || alarm;
-    const minMs = busy ? 0 : 1000 / idleFps;
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      if (document.hidden) {
-        last = now;
-        return;
-      }
-      const ms = now - last;
-      if (ms + 1 < minMs) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const continuous = !reduced && (LIVE.has(mood) || Boolean(activity) || Boolean(emote) || bob || alarm);
+    let last: number | null = null;
+    const driver = createFrameDriver((now) => {
+      const dt = continuous && last !== null ? Math.min(0.07, (now - last) / 1000) : 0;
       last = now;
-      const dt = Math.min(0.07, ms / 1000);
       clock.current.t += dt;
       frameRef.current(dt);
+    }, { request: (cb) => window.requestAnimationFrame(cb), cancel: (id) => window.cancelAnimationFrame(id) }, continuous);
+    let intersecting = typeof IntersectionObserver === "undefined";
+    const sync = () => {
+      const visible = intersecting && !document.hidden;
+      if (!visible) last = null;
+      driver.setVisible(visible);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [mood, emote, activity, bob, alarm, scale, m.reduced, idleFps]);
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
+      intersecting = Boolean(entry?.isIntersecting);
+      sync();
+    });
+    observer?.observe(canvas);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("resize", driver.invalidate);
+    const values = [gx, lift, lvl, hL, hR, leftX, rightX, yL, yR, lidL, lidR, tiltL, tiltR, life, hop, widen, blinkL, blinkR, sizeL, sizeR];
+    const offs = values.map((v) => v.on("change", driver.invalidate));
+    sync();
+    return () => {
+      driver.setVisible(false);
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("resize", driver.invalidate);
+      offs.forEach((off) => off());
+    };
+  }, [mood, emote, emoteSeq, activity, bob, alarm, scale, pad, reduced, gx, lift, lvl, hL, hR, leftX, rightX, yL, yR, lidL, lidR, tiltL, tiltR, life, hop, widen, blinkL, blinkR, sizeL, sizeR]);
 
   return (
     <span
