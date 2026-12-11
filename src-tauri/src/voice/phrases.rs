@@ -11,9 +11,9 @@ pub struct PhraseSplitter {
 }
 
 /// Turbo first-clause flush: on the very first emitted chunk of a response,
-/// flush on `,`, `—`, `–`, `:`, `;` (or spaced `-`) once >= 24 chars (3–5 words)
-/// have arrived so synthesis begins ~2–3× sooner.
-const MIN_FIRST_CLAUSE: usize = 24;
+/// flush on `,`, `—`, `–`, `:`, `;` (or spaced `-`) once >= 18 chars (2–4 words)
+/// have arrived so synthesis begins sooner without cutting tiny 2-word openers.
+const MIN_FIRST_CLAUSE: usize = 18;
 
 /// Short fragments are held back and joined with the next sentence so
 /// speech doesn't stutter phrase by phrase.
@@ -109,7 +109,33 @@ pub fn speakable(text: &str) -> String {
             out.push_str(l);
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    expand_spoken_units(&out.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn expand_spoken_units(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+        if !c.is_ascii_digit() {
+            continue;
+        }
+        let temp = rest.strip_prefix(' ').unwrap_or(rest);
+        if let Some(tail) = rest.strip_prefix('%') {
+            out.push_str(" процентов");
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix('₽') {
+            out.push_str(" рублей");
+            rest = tail;
+        } else if let Some(tail) = temp.strip_prefix("°C").or_else(|| temp.strip_prefix("°С")) {
+            if !tail.starts_with(char::is_alphabetic) {
+                out.push_str(" градусов");
+                rest = tail;
+            }
+        }
+    }
+    out
 }
 
 fn strip_numbered(t: &str) -> &str {
@@ -210,6 +236,17 @@ mod tests {
     #[test]
     fn markdown_becomes_plain_speech() {
         let s = speakable("## Итог\n- **Громкость**: 30%\n1. Открыл [документацию](https://example.com)\n```\ncode\n```\nСм. https://x.y/z");
-        assert_eq!(s, "Итог Громкость: 30% Открыл документацию См. ссылка");
+        assert_eq!(s, "Итог Громкость: 30 процентов Открыл документацию См. ссылка");
+    }
+
+    #[test]
+    fn spoken_units_expand_after_markdown_and_list_cleanup() {
+        assert_eq!(
+            speakable("1. **Температура:** 22°C, влажность 45%, цена 500₽"),
+            "Температура: 22 градусов, влажность 45 процентов, цена 500 рублей"
+        );
+        assert_eq!(speakable("-3 °C и 0°С"), "-3 градусов и 0 градусов");
+        assert_eq!(speakable("Курсы в ₽, метки °C и 2°CX"), "Курсы в ₽, метки °C и 2°CX");
+        assert_eq!(speakable(""), "");
     }
 }

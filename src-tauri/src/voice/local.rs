@@ -919,6 +919,7 @@ impl VoiceManager {
             pl.start_turn(seed, Heard::Addressed);
         }
         let mut level_tick = tokio::time::interval(Duration::from_millis(33));
+        let mut dormant_ticks: u8 = 0;
         let mut last_mic=Instant::now();
         let mut stale_seen=0;
         let mut utt_levels = UttLevels::default();
@@ -1545,6 +1546,16 @@ impl VoiceManager {
                     pl.refresh_state(&vad);
                 }
                 _ = level_tick.tick() => {
+                    // When completely dormant (not awake, no active turn/hold/playback),
+                    // skip 5 of 6 ticks (~200 ms cadence instead of 33 ms) to cut idle CPU wakeups.
+                    if !pl.awake && !pl.turn_active && pl.held.is_none() && !pl.playback_pending && !pl.sleep_after_reply && !pl.ending {
+                        dormant_ticks = dormant_ticks.wrapping_add(1);
+                        if dormant_ticks % 6 != 0 {
+                            continue;
+                        }
+                    } else {
+                        dormant_ticks = 0;
+                    }
                     // Held, and nothing is being said or recognised any more:
                     // the words (if any) did not interrupt - go on. A long
                     // stretch of sound (a film) cannot hold the reply forever.

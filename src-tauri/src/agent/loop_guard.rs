@@ -10,12 +10,16 @@ use std::hash::{Hash, Hasher};
 
 /// Steps in a row with nothing new before the turn is wound up.
 pub const STUCK_STEPS: u32 = 2;
+/// Consecutive failing steps on the same tool (even with tweaked args) before stopping.
+pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
 
 #[derive(Default)]
 pub struct LoopGuard {
     /// (tool, arguments) → hash of the last result.
     seen: HashMap<(String, String), u64>,
     stuck: u32,
+    /// Last single-tool error streak: (tool_name, consecutive_error_steps).
+    error_streak: Option<(String, u32)>,
 }
 
 fn hash(s: &str) -> u64 {
@@ -24,12 +28,18 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
+fn is_error_result(result: &str) -> bool {
+    result.contains("\"ok\":false") || result.contains("\"ok\": false")
+}
+
 impl LoopGuard {
     /// Record one step's calls with their result texts; true when the turn
     /// should stop calling tools.
     pub fn step<'a>(&mut self, calls: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> bool {
         let mut any = false;
         let mut all_same = true;
+        let mut all_failed_tool: Option<&str> = None;
+        let mut mixed_or_ok = false;
         for (name, args, result) in calls {
             any = true;
             let h = hash(result);
@@ -37,13 +47,33 @@ impl LoopGuard {
             if prev != Some(h) {
                 all_same = false;
             }
+            if is_error_result(result) {
+                match all_failed_tool {
+                    None => all_failed_tool = Some(name),
+                    Some(prev_name) if prev_name == name => {}
+                    Some(_) => mixed_or_ok = true,
+                }
+            } else {
+                mixed_or_ok = true;
+            }
         }
         if any && all_same {
             self.stuck += 1;
         } else {
             self.stuck = 0;
         }
+        if any && !mixed_or_ok {
+            if let Some(tool) = all_failed_tool {
+                match &mut self.error_streak {
+                    Some((prev, count)) if prev == tool => *count += 1,
+                    _ => self.error_streak = Some((tool.to_string(), 1)),
+                }
+            }
+        } else {
+            self.error_streak = None;
+        }
         self.stuck >= STUCK_STEPS
+            || self.error_streak.as_ref().is_some_and(|(_, c)| *c >= MAX_TOOL_ERROR_STREAK)
     }
 }
 
@@ -70,5 +100,13 @@ mod tests {
         assert!(!g.step([("ui_find", "{\"q\":\"OK\"}", "none")]));
         assert!(!g.step([("ui_find", "{\"q\":\"OK\"}", "none"), ("ui_find", "{\"q\":\"Да\"}", "none")]));
         assert!(!g.step([]));
+    }
+
+    #[test]
+    fn stops_after_three_consecutive_errors_on_same_tool_even_with_different_args() {
+        let mut g = LoopGuard::default();
+        assert!(!g.step([("files_search", "{\"q\":\"a\"}", "{\"ok\":false,\"error\":\"nope\"}")]));
+        assert!(!g.step([("files_search", "{\"q\":\"b\"}", "{\"ok\":false,\"error\":\"nope\"}")]));
+        assert!(g.step([("files_search", "{\"q\":\"c\"}", "{\"ok\":false,\"error\":\"nope\"}")]));
     }
 }
