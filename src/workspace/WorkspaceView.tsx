@@ -167,8 +167,8 @@ function Composer({ visible }: { visible: boolean }) {
             setIsland({ areaVoiceInvited: false });
             void toggleVoice();
           }}
-          aria-label={listeningInChat ? "Слушаю — нажмите, чтобы выключить" : "Голосовой режим"}
-          title={listeningInChat ? "Слушаю — можно говорить или печатать" : "Голосовой режим"}
+          aria-label={listeningInChat ? "Слушаю: нажмите, чтобы выключить" : "Голосовой режим"}
+          title={listeningInChat ? "Слушаю: можно говорить или печатать" : "Голосовой режим"}
         >
           <Icon name="mic" size={16} />
         </button>
@@ -412,7 +412,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
               {statusText}
             </span>
           ) : fullControl ? (
-            <span className="ws-autopilot-mark" title="Автопилот включён: Джарвис действует сам. Выключить — в Настройках">
+            <span className="ws-autopilot-mark" title="Автопилот включён: Джарвис действует сам. Выключить: в Настройках">
               <WsIcon name="bolt" size={12} />
             </span>
           ) : null}
@@ -439,7 +439,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
             aria-checked={autoSpeakReplies}
             className={`icon-btn ws-autospeak${autoSpeakReplies ? " is-on" : ""}`}
             onClick={() => void setAutoSpeakReplies(!autoSpeakReplies)}
-            title={autoSpeakReplies ? "Ответы озвучиваются — выключить" : "Озвучивать ответы"}
+            title={autoSpeakReplies ? "Ответы озвучиваются: выключить" : "Озвучивать ответы"}
             aria-label="Озвучивать ответы"
           >
             <WsIcon name={autoSpeakReplies ? "speaker" : "speakerOff"} size={15} />

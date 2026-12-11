@@ -69,7 +69,7 @@ function facts(w: Weather, tomorrow: boolean): string[] {
     const t = w.tomorrow;
     const out = [`ветер до ${Math.round(t.wind ?? 0)} м/с`];
     out.push(t.precip >= 20 ? `осадки ${t.precip}%` : "без осадков");
-    if (t.sunrise && t.sunset) out.push(`солнце ${t.sunrise}–${t.sunset}`);
+    if (t.sunrise && t.sunset) out.push(`солнце ${t.sunrise}-${t.sunset}`);
     return out;
   }
   const out = [`ощущается ${deg(w.feels)}`, `ветер ${Math.round(w.wind)} м/с`, `влажность ${w.humidity}%`];

@@ -63,10 +63,10 @@ const STEP_KIND: Record<string, { label: string; icon: IconName }> = {
 };
 
 const RECOMMEND: Record<Exclude<Mood, null>, { tile: string; line: string }> = {
-  bored: { tile: "feed", line: "Скуке нужна новизна. Лента даст её за три минуты — и что-то останется в голове." },
-  tired: { tile: "workout", line: "Усталость после экрана снимает движение, а не ещё один экран. Три упражнения — и бодрее." },
+  bored: { tile: "feed", line: "Семь карточек на три минуты." },
+  tired: { tile: "workout", line: "Три упражнения для перерыва." },
   avoid: { tile: "step", line: "Тянет туда, где нет неприятного чувства. Сделаем первый шаг крошечным: десять минут, потом можно остановиться." },
-  rest: { tile: "breath", line: "Отдых — это хорошо. Только лента не отдыхает мозг, а грузит его. Минута дыхания отдыхает лучше." },
+  rest: { tile: "breath", line: "Минута дыхания с подсказками." },
 };
 
 function close() {
@@ -109,7 +109,7 @@ export default function ResetApp() {
         label: q.get("label") ?? "TikTok",
         usedSec: 612,
         strict: reason === "strict" ? "Идёт фокус «Rust: владение»" : null,
-        why: "Тяга — волна: пик через пару минут, потом спад. Займи руки и голову на три минуты, и она сойдёт сама.",
+        why: "Выберите короткое занятие, прежде чем вернуться к видео.",
         title: "Смешные коты | TikTok",
         url: null,
         closed: true,
@@ -154,13 +154,13 @@ export default function ResetApp() {
     ? "Чем зарядиться?"
     : iv!.reason === "strict"
       ? `${iv!.strict ?? "Время фокуса"}. ${iv!.label} подождёт.`
-      : `${iv!.label} — ${minutesRu(usedMin)}. ${iv!.closed ? "Я закрыл его." : "Пора остановиться."}`;
+      : `${iv!.label}: ${minutesRu(usedMin)}. ${iv!.closed ? "Видео закрыто." : "Пора остановиться."}`;
   const sub = voluntary ? "Три минуты, после которых голова свежая. Выбирай, что ближе." : iv!.why;
   const recommended = mood ? RECOMMEND[mood] : null;
   const learnable = Boolean(iv && iv.url && (iv.site === "youtube" || iv.site === "shorts"));
 
   const tiles = [
-    { id: "feed", title: "Лента знаний", meta: "7 карточек · 3 мин", text: "Код, английский, тело. Как лента — только после неё ты умнее.", earn: "+3 мин видео" },
+    { id: "feed", title: "Лента знаний", meta: "7 карточек · 3 мин", text: "Код, английский и упражнения.", earn: "+3 мин видео" },
     { id: "games", title: "Игры для головы", meta: "Шахматы, шашки, морской бой, судоку", text: "Спокойная партия или быстрый рекорд. Без лишнего шума, с пользой для ума.", earn: "+2 мин видео" },
     { id: "workout", title: "Разминка", meta: "3 упражнения · 3 мин", text: "Движение снимает тягу лучше силы воли.", earn: "+3 мин видео" },
     { id: "step", title: "Шаг по проекту", meta: "10 минут фокуса", text: "Самое маленькое действие. Дальше пойдёт само.", earn: "+2 XP за минуту" },
@@ -258,7 +258,7 @@ export default function ResetApp() {
                   }}
                 >
                   <Icon name="book" size={16} />
-                  Это была учёба — вернуть видео
+                  Вернуть учебное видео
                 </button>
               )}
             </div>
@@ -318,7 +318,7 @@ export default function ResetApp() {
             </div>
             <h1>Фокус пошёл</h1>
             <p className="lead">
-              «{screen.title}» — {minutesRu(screen.minutes)}. Таймер на острове, короткие видео закрыты до конца. Начать — самое трудное, дальше обычно тянет продолжить.
+              «{screen.title}»: {minutesRu(screen.minutes)}. Таймер на острове. Короткие видео закрыты до конца сессии.
             </p>
           </section>
         )}
@@ -360,7 +360,6 @@ export default function ResetApp() {
                 </div>
               </div>
             )}
-            <p className="rs-bridge">{screen.kind === "step" ? "" : "Голова разогрета — самое время для дела. Десять минут на проекте?"}</p>
           </section>
         )}
       </main>

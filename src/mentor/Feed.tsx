@@ -197,10 +197,10 @@ export function Feed({ onDone }: { onDone: (r: FeedResult) => void }) {
 
         {isQuestion && picked !== null && (
           <div className={`rs-explain${picked === answer ? " is-right" : " is-wrong"}`}>
-            <b>{picked === answer ? (combo >= 3 ? "Огонь — серия!" : "Верно") : "Мимо — запомним и повторим завтра"}</b>
+            <b>{picked === answer ? (combo >= 3 ? `Верно: ${combo} подряд` : "Верно") : "Неверно. Повторим завтра."}</b>
             {card.kind === "word" ? (
               <span>
-                {d.ex} — {d.exRu}
+                {d.ex} · {d.exRu}
               </span>
             ) : (
               <span>{d.explain}</span>
@@ -216,11 +216,11 @@ export function Feed({ onDone }: { onDone: (r: FeedResult) => void }) {
           </div>
         )}
         {card.kind === "challenge" && !doneCard && <Challenge seconds={Number(card.data.seconds ?? 0)} reps={Number(card.data.reps ?? 0)} onDone={() => finishCard(20)} />}
-        {(card.kind === "fact" || card.kind === "challenge") && doneCard && <div className="rs-explain is-right"><b>{card.kind === "challenge" ? "Засчитано" : "Записал"}</b><span>{card.kind === "challenge" ? "Тело сказало спасибо — и тяга стала слабее." : "Завтра напомню — так запоминается надолго."}</span></div>}
+        {(card.kind === "fact" || card.kind === "challenge") && doneCard && <div className="rs-explain is-right"><b>{card.kind === "challenge" ? "Засчитано" : "Записано"}</b></div>}
       </article>
 
       <div className="rs-feed-foot">
-        <span className="rs-hint">{settled ? "Enter, пробел или колесо — дальше" : isQuestion ? "Клавиши 1–4 — ответ" : ""}</span>
+        <span className="rs-hint">{settled ? "Дальше: Enter, пробел или колесо" : isQuestion ? "Ответ: клавиши от 1 до 4" : ""}</span>
         <button type="button" className="btn btn-primary" disabled={!settled} onClick={next}>
           {i + 1 >= cards.length ? "Завершить" : "Дальше"}
         </button>

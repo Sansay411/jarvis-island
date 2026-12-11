@@ -218,7 +218,7 @@ export function QuickCreate({
                         onDraft({ ...draft, start, end: new Date(start.getTime() + len) });
                       }}
                     />
-                    <span className="pl-dash">–</span>
+                    <span className="pl-dash" aria-hidden="true">-</span>
                     <TimeSelect label="Конец" value={to} from={from} onChange={(m) => onDraft({ ...draft, end: addMinutes(startOfDay(draft.start), m) })} />
                   </>
                 )}
@@ -497,7 +497,7 @@ export function EventEditor({ init, onClose }: { init: EditorInit; onClose: () =
                 if (!Number.isNaN(shift)) setEndDay(isoDate(addDays(parseLocal(endDay), shift)));
               }} aria-label="Дата начала" />
               {!allDay && <TimeSelect label="Начало" value={from} onChange={(m) => { setTo(Math.min(1440, m + (to - from))); setFrom(m); }} />}
-              <span className="pl-dash">–</span>
+              <span className="pl-dash" aria-hidden="true">-</span>
               {!allDay && <TimeSelect label="Конец" value={to} from={startDay === endDay ? from : undefined} onChange={setTo} />}
               <input className="pl-date-input" type="date" value={endDay} min={startDay} onChange={(e) => setEndDay(e.target.value)} aria-label="Дата окончания" />
             </div>

@@ -433,7 +433,7 @@ export function TimeGrid(p: Props) {
                         >
                           <span className="pl-sug-title">{s.title}</span>
                           <span className="pl-sug-time">
-                            {hm(a)} – {hm(b)}
+                            {hm(a)} - {hm(b)}
                           </span>
                           <span className="pl-sug-add" aria-hidden="true">
                             +
@@ -511,7 +511,7 @@ function EventBlock(props: {
       onDoubleClick={props.onDouble}
       role="button"
       tabIndex={0}
-      aria-label={`${ev.title}, ${hm(s)} – ${hm(e)}`}
+      aria-label={`${ev.title}, ${hm(s)} - ${hm(e)}`}
     >
       {compact ? (
         <span className="pl-ev-line">
@@ -521,7 +521,7 @@ function EventBlock(props: {
         <>
           <span className="pl-ev-title">{ev.title}</span>
           <span className="pl-ev-time">
-            {hm(s)} – {hm(e)}
+            {hm(s)} - {hm(e)}
           </span>
           {px > 70 && ev.location && <span className="pl-ev-time">{ev.location}</span>}
         </>
@@ -538,7 +538,7 @@ function DraftBlock({ start, end }: { start: Date; end: Date }) {
     <div className="pl-ev pl-ev-draft" style={{ top: from * PX_PER_MIN + 1, height: Math.max((to - from) * PX_PER_MIN - 2, 16), left: 0, width: "calc(100% - 2px)" }}>
       <span className="pl-ev-title">(Без названия)</span>
       <span className="pl-ev-time">
-        {timeLabel(from)} – {timeLabel(to)}
+        {timeLabel(from)} - {timeLabel(to)}
       </span>
     </div>
   );
@@ -552,7 +552,7 @@ function Ghost({ drag }: { drag: Drag }) {
       <div className="pl-ev pl-ev-draft" style={{ top: a * PX_PER_MIN + 1, height: Math.max((b - a) * PX_PER_MIN - 2, 16), left: 0, width: "calc(100% - 2px)" }}>
         <span className="pl-ev-title">(Без названия)</span>
         <span className="pl-ev-time">
-          {timeLabel(a)} – {timeLabel(b)}
+          {timeLabel(a)} - {timeLabel(b)}
         </span>
       </div>
     );
@@ -567,7 +567,7 @@ function Ghost({ drag }: { drag: Drag }) {
     >
       <span className="pl-ev-title">{drag.ev.title}</span>
       <span className="pl-ev-time">
-        {timeLabel(start)} – {timeLabel(drag.kind === "move" ? drag.start + drag.dur : end)}
+        {timeLabel(start)} - {timeLabel(drag.kind === "move" ? drag.start + drag.dur : end)}
       </span>
     </div>
   );

@@ -464,7 +464,7 @@ export function IdlePlayer() {
     try {
       const out = await ipc.media.control("play");
       if (out.state.available) useSystem.setState({ media: out.state });
-      else setNote("Плеер закрыт — включите музыку в нём");
+      else setNote("Плеер закрыт: включите музыку в нём");
     } catch (e) {
       setNote(errorMessage(e));
     } finally {

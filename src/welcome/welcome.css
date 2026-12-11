@@ -14,9 +14,7 @@ body.welcome-window {
   flex-direction: column;
   width: 100%;
   height: 100%;
-  background:
-    radial-gradient(75% 42% at 50% 0%, rgba(255, 178, 63, 0.055) 0%, transparent 72%),
-    var(--obsidian);
+  background: var(--obsidian);
   color: var(--text-1);
   font-size: var(--fs-14);
   overflow: hidden;
@@ -79,11 +77,10 @@ body.welcome-window {
   display: grid;
   place-items: center;
   padding-top: 4px;
-  border-radius: 0 0 28px 28px;
-  background: radial-gradient(130% 110% at 50% 0%, #1d1d22 0%, #0b0b0d 74%);
-  box-shadow:
-    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
-    0 18px 40px rgba(0, 0, 0, 0.55);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  background: var(--graphite-2);
+  border: 1px solid var(--line-strong);
+  border-top: 0;
 }
 
 .w-dots {
@@ -111,8 +108,7 @@ body.welcome-window {
 }
 .w-dot.is-active {
   width: 20px;
-  background: linear-gradient(90deg, var(--amber-hi), var(--amber));
-  box-shadow: 0 0 10px rgba(255, 178, 63, 0.42);
+  background: var(--select);
 }
 
 /* ---------- main stage ---------- */
@@ -479,8 +475,7 @@ body.welcome-window {
   transition: height 55ms linear, background 80ms linear;
 }
 .w-meter.is-active .w-meter-bar[data-lit="1"] {
-  background: linear-gradient(180deg, var(--amber-hi), var(--amber));
-  box-shadow: 0 0 8px rgba(255, 178, 63, 0.35);
+  background: var(--amber);
 }
 
 .w-heard {

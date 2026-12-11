@@ -47,7 +47,7 @@ export const SUDOKU_MODES: SudokuMode[] = [
   { id: "six", n: 6, box: [2, 3], clues: 14, icons: true, label: "6×6", meta: "картинки · 3 минуты", base: 90 },
   { id: "easy", n: 9, box: [3, 3], clues: 40, icons: false, label: "9×9 лёгкая", meta: "цифры · 6 минут", base: 160 },
   { id: "mid", n: 9, box: [3, 3], clues: 32, icons: false, label: "9×9 средняя", meta: "цифры · 10 минут", base: 240 },
-  { id: "hard", n: 9, box: [3, 3], clues: 26, icons: false, label: "9×9 сложная", meta: "для настоящих", base: 340 },
+  { id: "hard", n: 9, box: [3, 3], clues: 26, icons: false, label: "9×9 сложная", meta: "цифры · 26 даны", base: 340 },
 ];
 
 /** Cells sharing a row, column or box with `i`. */
@@ -277,7 +277,7 @@ function SudokuBoard({ mode, onDone, onBack }: { mode: SudokuMode; onDone: (scor
           ⌫ Стереть
         </button>
         <button type="button" className="pz-tool is-hint" onClick={hint} disabled={won}>
-          ✦ Подсказка Джарвиса
+          Подсказка
         </button>
       </div>
       {won && <div className="pz-win">Решено! {clock(sec)}</div>}
@@ -314,7 +314,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
     <div className="pz-schulte">
       <div className="pz-bar">
         <span className="pz-stat">Найди: <b className="pz-next">{next <= 25 ? next : "✓"}</b></span>
-        <span className="pz-stat">⏱ {sec} с</span>
+        <span className="pz-stat">Время: {sec} с</span>
         <button type="button" className="pz-back" onClick={() => (setCells(shuffle(cells)), setNext(1), setStarted(false))}>
           ↻ Заново
         </button>
@@ -359,7 +359,7 @@ export function Memory({ onDone }: { onDone: (score: number, note: string) => vo
       <div className="pz-bar">
         <span className="pz-stat">Пары {matched.size} из 8</span>
         <span className="pz-stat">Ходы {moves}</span>
-        <span className="pz-stat">⏱ {sec} с</span>
+        <span className="pz-stat">Время: {sec} с</span>
       </div>
       <div className="pz-mem-grid">
         {deck.map((c, i) => {

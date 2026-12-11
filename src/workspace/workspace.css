@@ -1,5 +1,5 @@
 .view-workspace {
-  background: radial-gradient(120% 60% at 50% 0%, rgba(255, 255, 255, 0.024), transparent 60%);
+  background: var(--obsidian);
 }
 
 /* ---------- executive brow (collision-free 3-column grid around centered Eyes) ---------- */
@@ -11,7 +11,8 @@
   grid-template-columns: minmax(0, 1fr) 72px minmax(0, 1fr);
   align-items: center;
   gap: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  border-bottom: 1px solid var(--line);
+  background: var(--graphite-1);
 }
 
 .ws-brow-left {
@@ -489,7 +490,7 @@
   margin: auto 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
 }
 .ws-empty-head {
   display: flex;
@@ -549,7 +550,7 @@
 }
 .routine-card:hover:not(:disabled) {
   background: var(--graphite-2);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 0 0 1px var(--select);
 }
 .routine-card:active:not(:disabled) {
   transform: scale(0.985);
@@ -713,7 +714,7 @@
   letter-spacing: 0.01em;
 }
 .scheduled-head-icon {
-  color: var(--amber);
+  color: var(--select);
 }
 .scheduled-count {
   margin-left: auto;
@@ -866,9 +867,9 @@
   gap: 4px;
 }
 .msg-user .bubble {
-  background: var(--graphite-3);
-  border-radius: 14px 14px 4px 14px;
-  padding: 7px 12px;
+  background: var(--select-deep);
+  border-radius: var(--r-md) var(--r-md) var(--r-xs) var(--r-md);
+  padding: var(--space-2) var(--space-3);
   font-size: var(--fs-13);
   color: var(--text-1);
   white-space: pre-wrap;
@@ -1370,13 +1371,13 @@
   align-items: flex-end;
   gap: 6px;
   padding: 5px 6px 5px 14px;
-  border-radius: 18px;
-  background: var(--graphite-1);
-  box-shadow: inset 0 0 0 1px var(--line-strong), 0 1px 0 rgba(255, 255, 255, 0.03);
+  border-radius: var(--r-md);
+  background: var(--graphite-2);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: box-shadow var(--dur-fast) var(--ease-out);
 }
 .composer-box:focus-within {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px var(--select);
 }
 .composer-box textarea {
   flex: 1;

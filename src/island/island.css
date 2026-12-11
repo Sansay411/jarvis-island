@@ -1542,25 +1542,6 @@
   border: 2px solid var(--amber);
   pointer-events: none;
 }
-.focus-dial-burst {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-}
-.focus-spark {
-  position: absolute;
-  left: -3px;
-  top: -3px;
-  border-radius: 2px;
-  background: var(--bone);
-}
-.focus-spark.is-amber {
-  background: var(--amber);
-  box-shadow: 0 0 6px rgba(255, 178, 63, 0.7);
-}
 /* Preset pills: one bone highlight slides between them. */
 .focus-hero .focus-preset-pill {
   position: relative;
@@ -3823,66 +3804,6 @@
   position: relative;
   isolation: isolate;
 }
-/* The cover lights the opened island from the left, behind the tabs too,
-   and is gone before the calendar. Clipped only by the island's own edge,
-   so there is no seam anywhere. Drifts slowly while music plays. */
-.view-peek {
-  isolation: isolate;
-}
-.peek-ambient {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.75) 16%, rgba(0, 0, 0, 0.25) 32%, transparent 46%);
-  mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.75) 16%, rgba(0, 0, 0, 0.25) 32%, transparent 46%);
-}
-.peek-ambient img {
-  position: absolute;
-  left: -12%;
-  top: -40%;
-  width: 72%;
-  height: 180%;
-  object-fit: cover;
-  filter: blur(40px) saturate(1.35) brightness(0.55);
-  opacity: 0.2;
-  transform: scale(1.1);
-  transition: opacity 900ms var(--ease-out);
-  will-change: transform;
-}
-.peek-ambient.is-playing img {
-  opacity: 0.36;
-  animation: ambient-drift 26s ease-in-out infinite alternate;
-}
-@keyframes ambient-drift {
-  0% {
-    transform: scale(1.1) translate(0, 0) rotate(0deg);
-  }
-  50% {
-    transform: scale(1.28) translate(4%, -3%) rotate(6deg);
-  }
-  100% {
-    transform: scale(1.18) translate(-3%, 4%) rotate(-4deg);
-  }
-}
-.peek-ambient-pool {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(60% 90% at 14% 70%, rgba(var(--art, 120, 120, 120), 0.26), transparent 70%);
-  mix-blend-mode: screen;
-  opacity: 0.4;
-  transition: opacity 900ms var(--ease-out);
-}
-.peek-ambient.is-playing .peek-ambient-pool {
-  opacity: 0.7;
-}
-/* A touch of shade at the top and bottom so the tabs and the clock line stay crisp. */
-.peek-ambient-veil {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.4) 0%, transparent 28%, transparent 58%, rgba(0, 0, 0, 0.45) 100%);
-}
 .nook-media.is-live .media-title {
   font-size: 15px;
   font-weight: 660;
@@ -3985,7 +3906,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .art-swap,
-  .peek-ambient img,
   .nook-media.is-live .nook-media-info,
   .artwork-wrap .artwork {
     animation: none !important;
@@ -4199,16 +4119,6 @@
 .stage.is-music .island-shape {
   filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
 }
-.peek-ambient img,
-.peek-ambient.is-playing img {
-  opacity: 0.1;
-  filter: blur(56px) saturate(1.1) brightness(0.55);
-  animation: none;
-}
-.peek-ambient-pool,
-.peek-ambient.is-playing .peek-ambient-pool {
-  opacity: 0.18;
-}
 .artwork-wrap::before {
   display: none;
 }
@@ -4298,8 +4208,11 @@
   outline-offset: -1px;
 }
 .deck-tab-bg {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--select-deep);
   box-shadow: none;
+}
+.deck-tab.is-active {
+  color: var(--select-hi);
 }
 .deck-tab-badge {
   background: transparent;
@@ -4364,14 +4277,6 @@
 .focus-task-time {
   color: var(--text-3);
   font-size: 11px;
-}
-/* The blurred cover behind the deck: gone; a faint tint of it stays. */
-.peek-ambient img {
-  display: none;
-}
-.peek-ambient-pool,
-.peek-ambient.is-playing .peek-ambient-pool {
-  opacity: 0.1;
 }
 
 /* Focus: the dial is an instrument, not a lamp. */
@@ -4466,9 +4371,6 @@
 .focus-ring-svg,
 .bt-ring-fill {
   filter: none;
-}
-.focus-spark.is-amber {
-  box-shadow: none;
 }
 .focus-queue {
   flex: 1;

@@ -109,7 +109,7 @@ export function Breath({ onDone }: { onDone: () => void }) {
         ) : (
           <>
             <b>Циклический вздох</b>
-            <span>Два вдоха носом, один длинный выдох. Минута — и пульс ниже, голова яснее.</span>
+            <span>Два вдоха носом, затем один длинный выдох.</span>
             <button type="button" className="btn btn-primary" onClick={() => setStep(0)}>
               Начать
             </button>
