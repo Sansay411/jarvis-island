@@ -453,10 +453,10 @@ impl Decimal {
 }
 
 fn decimal_result(left: &str, right: &str, op: char) -> Option<String> {
-    if op == '/' {
-        return None;
-    }
     let (a, b) = (Decimal::parse(left)?, Decimal::parse(right)?);
+    if op == '/' {
+        return terminating_quotient(a, b);
+    }
     let (units, scale) = match op {
         '+' | '-' => {
             let scale = a.scale.max(b.scale);
@@ -471,6 +471,37 @@ fn decimal_result(left: &str, right: &str, op: char) -> Option<String> {
         return Some("0".into());
     }
     Some(render_decimal(units.unsigned_abs().to_string(), scale as i32, units < 0))
+}
+
+fn terminating_quotient(a: Decimal, b: Decimal) -> Option<String> {
+    if b.units == 0 {
+        return None;
+    }
+    if a.units == 0 {
+        return Some("0".into());
+    }
+    let (numerator, denominator) = (a.units.unsigned_abs(), b.units.unsigned_abs());
+    let (mut gcd, mut remainder) = (numerator, denominator);
+    while remainder != 0 {
+        (gcd, remainder) = (remainder, gcd % remainder);
+    }
+    let mut denominator = denominator / gcd;
+    let twos = denominator.trailing_zeros();
+    denominator >>= twos;
+    let mut fives = 0;
+    while denominator % 5 == 0 {
+        denominator /= 5;
+        fives += 1;
+    }
+    if denominator != 1 {
+        return None;
+    }
+    let places = twos.max(fives);
+    let units = (numerator / gcd)
+        .checked_mul(2_u128.checked_pow(places - twos)?)?
+        .checked_mul(5_u128.checked_pow(places - fives)?)?;
+    let scale = places as i32 + a.scale as i32 - b.scale as i32;
+    Some(render_decimal(units.to_string(), scale, (a.units < 0) != (b.units < 0)))
 }
 
 fn format_num(v: f64) -> String {
@@ -1211,6 +1242,9 @@ mod tests {
             ("1000000000000000000 + 128", "1000000000000000128"),
             ("15 * 24", "360"),
             ("15 процентов от 2400", "360"),
+            ("2469135780246912 / 2", "1234567890123456"),
+            ("0.125 / 0.0025", "50"),
+            ("1 / -40", "-0.025"),
             ("10 / 3", "3.33333333333333"),
             ("0,1 + 0,2", "0.3"),
             ("0.00001 / 2", "0.000005"),
