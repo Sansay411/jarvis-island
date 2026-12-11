@@ -46,7 +46,7 @@
   inset: 0;
   transform-origin: left center;
   border-radius: inherit;
-  background: linear-gradient(90deg, #d9d9d6, #ffffff);
+  background: var(--select);
 }
 
 .slider-value {
@@ -63,3 +63,9 @@
 .slider.is-disabled .slider-fill {
   background: var(--graphite-4);
 }
+
+.slider:not(.is-disabled) .slider-track {
+  background: repeating-linear-gradient(90deg, var(--rim) 0 1px, var(--graphite-2) 1px 10%);
+}
+.slider-track:active .slider-fill { background: var(--select-hi); }
+.slider-value { font-family: var(--font-display); font-weight: 600; }

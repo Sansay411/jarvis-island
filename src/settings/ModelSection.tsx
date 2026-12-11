@@ -132,7 +132,7 @@ const OFFLINE_PROFILES: OfflineProfile[] = [
     base: "qwen3.5:2b",
     target: "jarvis-qwen3.5:2b",
     label: "Qwen 3.5 · 2B",
-    size: "2,7–3,1 ГБ",
+    size: "2,7-3,1 ГБ",
     hardware: "лучше от 16 ГБ ОЗУ, работает и на 8 ГБ",
     desc: "Лучший баланс: разговор, память и инструменты заметно надёжнее.",
     recommended: true,
@@ -141,7 +141,7 @@ const OFFLINE_PROFILES: OfflineProfile[] = [
     base: "qwen3.5:0.8b",
     target: "jarvis-qwen3.5:0.8b",
     label: "Qwen 3.5 · 0,8B",
-    size: "1,2–1,3 ГБ",
+    size: "1,2-1,3 ГБ",
     hardware: "комфортно от 8 ГБ ОЗУ; на 4 ГБ только впритык",
     desc: "Самая лёгкая и быстрая, но чаще ошибается в сложных просьбах.",
   },
@@ -672,7 +672,7 @@ export function ModelSection({
   const apiUrlRow = (
     <Row
       label="Адрес API"
-      hint={preset.baseUrl ? `Пусто — ${preset.baseUrl}` : "Укажите адрес OpenAI-совместимого API (например http://localhost:1234/v1)."}
+      hint={preset.baseUrl ? `Пусто · ${preset.baseUrl}` : "Укажите адрес OpenAI-совместимого API (например http://localhost:1234/v1)."}
     >
       <input
         className="mono"
@@ -734,7 +734,7 @@ export function ModelSection({
   );
 
   const visionModelRow = (
-    <Row label="Модель для экрана" hint="Для скриншотов и картинок. Пусто — используется основная модель.">
+    <Row label="Модель для экрана" hint="Для скриншотов и картинок. Пусто · используется основная модель.">
       <div className="vision-field">
         <input
           className="mono"

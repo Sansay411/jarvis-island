@@ -3,13 +3,15 @@
 // deck switcher (plus Alt+1..5 and a horizontal swipe). The pin keeps the
 // island open.
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { DECK_SPRING, deckFadeVariants, deckVariants } from "../motion";
+import { AnimatePresence, motion } from "motion/react";
+import { DECK_SPRING, deckVariants } from "../motion";
 import { useEffect, useRef, useState, type WheelEvent } from "react";
 import { Icon, type IconName } from "../../ui/Icon";
 import { ipc, isTauri } from "../../lib/ipc";
 import { hasActiveMedia, useSystem } from "../../store/system";
 import { useIsland } from "../../store/island";
+import { usePrefs } from "../../store/prefs";
+import { instant, springs, useInterfaceReducedMotion } from "../../styles/motion";
 import { useHub } from "../../store/hub";
 import { useTts } from "../../store/tts";
 import { toggleVoice, useVoice } from "../../store/voice";
@@ -40,25 +42,14 @@ function NookPlayer() {
   const media = useSystem((s) => s.media);
   const active = hasActiveMedia(media);
   return (
-    <div className={`nook-left${active ? "" : " is-now"}`}>
-      {active ? (
-        <>
-          <MediaCard media={media} />
-          <NowLine compact />
-        </>
-      ) : (
-        <>
-          <NowLine />
-          <IdlePlayer />
-        </>
-      )}
-    </div>
+    <section className="nook-channel nook-player" aria-label="Плеер">
+      <div className="instrument-label nook-channel-label">02 / Плеер</div>
+      {active ? <MediaCard media={media} /> : <IdlePlayer />}
+    </section>
   );
 }
 
 export function PeekView() {
-  const withMedia = useSystem((s) => hasActiveMedia(s.media));
-  const mediaPlaying = useSystem((s) => s.media?.status === "playing");
   const peekDeck = useIsland((s) => s.peekDeck);
   const focusBannerDismissed = useIsland((s) => s.focusBannerDismissed);
   const forceFocusBanner = useIsland((s) => s.forceFocusBanner);
@@ -67,7 +58,7 @@ export function PeekView() {
   const deckDir = useIsland((s) => s.deckDir);
   const pinned = useIsland((s) => s.pinned);
   const togglePinned = useIsland((s) => s.togglePinned);
-  const reduced = useReducedMotion();
+  const reduced = useInterfaceReducedMotion(usePrefs((s) => s.reduceMotion));
 
   const focusActive = useHub((s) => s.focus.active);
   const focusPaused = useHub((s) => s.focus.paused);
@@ -104,28 +95,8 @@ export function PeekView() {
     if (nextIdx !== curIdx) setDeck(DECKS[nextIdx]!.id);
   };
 
-  // The cover lights the whole opened island from the left — behind the tabs
-  // too — and fades out before the calendar. Only on `Обзор` with music.
-  const ambient = withMedia && !showFocusBanner && peekDeck === "nook";
-
   return (
     <div className="view view-peek" onWheel={onWheel}>
-      <AnimatePresence>
-        {ambient && (
-          <motion.div
-            key="ambient"
-            className={`peek-ambient${mediaPlaying ? " is-playing" : ""}`}
-            aria-hidden="true"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <span className="peek-ambient-pool" />
-            <span className="peek-ambient-veil" />
-          </motion.div>
-        )}
-      </AnimatePresence>
       {/* Top Brow: 3-column grid reserving an untouchable 72px center slot for Eyes.tsx */}
       <div className="brow brow-split">
         <div className="brow-left" role="tablist" aria-label="Разделы острова">
@@ -143,9 +114,9 @@ export function PeekView() {
               >
                 {active && (
                   <motion.span
-                    layoutId="peek-deck-pill"
+                    layoutId={reduced ? undefined : "peek-deck-pill"}
                     className="deck-tab-bg"
-                    transition={{ type: "spring", stiffness: 520, damping: 36 }}
+                    transition={springs.control}
                   />
                 )}
                 <span className="deck-tab-inner">
@@ -238,7 +209,7 @@ export function PeekView() {
               initial={{ opacity: 0, y: -3 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 3 }}
-              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+              transition={reduced ? instant : { duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
             >
               <FocusHoverBanner onExpand={() => setDeck("focus")} />
             </motion.div>
@@ -248,21 +219,23 @@ export function PeekView() {
               data-deck={peekDeck}
               className="peek-deck-pane"
               custom={deckDir}
-              variants={reduced ? deckFadeVariants : deckVariants}
-              initial="enter"
+              variants={deckVariants}
+              initial={reduced ? false : "enter"}
               animate="center"
               exit="exit"
-              transition={reduced ? { duration: 0.14 } : DECK_SPRING}
+              transition={reduced ? instant : DECK_SPRING}
             >
               {peekDeck === "nook" && (
-                <div className="nook-split">
+                <div className="nook-console">
+                  <section className="nook-channel nook-clock" aria-label="Местное время">
+                    <div className="instrument-label nook-channel-label">01 / Местное время</div>
+                    <NowLine />
+                  </section>
                   <NookPlayer />
-
-                  <div className="nook-hairline" aria-hidden="true" />
-
-                  <div className="nook-right">
+                  <section className="nook-channel nook-agenda" aria-label="Расписание">
+                    <div className="instrument-label nook-channel-label">03 / Расписание</div>
                     <WeekCalendar />
-                  </div>
+                  </section>
                 </div>
               )}
 
@@ -280,10 +253,7 @@ export function PeekView() {
   );
 }
 
-/** Time, date and the weather where the user is. Without music it is the
- *  column's face (big light clock, date, weather line); with music it shrinks
- *  to one quiet mono line under the player. The weather opens the full card. */
-function NowLine({ compact = false }: { compact?: boolean }) {
+function NowLine() {
   const here = useWeather((s) => s.here);
   const loadHere = useWeather((s) => s.loadHere);
   const show = useWeather((s) => s.show);
@@ -300,31 +270,15 @@ function NowLine({ compact = false }: { compact?: boolean }) {
     return () => window.clearTimeout(t);
   }, []);
   const time = now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  if (compact) {
-    const short = now.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "short" });
-    return (
-      <div className="now-strip">
-        <span className="now-strip-time">{time}</span>
-        <span className="now-strip-dot" aria-hidden="true" />
-        <span className="now-strip-date">{short.replace(/\.$/, "")}</span>
-        {here && (
-          <button type="button" className="now-strip-wx" onClick={() => show(here)} title="Погода подробнее">
-            <WeatherGlyph kind={here.kind} night={!here.isDay} size={12} />
-            <span>{deg(here.temp)}</span>
-          </button>
-        )}
-      </div>
-    );
-  }
   const weekday = now.toLocaleDateString("ru-RU", { weekday: "long" });
   const day = now.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
   return (
     <div className="now-face">
+      <div className="now-face-time">{time}</div>
       <div className="now-face-date">
         <span className="now-face-weekday">{weekday}</span>
         <span>{day}</span>
       </div>
-      <div className="now-face-time">{time}</div>
       {here && (
         <button type="button" className="now-face-wx" onClick={() => show(here)} title="Погода подробнее">
           <WeatherGlyph kind={here.kind} night={!here.isDay} size={15} />

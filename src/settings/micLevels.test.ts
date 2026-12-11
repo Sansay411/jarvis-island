@@ -13,7 +13,7 @@ describe("micLevels", () => {
 
   it("formats decibels the Russian way", () => {
     expect(formatDb(-32.4)).toBe("−32 дБ");
-    expect(formatDb(-95)).toBe("—");
+    expect(formatDb(-95)).toBe("н/д");
     expect(formatGain(17.6)).toBe("+18 дБ");
     expect(formatGain(-4.2)).toBe("−4 дБ");
     expect(formatGain(0.3)).toBe("0 дБ");

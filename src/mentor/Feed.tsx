@@ -116,6 +116,7 @@ export function Feed({ onDone }: { onDone: (r: FeedResult) => void }) {
   return (
     <div className="rs-feed" onWheel={onWheel}>
       <div className="rs-feed-top">
+        <span className="instrument-label rs-feed-index">Карточка {i + 1} / {cards.length}</span>
         <div className="rs-dots" aria-label={`Карточка ${i + 1} из ${cards.length}`}>
           {dots.map((c, k) => (
             <i key={k} className={c} />
@@ -160,47 +161,49 @@ export function Feed({ onDone }: { onDone: (r: FeedResult) => void }) {
           )}
         </div>
 
-        {card.kind === "word" && (
-          <>
-            <div className="rs-word">{d.word}</div>
-            {d.ipa && <div className="rs-ipa">[{d.ipa}]</div>}
-            <div className="rs-q">Что это значит?</div>
-          </>
-        )}
-        {card.kind === "quiz" && <div className="rs-q is-big">{d.q}</div>}
-        {card.kind === "code" && (
-          <>
-            <div className="rs-q">{d.title}</div>
-            <pre className="rs-code">{d.code}</pre>
-          </>
-        )}
-        {(card.kind === "fact" || card.kind === "challenge") && (
-          <>
-            <div className="rs-q is-big">{d.title}</div>
-            <p className="rs-body">{d.body}</p>
-          </>
-        )}
-
-        {isQuestion && (
-          <div className="rs-options">
-            {options.map((o, k) => {
-              const state = picked === null ? "" : k === answer ? " is-right" : k === picked ? " is-wrong" : " is-dim";
-              return (
-                <button key={k} type="button" className={`rs-option${state}`} onClick={() => choose(k)} disabled={picked !== null}>
-                  <kbd>{k + 1}</kbd>
-                  <span>{o}</span>
-                </button>
-              );
-            })}
+        <div className={`rs-card-deck${isQuestion ? " has-options" : ""}`}>
+          <div className="rs-card-prompt">
+            {card.kind === "word" && (
+              <>
+                <div className="rs-word">{d.word}</div>
+                {d.ipa && <div className="rs-ipa">[{d.ipa}]</div>}
+                <div className="rs-q">Что это значит?</div>
+              </>
+            )}
+            {card.kind === "quiz" && <div className="rs-q is-big">{d.q}</div>}
+            {card.kind === "code" && (
+              <>
+                <div className="rs-q">{d.title}</div>
+                <pre className="rs-code">{d.code}</pre>
+              </>
+            )}
+            {(card.kind === "fact" || card.kind === "challenge") && (
+              <>
+                <div className="rs-q is-big">{d.title}</div>
+                <p className="rs-body">{d.body}</p>
+              </>
+            )}
           </div>
-        )}
-
+          {isQuestion && (
+            <div className="rs-options">
+              {options.map((o, k) => {
+                const state = picked === null ? "" : k === answer ? " is-right" : k === picked ? " is-wrong" : " is-dim";
+                return (
+                  <button key={k} type="button" className={`rs-option${state}`} onClick={() => choose(k)} disabled={picked !== null}>
+                    <kbd>{k + 1}</kbd>
+                    <span>{o}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
         {isQuestion && picked !== null && (
           <div className={`rs-explain${picked === answer ? " is-right" : " is-wrong"}`}>
-            <b>{picked === answer ? (combo >= 3 ? "Огонь — серия!" : "Верно") : "Мимо — запомним и повторим завтра"}</b>
+            <b>{picked === answer ? (combo >= 3 ? `Верно: ${combo} подряд` : "Верно") : "Неверно. Повторим завтра."}</b>
             {card.kind === "word" ? (
               <span>
-                {d.ex} — {d.exRu}
+                {d.ex} · {d.exRu}
               </span>
             ) : (
               <span>{d.explain}</span>
@@ -216,11 +219,11 @@ export function Feed({ onDone }: { onDone: (r: FeedResult) => void }) {
           </div>
         )}
         {card.kind === "challenge" && !doneCard && <Challenge seconds={Number(card.data.seconds ?? 0)} reps={Number(card.data.reps ?? 0)} onDone={() => finishCard(20)} />}
-        {(card.kind === "fact" || card.kind === "challenge") && doneCard && <div className="rs-explain is-right"><b>{card.kind === "challenge" ? "Засчитано" : "Записал"}</b><span>{card.kind === "challenge" ? "Тело сказало спасибо — и тяга стала слабее." : "Завтра напомню — так запоминается надолго."}</span></div>}
+        {(card.kind === "fact" || card.kind === "challenge") && doneCard && <div className="rs-explain is-right"><b>{card.kind === "challenge" ? "Засчитано" : "Записано"}</b></div>}
       </article>
 
       <div className="rs-feed-foot">
-        <span className="rs-hint">{settled ? "Enter, пробел или колесо — дальше" : isQuestion ? "Клавиши 1–4 — ответ" : ""}</span>
+        <span className="rs-hint">{settled ? "Дальше: Enter, пробел или колесо" : isQuestion ? "Ответ: клавиши от 1 до 4" : ""}</span>
         <button type="button" className="btn btn-primary" disabled={!settled} onClick={next}>
           {i + 1 >= cards.length ? "Завершить" : "Дальше"}
         </button>

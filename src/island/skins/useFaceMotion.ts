@@ -443,7 +443,7 @@ export function useFaceMotion(props: EyesProps, options: FaceMotionOptions = {})
   // the panel's refresh rate and keeps DWM compositing an always-on-top
   // transparent window — the idle island must cost nothing between blinks.
   useEffect(() => {
-    if (reduced || mood === "sleep" || mood === "idle" || mood === "attentive") {
+    if (reduced || (mood !== "thinking" && mood !== "listening" && mood !== "speaking")) {
       life.set(1);
       return;
     }

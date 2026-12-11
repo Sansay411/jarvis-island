@@ -6,7 +6,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import type { TaskItem } from "../lib/types";
-import { eventColor, eventHex, hexOf, inkOn, categoryOf, type CalEvent, type Suggestion } from "../store/planner";
+import { eventColor, calendarSwatch, categoryOf, type CalEvent, type Suggestion } from "../store/planner";
 import { addDays, addMinutes, dayDiff, gmtLabel, hm, isoDate, minutesOfDay, parseLocal, sameDay, startOfDay, timeLabel, WEEKDAYS_SHORT, weekdayIndex } from "./dates";
 import { isBanner, layoutBanners, layoutDay } from "./layout";
 
@@ -293,8 +293,8 @@ export function TimeGrid(p: Props) {
                   left: `calc(${(from / days.length) * 100}% + 2px)`,
                   width: `calc(${((to - from + 1) / days.length) * 100}% - 10px)`,
                   top: b.row * BANNER_H + 2,
-                  background: hexOf(color),
-                  color: inkOn(color),
+                  background: calendarSwatch(color),
+                  color: "var(--ink)",
                 }}
                 title={b.item.title}
               >
@@ -425,7 +425,7 @@ export function TimeGrid(p: Props) {
                           style={{
                             top: minutesOfDay(a) * PX_PER_MIN + 1,
                             height: Math.max(20, ((b.getTime() - a.getTime()) / 60_000) * PX_PER_MIN - 2),
-                            ["--c" as string]: hexOf(color),
+                            ["--c" as string]: calendarSwatch(color),
                           }}
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => p.onAccept(s)}
@@ -433,7 +433,7 @@ export function TimeGrid(p: Props) {
                         >
                           <span className="pl-sug-title">{s.title}</span>
                           <span className="pl-sug-time">
-                            {hm(a)} – {hm(b)}
+                            {hm(a)} - {hm(b)}
                           </span>
                           <span className="pl-sug-add" aria-hidden="true">
                             +
@@ -448,7 +448,7 @@ export function TimeGrid(p: Props) {
                   </div>
                   {today && (
                     <div className="pl-now" style={{ top: nowTop }} aria-hidden="true">
-                      <i />
+                      <i>{p.now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</i>
                     </div>
                   )}
                 </div>
@@ -499,8 +499,8 @@ function EventBlock(props: {
         height: px,
         left: `${props.left * 100}%`,
         width: `calc(${props.width * 100}% - 2px)`,
-        background: hexOf(color),
-        color: inkOn(color),
+        background: calendarSwatch(color),
+        color: "var(--ink)",
         zIndex: props.selected ? 30 : props.z,
         borderTopLeftRadius: props.cutTop ? 0 : undefined,
         borderTopRightRadius: props.cutTop ? 0 : undefined,
@@ -511,7 +511,7 @@ function EventBlock(props: {
       onDoubleClick={props.onDouble}
       role="button"
       tabIndex={0}
-      aria-label={`${ev.title}, ${hm(s)} – ${hm(e)}`}
+      aria-label={`${ev.title}, ${hm(s)} - ${hm(e)}`}
     >
       {compact ? (
         <span className="pl-ev-line">
@@ -521,7 +521,7 @@ function EventBlock(props: {
         <>
           <span className="pl-ev-title">{ev.title}</span>
           <span className="pl-ev-time">
-            {hm(s)} – {hm(e)}
+            {hm(s)} - {hm(e)}
           </span>
           {px > 70 && ev.location && <span className="pl-ev-time">{ev.location}</span>}
         </>
@@ -538,7 +538,7 @@ function DraftBlock({ start, end }: { start: Date; end: Date }) {
     <div className="pl-ev pl-ev-draft" style={{ top: from * PX_PER_MIN + 1, height: Math.max((to - from) * PX_PER_MIN - 2, 16), left: 0, width: "calc(100% - 2px)" }}>
       <span className="pl-ev-title">(Без названия)</span>
       <span className="pl-ev-time">
-        {timeLabel(from)} – {timeLabel(to)}
+        {timeLabel(from)} - {timeLabel(to)}
       </span>
     </div>
   );
@@ -552,7 +552,7 @@ function Ghost({ drag }: { drag: Drag }) {
       <div className="pl-ev pl-ev-draft" style={{ top: a * PX_PER_MIN + 1, height: Math.max((b - a) * PX_PER_MIN - 2, 16), left: 0, width: "calc(100% - 2px)" }}>
         <span className="pl-ev-title">(Без названия)</span>
         <span className="pl-ev-time">
-          {timeLabel(a)} – {timeLabel(b)}
+          {timeLabel(a)} - {timeLabel(b)}
         </span>
       </div>
     );
@@ -563,11 +563,11 @@ function Ghost({ drag }: { drag: Drag }) {
   return (
     <div
       className="pl-ev is-ghost"
-      style={{ top: start * PX_PER_MIN + 1, height: Math.max((end - start) * PX_PER_MIN - 2, 16), left: 0, width: "calc(100% - 2px)", background: eventHex(drag.ev), color: inkOn(color) }}
+      style={{ top: start * PX_PER_MIN + 1, height: Math.max((end - start) * PX_PER_MIN - 2, 16), left: 0, width: "calc(100% - 2px)", background: calendarSwatch(color), color: "var(--ink)" }}
     >
       <span className="pl-ev-title">{drag.ev.title}</span>
       <span className="pl-ev-time">
-        {timeLabel(start)} – {timeLabel(drag.kind === "move" ? drag.start + drag.dur : end)}
+        {timeLabel(start)} - {timeLabel(drag.kind === "move" ? drag.start + drag.dur : end)}
       </span>
     </div>
   );
