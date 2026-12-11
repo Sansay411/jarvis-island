@@ -367,7 +367,7 @@ fn quick_math(s: &str) -> Option<String> {
             let product = p * n;
             let result = if product.is_infinite() { p / 100.0 * n } else { product / 100.0 };
             if result.is_finite() {
-                return Some(format!("{}.", format_num(result)));
+                return Some(format_num(result));
             }
         }
     }
@@ -397,7 +397,7 @@ fn quick_math(s: &str) -> Option<String> {
                     _ => return None,
                 };
                 if res.is_finite() {
-                    return Some(format!("{}.", format_num(res)));
+                    return Some(format_num(res));
                 }
             }
         }
@@ -406,12 +406,15 @@ fn quick_math(s: &str) -> Option<String> {
 }
 
 fn format_num(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
-        format!("{}", v.round() as i64)
-    } else {
-        let s = format!("{v:.4}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    if v == 0.0 {
+        return "0".into();
     }
+    let decimals = (14.0 - v.abs().log10().floor()) as usize;
+    let s = format!("{v:.decimals$}");
+    if decimals == 0 {
+        return s;
+    }
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn needs_external_context(text: &str) -> bool {
@@ -1104,11 +1107,27 @@ mod tests {
     #[test]
     fn quick_math_requires_an_explicit_percent_and_a_finite_result() {
         assert!(matches!(command_with("Джарвис, сколько будет 15 процентов от 2400?", false),
-            Some(Fast::Reply(answer)) if answer == "360."));
+            Some(Fast::Reply(answer)) if answer == "360"));
         assert!(matches!(command_with("Посчитай 15% от 2400", false),
-            Some(Fast::Reply(answer)) if answer == "360."));
+            Some(Fast::Reply(answer)) if answer == "360"));
         for text in ["Джарвис, сколько будет 15 от 2400?", "Сколько будет 1e308% от 1e308?"] {
             assert!(command_with(text, false).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn quick_math_formats_results_without_losing_small_fractions() {
+        for (expr, expected) in [
+            ("0.00001 + 0.00001", "0.00002"),
+            ("0.000000000001 + 0.000000000001", "0.000000000002"),
+            ("0,1 + 0,2", "0.3"),
+            ("0.00001 / 2", "0.000005"),
+            ("1% от 0,001", "0.00001"),
+            ("0 - 0.00001", "-0.00001"),
+            ("0.5 + 0.5", "1"),
+            ("0.5 - 0.5", "0"),
+        ] {
+            assert!(matches!(command_with(expr, false), Some(Fast::Reply(reply)) if reply == expected), "{expr}");
         }
     }
 
