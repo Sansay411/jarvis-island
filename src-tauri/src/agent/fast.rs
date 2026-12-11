@@ -415,6 +415,35 @@ fn format_num(v: f64) -> String {
     }
 }
 
+fn needs_desktop_context(text: &str) -> bool {
+    let has_cue = |s: &str| {
+        ["экран", "окн", "монитор", "диспле", "изображен", "картинк", "фотограф", "скрин"]
+            .iter()
+            .any(|cue| s.contains(cue))
+            || s.split(|c: char| !c.is_alphanumeric()).any(|word| word == "фото")
+    };
+    let quoted = [('«', '»'), ('"', '"'), ('“', '”')]
+        .into_iter()
+        .filter_map(|(open, close)| {
+            let (before, rest) = text.split_once(open)?;
+            let (literal, after) = rest.split_once(close)?;
+            literal.chars().any(char::is_alphanumeric).then_some((before, after))
+        })
+        .min_by_key(|(before, _)| before.len());
+    if let Some((before, literal)) = text.split_once(':') {
+        if (before.starts_with("переведи ") || before == "переведи")
+            && literal.chars().any(char::is_alphanumeric)
+            && quoted.is_none_or(|(prefix, _)| before.len() < prefix.len())
+        {
+            return has_cue(before);
+        }
+    }
+    if let Some((before, after)) = quoted {
+        return has_cue(before) || has_cue(after);
+    }
+    has_cue(text)
+}
+
 /// Conservative classifier for pure general-knowledge / explanation /
 /// translation questions that need no PC tools, personal memory, or live web.
 /// Routing these to a compact zero-tool prompt saves ~90% of input tokens.
@@ -424,7 +453,7 @@ pub fn is_pure_knowledge_question(text: &str) -> bool {
         return false;
     }
     const TOOL_OR_FRESH_CUES: &[&str] = &[
-        "файл", "папк", "экран", "окн", "вкладк", "браузер", "громк", "ярк", "музык", "трек",
+        "файл", "папк", "вкладк", "браузер", "громк", "ярк", "музык", "трек",
         "таймер", "напомн", "календар", "задач", "погод", "новост", "курс ", "сегодня", "сейчас",
         "вчера", "завтра", "запомни", "удали", "открой", "закрой", "запусти", "найди", "поищи",
         "покажи", "обведи", "нажми", "введи", "скопируй", "буфер", "свет", "ламп", "климат",
@@ -434,15 +463,14 @@ pub fn is_pure_knowledge_question(text: &str) -> bool {
         "меня", "мой ", "моя ", "мое ", "мои ", "моем ", "моей ", "я просил", "я говорил",
         "я спрашивал", "мы обсуждали", "помнишь", "позавчера", "ранее", "прошлый раз",
         "выделен", "скопирован", "отсюда", "оттуда",
-        "монитор", "диспле", "изображен", "картинк", "фотограф",
     ];
-    if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) {
+    if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) || needs_desktop_context(&s) {
         return false;
     }
     const KNOWLEDGE_STARTS: &[&str] = &[
         "что такое ", "кто такой ", "кто такая ", "кто такие ", "объясни ", "расскажи про ",
         "расскажи о ", "в чем разница между ", "чем отличается ", "как работает ", "как устроен",
-        "как сварить ", "как приготовить ", "переведи ", "почему ", "зачем ", "когда появился ",
+        "как сварить ", "как приготовить ", "переведи ", "переведи:", "почему ", "зачем ", "когда появился ",
         "что значит ", "что означает ", "дай определение ",
     ];
     KNOWLEDGE_STARTS.iter().any(|p| s.starts_with(p))
@@ -1087,6 +1115,7 @@ mod tests {
             "Переведи текст на картинке",
             "Объясни надпись на изображении",
             "Переведи надпись на фотографии",
+            "Переведи текст на фото",
             "переведи отсюда на английский",
             "переведи скопированный текст на английский",
             "объясни https://example.org",
@@ -1096,6 +1125,17 @@ mod tests {
         }
         assert!(is_pure_knowledge_question("что такое квантовая запутанность"));
         assert!(is_pure_knowledge_question("как работает HTTPS"));
+    }
+
+    #[test]
+    fn inline_translation_ignores_desktop_cues_in_the_supplied_text_only() {
+        assert!(is_pure_knowledge_question("Переведи на английский: этот монитор сломан"));
+        assert!(is_pure_knowledge_question("Переведи: окно закрыто"));
+        assert!(is_pure_knowledge_question("Переведи на английский «картинка на экране»"));
+        assert!(!is_pure_knowledge_question("Переведи надпись на мониторе"));
+        assert!(!is_pure_knowledge_question("Переведи на мониторе: заголовок"));
+        assert!(!is_pure_knowledge_question("Переведи слово «выход» на экране"));
+        assert!(!is_pure_knowledge_question("Объясни: что написано на экране?"));
     }
 
     #[test]
