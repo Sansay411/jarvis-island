@@ -23,7 +23,7 @@ function useClock(running: boolean) {
     const id = window.setInterval(() => setSec((s) => s + 1), 1000);
     return () => window.clearInterval(id);
   }, [running]);
-  return sec;
+  return [sec, () => setSec(0)] as const;
 }
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -157,7 +157,7 @@ function SudokuBoard({ mode, onDone, onBack }: { mode: SudokuMode; onDone: (scor
   const [hints, setHints] = useState(0);
   const [wrong, setWrong] = useState<number | null>(null);
   const [won, setWon] = useState(false);
-  const sec = useClock(!won);
+  const [sec] = useClock(!won);
   const done = useRef(false);
 
   const finish = useCallback(() => {
@@ -295,8 +295,16 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
   const [next, setNext] = useState(1);
   const [bad, setBad] = useState<number | null>(null);
   const [started, setStarted] = useState(false);
-  const sec = useClock(started && next <= 25);
+  const [sec, resetClock] = useClock(started && next <= 25);
   const t0 = useRef(0);
+  const completion = useRef<number | undefined>(undefined);
+  const restart = () => {
+    window.clearTimeout(completion.current);
+    setCells(shuffle(cells));
+    setNext(1);
+    setStarted(false);
+    resetClock();
+  };
   const tap = (v: number) => {
     if (!started) {
       setStarted(true);
@@ -310,7 +318,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
     if (v === 25) {
       const s = (performance.now() - t0.current) / 1000;
       setNext(26);
-      window.setTimeout(() => onDone(Math.max(5, Math.round(180 - s * 3)), `25 чисел за ${s.toFixed(1)} с`), 900);
+      completion.current = window.setTimeout(() => onDone(Math.max(5, Math.round(180 - s * 3)), `25 чисел за ${s.toFixed(1)} с`), 900);
     } else setNext(v + 1);
   };
   return (
@@ -318,7 +326,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
       <div className="pz-bar">
         <span className="pz-stat">Найди: <b className="pz-next">{next <= 25 ? next : "✓"}</b></span>
         <span className="pz-stat pz-time">Время: {clock(sec)}</span>
-        <button type="button" className="pz-back" onClick={() => (setCells(shuffle(cells)), setNext(1), setStarted(false))}>
+        <button type="button" className="pz-back" onClick={restart}>
           ↻ Заново
         </button>
       </div>
@@ -342,7 +350,7 @@ export function Memory({ onDone }: { onDone: (score: number, note: string) => vo
   const [open, setOpen] = useState<number[]>([]);
   const [matched, setMatched] = useState<Set<number>>(new Set());
   const [moves, setMoves] = useState(0);
-  const sec = useClock(matched.size < 8 && moves > 0);
+  const [sec] = useClock(matched.size < 8 && moves > 0);
   const flip = (i: number) => {
     if (open.length === 2 || open.includes(i) || matched.has(deck[i]!.k)) return;
     const now = [...open, i];
