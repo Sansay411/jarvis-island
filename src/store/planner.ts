@@ -60,19 +60,18 @@ export interface SyncStatus {
   error: string | null;
 }
 
-/** Google Calendar's event colours, in its own order and Russian names. */
-export const COLORS: Array<{ id: string; label: string; hex: string }> = [
-  { id: "tomato", label: "Томатный", hex: "#d50000" },
-  { id: "flamingo", label: "Фламинго", hex: "#e67c73" },
-  { id: "tangerine", label: "Мандариновый", hex: "#f4511e" },
-  { id: "banana", label: "Банановый", hex: "#f6bf26" },
-  { id: "sage", label: "Шалфей", hex: "#33b679" },
-  { id: "basil", label: "Базилик", hex: "#0b8043" },
-  { id: "peacock", label: "Павлин", hex: "#039be5" },
-  { id: "blueberry", label: "Черника", hex: "#3f51b5" },
-  { id: "lavender", label: "Лаванда", hex: "#7986cb" },
-  { id: "grape", label: "Виноград", hex: "#8e24aa" },
-  { id: "graphite", label: "Графит", hex: "#616161" },
+export const COLORS: Array<{ id: string; label: string }> = [
+  { id: "tomato", label: "Глина" },
+  { id: "flamingo", label: "Пудра" },
+  { id: "tangerine", label: "Терракота" },
+  { id: "banana", label: "Латунь" },
+  { id: "sage", label: "Шалфей" },
+  { id: "basil", label: "Мох" },
+  { id: "peacock", label: "Морская волна" },
+  { id: "blueberry", label: "Сланец" },
+  { id: "lavender", label: "Дымчатый" },
+  { id: "grape", label: "Вереск" },
+  { id: "graphite", label: "Графит" },
 ];
 
 export const CATEGORIES: Array<{ id: string; label: string; color: string }> = [
@@ -84,12 +83,9 @@ export const CATEGORIES: Array<{ id: string; label: string; color: string }> = [
   { id: "google", label: "Google Календарь", color: "peacock" },
 ];
 
-export const hexOf = (color: string) => COLORS.find((c) => c.id === color)?.hex ?? "#039be5";
+export const calendarSwatch = (color: string) => `var(--calendar-${COLORS.some((c) => c.id === color) ? color : "peacock"})`;
 export const categoryOf = (id: string) => CATEGORIES.find((c) => c.id === id) ?? CATEGORIES[4]!;
 export const eventColor = (e: Pick<CalEvent, "color" | "category">) => (e.color ? e.color : categoryOf(e.category).color);
-export const eventHex = (e: Pick<CalEvent, "color" | "category">) => hexOf(eventColor(e));
-/** Light swatches carry dark text, like Google's banana. */
-export const inkOn = (color: string) => (color === "banana" ? "#1f1f1f" : "#ffffff");
 
 const HIDDEN_KEY = "jarvis.planner.hidden";
 const VIEW_KEY = "jarvis.planner.view";

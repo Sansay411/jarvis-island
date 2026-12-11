@@ -230,7 +230,7 @@ function SudokuBoard({ mode, onDone, onBack }: { mode: SudokuMode; onDone: (scor
           ← Режимы
         </button>
         <span className="pz-stat">{mode.label}</span>
-        <span className="pz-stat">⏱ {clock(sec)}</span>
+        <span className="pz-stat">Время: {clock(sec)}</span>
         <span className={`pz-stat${mistakes ? " is-bad" : ""}`}>Ошибки {mistakes}</span>
       </div>
       <div className="pz-grid" style={{ ["--n" as string]: n }} role="grid">
@@ -249,7 +249,7 @@ function SudokuBoard({ mode, onDone, onBack }: { mode: SudokuMode; onDone: (scor
           return (
             <button key={i} type="button" className={cls} style={{ ["--d" as string]: `${(r + c) * 30}ms` }} onClick={() => setSel(i)}>
               {v ? (
-                face(v)
+                <span key={v} className={game.puzzle[i] ? undefined : "pz-entry"}>{face(v)}</span>
               ) : notes[i]!.length ? (
                 <span className="pz-notes" style={{ ["--b" as string]: box[1] }}>
                   {Array.from({ length: n }, (_, k) => (
@@ -314,7 +314,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
     <div className="pz-schulte">
       <div className="pz-bar">
         <span className="pz-stat">Найди: <b className="pz-next">{next <= 25 ? next : "✓"}</b></span>
-        <span className="pz-stat">Время: {sec} с</span>
+        <span className="pz-stat pz-time">Время: {clock(sec)}</span>
         <button type="button" className="pz-back" onClick={() => (setCells(shuffle(cells)), setNext(1), setStarted(false))}>
           ↻ Заново
         </button>
@@ -323,6 +323,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
         {cells.map((v) => (
           <button key={v} type="button" className={`pz-sc${v < next ? " is-done" : ""}${bad === v ? " is-bad" : ""}`} onClick={() => tap(v)}>
             {v}
+            {v < next && <span className="pz-ripple" aria-hidden="true" />}
           </button>
         ))}
       </div>
@@ -365,11 +366,10 @@ export function Memory({ onDone }: { onDone: (score: number, note: string) => vo
         {deck.map((c, i) => {
           const up = open.includes(i) || matched.has(c.k);
           return (
-            <button key={i} type="button" className={`pz-mem${up ? " is-up" : ""}${matched.has(c.k) ? " is-matched" : ""}`} onClick={() => flip(i)}>
+            <button key={i} type="button" aria-label={`Карта ${i + 1}`} aria-pressed={up} className={`pz-mem${up ? " is-up" : ""}${matched.has(c.k) ? " is-matched" : ""}`} onClick={() => flip(i)}>
               <span className="pz-mem-inner">
                 <span className="pz-mem-back">
-                  <i />
-                  <i />
+                  <b>{String(i + 1).padStart(2, "0")}</b>
                 </span>
                 <span className="pz-mem-face">
                   <img src={c.src} alt="" draggable={false} />

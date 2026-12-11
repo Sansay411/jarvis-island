@@ -13,6 +13,7 @@ import type { Emote } from "../store/emote";
 import { TitleBar } from "../settings/TitleBar";
 import type { Settings } from "../settings/SettingsApp";
 import { Icon } from "../ui/Icon";
+import { duration, easeOut, instant } from "../styles/motion";
 import {
   GOAL_OPTIONS,
   OCCUPATION_OPTIONS,
@@ -607,9 +608,12 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
             initial="enter"
             animate="center"
             exit="exit"
-            transition={{ duration: reduced ? 0.01 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+            transition={reduced ? instant : { duration: duration.panel, ease: easeOut }}
             className={`w-step w-step-${step}`}
           >
+            <div className="instrument-label w-stage-label">
+              {step < TOTAL_STEPS ? `Настройка / ${String(step + 1).padStart(2, "0")}` : "Настройка завершена"}
+            </div>
             {step === 0 && (
               <div className="w-hero">
                 <h1>Привет, я Джарвис</h1>

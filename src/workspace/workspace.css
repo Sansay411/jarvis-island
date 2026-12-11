@@ -840,6 +840,33 @@
   color: var(--amber-hi);
   box-shadow: inset 0 0 0 1px rgba(255, 178, 63, 0.45);
 }
+
+.view-workspace .ws-brow {
+  border-bottom: 2px solid var(--line-strong);
+  background: var(--obsidian-deep);
+}
+.view-workspace .ws-channel { color: var(--select-hi); margin-inline: 8px 4px; }
+.view-workspace .ws-speaker { color: var(--text-3); margin-bottom: 5px; }
+.view-workspace .ws-body { padding-inline: clamp(16px, 4%, 45px); gap: 6px; }
+.view-workspace .ws-plan-slot { padding-inline: clamp(16px, 4%, 45px); }
+.view-workspace .mission-plan { border-radius: var(--r-xs); border-left: 3px solid var(--amber-ink); }
+.view-workspace .msg-user,
+.view-workspace .msg-assistant { margin-block: 0; }
+.view-workspace .msg-user .bubble {
+  border-radius: var(--r-xs);
+  border-right: 3px solid var(--select);
+}
+.view-workspace .msg-assistant {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 12px;
+}
+.view-workspace .composer {
+  background: var(--graphite-2);
+  border-top: 2px solid var(--line-strong);
+  padding-inline: clamp(16px, 4%, 45px);
+}
+.view-workspace .composer-box { border-radius: var(--r-xs); }
+.view-workspace button:active:not(:disabled) { scale: .95; }
 .routine-auto-toggle {
   display: inline-flex;
   align-items: center;

@@ -227,6 +227,7 @@ function AssistantMessage({
 
   return (
     <div className={`msg-assistant${item.streaming ? " is-streaming" : ""}${isSpeaking ? " is-speaking" : ""}`}>
+      <div className="instrument-label ws-speaker">Джарвис</div>
       <Markdown text={item.text} />
       {!item.streaming && item.text.trim().length > 0 && (
         <div className="msg-actions">
@@ -396,6 +397,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
     <div className="view view-workspace">
       <div className="brow ws-brow">
         <div className="ws-brow-left">
+          <span className="instrument-label ws-channel">Диалог</span>
           <button
             type="button"
             className="icon-btn"
@@ -491,6 +493,7 @@ export const WorkspaceView = memo(function WorkspaceView({ visible = true }: { v
               case "user":
                 return (
                   <div key={it.id} className="msg-user">
+                    <div className="instrument-label ws-speaker">Вы</div>
                     <div className="bubble">{it.text}</div>
                     {(it.area || it.attachments.length > 0) && (
                       <div className="msg-attachments">

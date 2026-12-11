@@ -116,12 +116,12 @@ function baseDimsFor(mode: IslandMode, ctx: DimsContext): Dims {
         case "tray":
           return { w: W, h: 200 + extraH };
         case "activity":
-          return { w: W, h: 266 + extraH };
+          return { w: W, h: 214 + extraH };
         case "sound":
           return { w: W, h: 248 + extraH };
         case "nook":
         default:
-          return { w: W, h: 214 + extraH };
+          return { w: W, h: 266 + extraH };
       }
     }
     case "voice":

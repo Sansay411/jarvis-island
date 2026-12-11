@@ -313,6 +313,7 @@ export default function ResetApp() {
         {screen.id === "step" && <StepScreen onStarted={(title, minutes) => setScreen({ id: "started", title, minutes })} />}
         {screen.id === "started" && (
           <section className="rs-screen rs-center rs-done">
+            <span className="instrument-label rs-result-label">Сессия запущена</span>
             <div className="rs-hero is-small is-art">
               <img src={ART.step} alt="" draggable={false} />
             </div>
@@ -324,42 +325,49 @@ export default function ResetApp() {
         )}
         {screen.id === "done" && (
           <section className="rs-screen rs-center rs-done">
-            <div className={`rs-hero is-small${screen.reward.levelUp || screen.reward.best ? " is-art" : ""}`}>
-              <img src={screen.reward.levelUp ? ART.level : screen.reward.best ? ART.trophy : heroUrl} alt="" draggable={false} />
-            </div>
-            <h1>{screen.reward.levelUp ? `Новый уровень: ${screen.reward.levelName}` : screen.reward.best ? "Новый рекорд!" : "Готово"}</h1>
-            {screen.note && <p className="lead lead-tight">{screen.note}</p>}
-            <div className="rs-rewards">
-              <span className="rs-reward is-xp">
-                <Icon name="spark" size={17} />+{screen.reward.xp + screen.extraXp} XP
-              </span>
-              {screen.reward.earnedSec > 0 && (
-                <span className="rs-reward">
-                  <Icon name="reels" size={17} />+{minutesRu(Math.round(screen.reward.earnedSec / 60))} видео
-                </span>
-              )}
-              {screen.reward.streak > 0 && (
-                <span className="rs-reward">
-                  <img className="rs-reward-art" src={ART.streak} alt="" draggable={false} />
-                  Серия {daysRu(screen.reward.streak)}
-                </span>
-              )}
-            </div>
-            {state && (
-              <div className="rs-level">
-                <div className="rs-level-row">
-                  <b>
-                    Уровень {state.level} · {state.levelName}
-                  </b>
-                  <span>
-                    {state.xpTotal} / {state.levelTo} XP
-                  </span>
+            <div className="rs-result">
+              <div className="rs-result-summary">
+                <span className="instrument-label rs-result-label">Итог сессии</span>
+                <div className={`rs-hero is-small${screen.reward.levelUp || screen.reward.best ? " is-art" : ""}`}>
+                  <img src={screen.reward.levelUp ? ART.level : screen.reward.best ? ART.trophy : heroUrl} alt="" draggable={false} />
                 </div>
-                <div className="rs-level-bar">
-                  <i style={{ width: `${Math.min(100, ((state.xpTotal - state.levelFrom) / Math.max(1, state.levelTo - state.levelFrom)) * 100)}%` }} />
-                </div>
+                <h1>{screen.reward.levelUp ? `Новый уровень: ${screen.reward.levelName}` : screen.reward.best ? "Новый рекорд!" : "Готово"}</h1>
+                {screen.note && <p className="lead lead-tight">{screen.note}</p>}
               </div>
-            )}
+              <div className="rs-result-metrics">
+                <div className="rs-rewards">
+                  <span className="rs-reward is-xp">
+                    <Icon name="spark" size={17} />+{screen.reward.xp + screen.extraXp} XP
+                  </span>
+                  {screen.reward.earnedSec > 0 && (
+                    <span className="rs-reward">
+                      <Icon name="reels" size={17} />+{minutesRu(Math.round(screen.reward.earnedSec / 60))} видео
+                    </span>
+                  )}
+                  {screen.reward.streak > 0 && (
+                    <span className="rs-reward">
+                      <img className="rs-reward-art" src={ART.streak} alt="" draggable={false} />
+                      Серия {daysRu(screen.reward.streak)}
+                    </span>
+                  )}
+                </div>
+                {state && (
+                  <div className="rs-level">
+                    <div className="rs-level-row">
+                      <b>
+                        Уровень {state.level} · {state.levelName}
+                      </b>
+                      <span>
+                        {state.xpTotal} / {state.levelTo} XP
+                      </span>
+                    </div>
+                    <div className="rs-level-bar">
+                      <i style={{ width: `${Math.min(100, ((state.xpTotal - state.levelFrom) / Math.max(1, state.levelTo - state.levelFrom)) * 100)}%` }} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </section>
         )}
       </main>

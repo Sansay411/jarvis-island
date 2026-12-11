@@ -679,3 +679,43 @@ body.welcome-window {
 .w-btn-wide {
   min-width: 180px;
 }
+
+.w-head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: end;
+  padding: 0 44px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.w-notch { width: 88px; height: 50px; border-radius: 0 0 var(--r-xs) var(--r-xs); }
+.w-dots { align-self: end; margin-bottom: 8px; }
+.w-dot { width: 20px; height: 5px; border-radius: 0; }
+.w-dot.is-active { width: 32px; }
+.w-stage {
+  overflow-y: auto;
+  justify-content: safe center;
+}
+.w-stage .w-step { padding: 10px 0 14px 18px; border-left: 2px solid var(--select-ink); }
+.w-stage-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: var(--select-hi);
+}
+.w-stage-label::after { content: ""; flex: 1; height: 1px; background: var(--line-strong); }
+.w-stage .w-hero,
+.w-stage .w-title-block.is-center { text-align: left; align-items: flex-start; }
+.w-stage .w-hero h1,
+.w-stage .w-title-block h1 { font-family: var(--font-display); letter-spacing: -.055em; }
+.w-stage .w-step > :not(.w-stage-label) {
+  animation: w-stage-in 260ms var(--ease-out) 55ms both;
+}
+.w-stage .w-step > :nth-child(n+3) { animation-delay: 115ms; }
+@keyframes w-stage-in {
+  from { opacity: 0; translate: 0 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .w-stage .w-step > :not(.w-stage-label) { animation: none; }
+}
+.welcome[data-motion="reduce"] .w-stage .w-step > :not(.w-stage-label) { animation: none; }

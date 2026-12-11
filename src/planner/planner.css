@@ -1817,3 +1817,80 @@ body.planner-window {
 .pl-mentor .pl-field {
   background: #f1f3f4;
 }
+
+.pl-header {
+  height: 72px;
+  background: var(--graphite-1);
+  border-bottom: 3px solid var(--select-ink);
+  color: var(--text-1);
+}
+.pl-header .pl-icon-btn,
+.pl-header .pl-win-btn,
+.pl-header .pl-today { color: var(--text-1); }
+.pl-header .pl-today:hover { background: var(--graphite-3); }
+.pl-header .pl-icon-btn:hover,
+.pl-header .pl-win-btn:hover { background-color: var(--graphite-3); }
+.pl-header .pl-brand-name {
+  color: var(--text-1);
+  font: var(--label-type);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+.pl-header .pl-period {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-1);
+  font: 600 clamp(15px, 2vw, 25px)/1.15 var(--font-display);
+  letter-spacing: -.06em;
+}
+.pl-period small { color: var(--select-hi); }
+.pl-side {
+  width: 226px;
+  padding: 14px 12px;
+  background: var(--paper-muted);
+  border-right: 1px solid var(--pl-line);
+}
+.pl-side .pl-create {
+  align-self: stretch;
+  border: 1px solid var(--select-ink);
+  border-radius: var(--r-xs);
+  height: 42px;
+  margin: 0 0 12px;
+  background: var(--select-paper);
+  box-shadow: none;
+}
+.pl-cals,
+.pl-mentor-head { border-top: 2px solid var(--pl-line); }
+.pl-cals-head,
+.pl-mentor-head b {
+  font: var(--label-type);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+.pl-mentor {
+  padding: 10px;
+  background: var(--paper-muted);
+  border-left: 1px solid var(--pl-line);
+}
+.pl-heads { background: var(--select-paper); }
+.pl-hour span { font-family: var(--font-display); font-weight: 600; }
+.pl-ev {
+  border-radius: var(--r-xs);
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--ink), transparent 52%);
+}
+.pl-now {
+  height: 1px;
+  background: repeating-linear-gradient(90deg, var(--pl-red) 0 6px, transparent 6px 9px);
+}
+.pl-now i {
+  width: auto;
+  height: auto;
+  left: 0;
+  top: -8px;
+  padding: 1px 4px;
+  border-radius: 0;
+  color: var(--paper-raised);
+  font: var(--label-type);
+  font-style: normal;
+}

@@ -47,6 +47,7 @@ export function Workout({ onDone }: { onDone: (moves: number) => void }) {
         ))}
       </ol>
       <div className="rs-move">
+        <div className="instrument-label rs-move-index">Упражнение {i + 1} / {moves.length}</div>
         {move.reps ? (
           <>
             <div className="rs-move-big">{move.reps}</div>
@@ -97,8 +98,19 @@ export function Breath({ onDone }: { onDone: () => void }) {
   const phase = step >= 0 ? PHASES[step % PHASES.length]! : null;
   return (
     <div className="rs-breath">
-      <div className="rs-breath-orb" style={{ transform: `scale(${phase?.scale ?? 0.45})`, transitionDuration: `${phase?.ms ?? 600}ms` }} />
+      <div className="rs-breath-dial" aria-hidden="true">
+        <div className="rs-breath-orb" style={{ transform: `scale(${phase?.scale ?? 0.35})`, transitionDuration: `${phase?.ms ?? 600}ms` }} />
+      </div>
       <div className="rs-breath-text">
+        <span className="instrument-label rs-breath-label">Дыхание</span>
+        <ol className="rs-breath-phases" aria-label="Фазы дыхания">
+          {PHASES.map((entry, index) => (
+            <li key={entry.label} className={phase === entry ? "is-current" : ""} aria-current={phase === entry ? "step" : undefined}>
+              <span className="instrument-label">{index + 1} / {entry.ms / 1000} с</span>
+              <span>{entry.label}</span>
+            </li>
+          ))}
+        </ol>
         {phase ? (
           <>
             <b>{phase.label}</b>

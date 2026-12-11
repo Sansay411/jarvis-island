@@ -92,6 +92,18 @@
   --danger-ink: #ac362b;
   --ok-ink: #246b48;
 
+  --calendar-tomato: #c99588;
+  --calendar-flamingo: #d8aaa5;
+  --calendar-tangerine: #d5a17e;
+  --calendar-banana: #ddc58b;
+  --calendar-sage: #adc3aa;
+  --calendar-basil: #93b7a1;
+  --calendar-peacock: #a1c0bf;
+  --calendar-blueberry: #a6b7cf;
+  --calendar-lavender: #b8bcd1;
+  --calendar-grape: #c2aec6;
+  --calendar-graphite: #b7bdb9;
+
   /* Type */
   --font-ui: "Onest Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "Cascadia Mono", Consolas, monospace;
