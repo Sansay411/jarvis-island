@@ -141,7 +141,7 @@ pub fn knowledge_system_prompt(settings: &Settings, memories: &[Memory], voice: 
         "\nChat reply: clear, accurate, concise, well-structured when helpful. No filler («Конечно!», «Отличный вопрос») or AI disclaimers."
     };
     let mut prompt = format!(
-        "You are JARVIS — a sharp, helpful desktop assistant. Reply in Russian unless asked in another language (address with «{addr}»).{name_line} Style: «{}» (humour {}%). Answer directly and accurately.{format_rule}",
+        "You are JARVIS — a sharp, helpful desktop assistant. Reply in Russian unless asked in another language (address with «{addr}»).{name_line} Style: «{}» (humour {}%). Give the factual answer first. Use conversation history and saved facts only when directly relevant to the question. Do not bring up unrelated personal facts or past requests.{format_rule}",
         p.style, p.humor
     );
     if !memories.is_empty() {
@@ -636,6 +636,7 @@ mod tests {
         assert!(empty.contains("User's name: Артём."));
         assert!(empty.contains("address with «вы»"));
         assert!(empty.contains("Chat reply:"));
+        assert!(empty.contains("only when directly relevant to the question"));
         assert!(!empty.contains("Known about user:"));
 
         let memories: Vec<_> = (1..=13).map(|id| Memory {
