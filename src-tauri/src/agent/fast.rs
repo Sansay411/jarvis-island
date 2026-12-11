@@ -409,12 +409,15 @@ fn format_num(v: f64) -> String {
     if v == 0.0 {
         return "0".into();
     }
-    let decimals = (14.0 - v.abs().log10().floor()) as usize;
-    let s = format!("{v:.decimals$}");
-    if decimals == 0 {
-        return s;
+    let exact = v.to_string();
+    if exact.split_once('.').is_some_and(|(_, fraction)| fraction.len() > 12) {
+        if let Ok(rounded) = format!("{v:.12}").parse::<f64>() {
+            if rounded != 0.0 && v.to_bits().abs_diff(rounded.to_bits()) <= 1 {
+                return rounded.to_string();
+            }
+        }
     }
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    exact
 }
 
 fn needs_external_context(text: &str) -> bool {
@@ -1119,7 +1122,10 @@ mod tests {
     fn quick_math_formats_results_without_losing_small_fractions() {
         for (expr, expected) in [
             ("0.00001 + 0.00001", "0.00002"),
+            ("100000000000 + 0.0625", "100000000000.0625"),
             ("0.000000000001 + 0.000000000001", "0.000000000002"),
+            ("0.0000000000001 + 0.0000000000001", "0.0000000000002"),
+            ("0.1 + 0.2", "0.3"),
             ("0,1 + 0,2", "0.3"),
             ("0.00001 / 2", "0.000005"),
             ("1% от 0,001", "0.00001"),
