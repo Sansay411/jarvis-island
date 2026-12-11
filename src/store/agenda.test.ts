@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { dayRows, eventsOn, focusBlock, inLabel, nowAndNext, upcoming } from "./agenda";
 import type { CalEvent } from "./planner";
 import type { TaskItem } from "../lib/types";
@@ -91,5 +91,37 @@ describe("island agenda", () => {
     expect(inLabel(25)).toBe("через 25 мин");
     expect(inLabel(60)).toBe("через 1 ч");
     expect(inLabel(70)).toBe("через 1 ч 10 мин");
+  });
+});
+
+describe("island reminder history", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("starts the island even with an invalid saved history", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => "{}" });
+    vi.resetModules();
+    const { useAgenda } = await import("./agenda");
+    useAgenda.setState({ events });
+    useAgenda.getState().tick(now);
+    expect(useAgenda.getState().card?.event).toBe(events[2]);
+  });
+
+  it("bounds in-memory history to the same recent reminders as storage", async () => {
+    const setItem = vi.fn();
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+    vi.resetModules();
+    const { remember, useAgenda } = await import("./agenda");
+    const first = events[2]!;
+    const recent = Array.from({ length: 80 }, (_, i) => ({ ...first, id: `recent-${i}` }));
+    remember(upcoming([first], now, 10)!);
+    for (const event of recent) remember(upcoming([event], now, 10)!);
+    expect(JSON.parse(setItem.mock.lastCall![1])).toHaveLength(80);
+
+    useAgenda.setState({ events: [recent[79]!] });
+    useAgenda.getState().tick(now);
+    expect(useAgenda.getState().card).toBeNull();
+    useAgenda.setState({ events: [first] });
+    useAgenda.getState().tick(now);
+    expect(useAgenda.getState().card?.event).toBe(first);
   });
 });

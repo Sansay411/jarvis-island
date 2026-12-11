@@ -133,20 +133,27 @@ export function inLabel(minutes: number): string {
 // Reminders already shown, by block and phase, so a restart or a reload
 // never repeats one. A moved block (new start) reminds again.
 const SEEN_KEY = "jarvis.agenda.seen";
+const SEEN_LIMIT = 80;
 const seen = new Set<string>(readSeen());
 
 function readSeen(): string[] {
   try {
-    return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]") as string[];
+    const saved: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((key): key is string => typeof key === "string").slice(-SEEN_LIMIT) : [];
   } catch {
     return [];
   }
 }
 
 function keep(key: string) {
+  seen.delete(key);
   seen.add(key);
+  if (seen.size > SEEN_LIMIT) {
+    const oldest = seen.values().next();
+    if (!oldest.done) seen.delete(oldest.value);
+  }
   try {
-    localStorage.setItem(SEEN_KEY, JSON.stringify([...seen].slice(-80)));
+    localStorage.setItem(SEEN_KEY, JSON.stringify([...seen]));
   } catch {
     /* this session only */
   }
