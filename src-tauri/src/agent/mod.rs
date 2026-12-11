@@ -10,6 +10,8 @@ pub mod events;
 mod loop_guard;
 pub(crate) mod prompt;
 pub(crate) mod fast;
+#[cfg(test)]
+mod bench;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,7 +30,7 @@ use crate::ai::{self, OpenAiCompatible};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::settings::Settings;
-use crate::tools::{compact_offline_spec, Registry, Risk, ToolCtx, ToolOutput, ToolVision, COMPACT_OFFLINE_TOOLS};
+use crate::tools::{compact_offline_spec, compact_online_spec, Registry, Risk, ToolCtx, ToolOutput, ToolVision, COMPACT_OFFLINE_TOOLS};
 use events::{AgentEvent, EVT_AGENT};
 
 /// Messages of history sent to the model (older ones stay in SQLite).
@@ -1007,6 +1009,87 @@ impl Agent {
 
     /// `Ok(true)`: an ambient turn the model judged not meant for JARVIS.
     async fn turn_loop(&self, turn: &Turn, conversation_id: &str, client: &OpenAiCompatible, steps: &mut u32) -> AppResult<bool> {
+        let persist = turn.settings.privacy.store_history;
+        let compact_offline = crate::store::settings::is_compact_offline_model(&client.model);
+        let request = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
+        let mut failed: Vec<(String, Value)> = Vec::new();
+        // Fast-path & pure-knowledge routing run BEFORE local-model probing,
+        // DB context queries, and tool schema assembly so zero-token commands
+        // execute with near-zero overhead.
+        if turn.attachments.is_empty() && turn.area.is_none() {
+            let text = request.clone();
+            if compact_offline && fast::offline_web_request(&text) {
+                let answer = if turn.settings.persona.address == "vy" {
+                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включите онлайн-режим.".to_string()
+                } else {
+                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включи онлайн-режим.".to_string()
+                };
+                if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
+                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                return Ok(false);
+            }
+            if let Some(cmd) = fast::command(&text) {
+                match cmd {
+                    fast::Fast::Reply(answer) if !turn.heard.may_be_silent() => {
+                        if let Some(tx) = &turn.deltas {
+                            let _ = tx.send(answer.clone());
+                        }
+                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                        return Ok(false);
+                    }
+                    fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
+                        let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
+                        if compact_offline {
+                            let answer = fast::small_talk_answer(&text, emote);
+                            if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
+                            self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                            self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                            return Ok(false);
+                        }
+                        return self.run_smalltalk_turn(turn, conversation_id, client, steps).await;
+                    }
+                    fast::Fast::Call(call) => {
+                        *steps += 1;
+                        let mut req_msg = ChatMessage::text(Role::Assistant, "");
+                        req_msg.tool_calls.push(call.clone());
+                        self.push_history(conversation_id, req_msg, None, None, persist);
+                        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
+                        let results = self.execute_calls(turn, &[call], None).await?;
+                        self.learn_from(turn, &text, &mut failed, &results);
+                        for (call, result) in results {
+                            let title = self.title_for(&call);
+                            let output = match result {
+                                Ok(out) => out,
+                                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                                Err(e) => ToolOutput::fail(e.to_string(), json!({})),
+                            };
+                            let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
+                            self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
+                            let answer = if output.ok {
+                                Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
+                            } else if call.name == "media_control" {
+                                Some(fast::media_failure(&output.data))
+                            } else {
+                                None
+                            };
+                            if let Some(answer) = answer {
+                                let action = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.get("action")?.as_str().map(str::to_string));
+                                let quiet = output.ok && call.name == "media_control" && action.as_deref() != Some("status");
+                                if let Some(tx) = turn.deltas.as_ref().filter(|_| !quiet) { let _ = tx.send(answer.clone()); }
+                                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if !turn.heard.may_be_silent() && fast::is_pure_knowledge_question(&text) {
+                return self.run_knowledge_turn(turn, conversation_id, client, steps).await;
+            }
+        }
         // Backups take over a step when the main model is unavailable; the
         // switch lasts for the rest of the turn.
         let mut client = client.clone();
@@ -1017,11 +1100,14 @@ impl Agent {
         if crate::brain::root(&turn.settings).is_none() {
             specs.retain(|s| !s.name.starts_with("brain_"));
         }
-        let compact_offline = crate::store::settings::is_compact_offline_model(&client.model);
         if compact_offline {
             specs.retain(|s| COMPACT_OFFLINE_TOOLS.contains(&s.name.as_str()));
             for spec in &mut specs {
                 compact_offline_spec(spec);
+            }
+        } else {
+            for spec in &mut specs {
+                compact_online_spec(spec);
             }
         }
         let local_probe = self
@@ -1070,92 +1156,6 @@ impl Agent {
         let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra, turn.voice);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
         let vision_model = ai::vision_model(&turn.settings);
-        let persist = turn.settings.privacy.store_history;
-        // The request as said, and calls that failed on earlier steps: a retry
-        // that works under another name teaches an alias (`learn_from`).
-        let request = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
-        let mut failed: Vec<(String, Value)> = Vec::new();
-        // Whole-utterance matching only. Execute through the normal registry
-        // so cancellation, verification, events and risk policy stay intact.
-        if turn.attachments.is_empty() && turn.area.is_none() {
-            let text = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
-            if compact_offline && fast::offline_web_request(&text) {
-                let answer = if turn.settings.persona.address == "vy" {
-                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включите онлайн-режим.".to_string()
-                } else {
-                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включи онлайн-режим.".to_string()
-                };
-                if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
-                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                return Ok(false);
-            }
-            if let Some(cmd) = fast::command(&text) {
-                match cmd {
-                    fast::Fast::Reply(answer) if !turn.heard.may_be_silent() => {
-                        if let Some(tx) = &turn.deltas {
-                            let _ = tx.send(answer.clone());
-                        }
-                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                        return Ok(false);
-                    }
-                    fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
-                        let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
-                        if compact_offline {
-                            let answer = fast::small_talk_answer(&text, emote);
-                            if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
-                            self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                            self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                            return Ok(false);
-                        }
-                        return self.run_smalltalk_turn(turn, conversation_id, &client, steps).await;
-                    }
-                    fast::Fast::Call(call) => {
-                        *steps += 1;
-                        let mut request = ChatMessage::text(Role::Assistant, "");
-                        request.tool_calls.push(call.clone());
-                        self.push_history(conversation_id, request, None, None, persist);
-                        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
-                        let results = self.execute_calls(turn, &[call], None).await?;
-                        self.learn_from(turn, &text, &mut failed, &results);
-                        for (call, result) in results {
-                            let title = self.title_for(&call);
-                            let output = match result {
-                                Ok(out) => out,
-                                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                                Err(e) => ToolOutput::fail(e.to_string(), json!({})),
-                            };
-                            let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
-                            self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
-                            // A player that is not open or did not react: nothing for
-                            // the model to recover — it would open a music site.
-                            let answer = if output.ok {
-                                Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
-                            } else if call.name == "media_control" {
-                                Some(fast::media_failure(&output.data))
-                            } else {
-                                None
-                            };
-                            if let Some(answer) = answer {
-                                // A player command that worked is its own answer: the music
-                                // stops or goes on. Saying so over it only delayed the next
-                                // command (heard live 2026-11-21: 1–2.5 s of «Играет …»).
-                                // The chat still shows the line.
-                                let action = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.get("action")?.as_str().map(str::to_string));
-                                let quiet = output.ok && call.name == "media_control" && action.as_deref() != Some("status");
-                                if let Some(tx) = turn.deltas.as_ref().filter(|_| !quiet) { let _ = tx.send(answer.clone()); }
-                                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                                return Ok(false);
-                            }
-                            // Let the model recover from a failed native action.
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
         let max_steps = turn.settings.agent.max_steps.max(1);
         let system = {
             let st = self.state();
@@ -1432,6 +1432,84 @@ impl Agent {
             // whether the request needs more steps ("open X *and* compute Y").
             // The UI already shows each verified result the moment it lands.
         }
+    }
+
+    /// Fast, low-token path for pure knowledge/explanation/translation questions
+    /// (~140 system tokens, zero tool schemas, capped output).
+    async fn run_knowledge_turn(
+        &self,
+        turn: &Turn,
+        conversation_id: &str,
+        client: &OpenAiCompatible,
+        steps: &mut u32,
+    ) -> AppResult<bool> {
+        *steps += 1;
+        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "thinking" });
+
+        let mut tail: Vec<ChatMessage> = {
+            let i = self.inner.lock();
+            i.history
+                .iter()
+                .rev()
+                .filter(|m| match m.role {
+                    Role::User => !m.joined_text().starts_with("[tool-image]") && !m.joined_text().trim().is_empty(),
+                    Role::Assistant => m.tool_calls.is_empty() && !m.joined_text().trim().is_empty(),
+                    _ => false,
+                })
+                .take(6)
+                .cloned()
+                .collect()
+        };
+        tail.reverse();
+        while tail.first().is_some_and(|m| m.role != Role::User) {
+            tail.remove(0);
+        }
+        let memories = self.state().store.memories().unwrap_or_default();
+        let mut messages = Vec::with_capacity(tail.len() + 1);
+        messages.push(ChatMessage::text(Role::System, prompt::knowledge_system_prompt(&turn.settings, &memories, turn.voice)));
+        messages.extend(tail);
+
+        let max_out = if turn.voice { Some(512) } else { Some(1536) };
+        let mut backups = None;
+        let mut active = client.clone();
+        let completion = loop {
+            let turn_id = turn.id.clone();
+            let app = self.app.clone();
+            let deltas = turn.deltas.clone();
+            let mut produced = false;
+            let result = active
+                .complete(&messages, &[], &turn.cancel, max_out, |d| match d {
+                    StreamDelta::Text(t) => {
+                        if t.is_empty() {
+                            return;
+                        }
+                        produced = true;
+                        if let Some(tx) = &deltas {
+                            let _ = tx.send(t.clone());
+                        }
+                        let _ = app.emit(EVT_AGENT, AgentEvent::TextDelta { turn_id: turn_id.clone(), text: t });
+                    }
+                    StreamDelta::Waiting(seconds) => {
+                        let _ = app.emit(EVT_AGENT, AgentEvent::Waiting { turn_id: turn_id.clone(), seconds });
+                    }
+                    StreamDelta::ToolCallStarted { .. } => {}
+                })
+                .await;
+            match result {
+                Ok(completion) => break completion,
+                Err(error) if !produced && !turn.cancel.is_cancelled() && ai::can_fallback(&turn.settings, &active, &error) => {
+                    let queue = backups.get_or_insert_with(|| ai::fallback_clients(&turn.settings, &self.state().store, client).into_iter());
+                    let Some((label, next)) = queue.next() else { return Err(error) };
+                    tracing::warn!(from = %active.model, to = %next.model, "knowledge model failed, switching to backup: {error}");
+                    self.fallback_notice(&label);
+                    active = next;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+
+        self.push_history(conversation_id, completion.message, None, None, turn.settings.privacy.store_history);
+        Ok(false)
     }
 
     /// Ultra-fast, low-token path for greetings/thanks/small talk (~300 tokens,
