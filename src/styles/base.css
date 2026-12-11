@@ -21,8 +21,15 @@ body {
   color: var(--text-1);
   -webkit-font-smoothing: antialiased;
   font-feature-settings: "ss01", "cv11";
+  font-variant-numeric: tabular-nums;
   user-select: none;
   cursor: default;
+}
+
+.instrument-label {
+  font: var(--label-type);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
 }
 
 /* The island canvas, area picker and screen overlay are transparent windows. */

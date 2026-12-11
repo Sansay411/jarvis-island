@@ -11,10 +11,8 @@ import { useAgent } from "../../store/agent";
 import { useArea } from "../../store/area";
 import { useNextTimer, type Reminder } from "../../store/reminders";
 import { clock, elapsedMs, useStopwatch, useTick } from "../../store/stopwatch";
-import { usePrefs } from "../../store/prefs";
-import { useInterfaceReducedMotion } from "../../styles/motion";
 
-const WING = 4;
+const WING = 10;
 const LABEL: Record<VoiceState, string> = {
   idle: "",
   dormant: "",
@@ -29,7 +27,6 @@ const LABEL: Record<VoiceState, string> = {
 /** Two mirrored wings of bars on either side of the eyes. */
 function Wings({ state }: { state: VoiceState }) {
   const bars = useRef<(HTMLSpanElement | null)[]>([]);
-  const reduced = useInterfaceReducedMotion(usePrefs((s) => s.reduceMotion));
 
   useEffect(() => {
     const signal = state === "speaking" ? outputLevel : state === "hearing" || state === "listening" ? inputLevel : null;
@@ -42,8 +39,7 @@ function Wings({ state }: { state: VoiceState }) {
         const strength = Math.max(0, Math.min(1, level * WING - step));
         const el = bars.current[i];
         if (el) {
-          el.style.scale = `1 ${reduced ? 0.55 : 0.2 + strength * (0.8 - step * 0.1)}`;
-          el.style.opacity = reduced && strength < 0.5 ? "0.35" : "";
+          el.dataset.on = strength >= 0.5 ? "true" : "false";
         }
       }
     };
@@ -55,9 +51,9 @@ function Wings({ state }: { state: VoiceState }) {
       off?.();
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [state, reduced]);
+  }, [state]);
 
-  const bar = (i: number) => <span key={i} ref={(el) => void (bars.current[i] = el)} className="wing-bar" style={{ opacity: 1 - (i < WING ? WING - 1 - i : i - WING) * 0.18 }} />;
+  const bar = (i: number) => <span key={i} ref={(el) => void (bars.current[i] = el)} className="wing-bar" />;
   return (
     <div className={`wings is-${state}`} aria-hidden="true">
       <div className="wing">{Array.from({ length: WING }, (_, i) => bar(i))}</div>
@@ -158,9 +154,9 @@ export function VoiceView() {
   const mine = !(state === "speaking" || (state === "listening" && assistantLine));
 
   return (
-    <div className="view view-voice">
+    <div className="view view-voice" data-voice-state={state}>
       <div className="brow">
-        <span className={`brow-name${state === "error" ? " is-error" : ""}`}>{LABEL[state]}</span>
+        <span className={`brow-name instrument-label${state === "error" ? " is-error" : ""}`}>{LABEL[state]}</span>
         <Wings state={state} />
         <div className="brow-actions">
           {state === "error" && (

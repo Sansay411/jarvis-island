@@ -619,10 +619,10 @@ export function Island() {
                 key={mode}
                 className="island-content"
                 style={{ width: dims.w, height: dims.h - (mode === "compact" ? 0 : notch.top) }}
-                initial={reduced ? false : { opacity: 0, y: -5 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={reduced ? instant : { opacity: { duration: duration.enter, ease: easeOut }, y: springs.control }}
-                exit={{ opacity: 0, transition: { duration: reduced ? 0 : duration.exit } }}
+                initial={reduced ? false : { opacity: 0, y: mode === "compact" ? 0 : -12, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={reduced ? instant : { ...springs.shell, opacity: { duration: duration.enter, ease: easeOut } }}
+                exit={{ opacity: 0, y: reduced || mode === "compact" ? 0 : -6, transition: { duration: reduced ? 0 : duration.exit } }}
               >
                 {mode === "compact" && <CompactView />}
                 {mode === "peek" && <PeekView />}
