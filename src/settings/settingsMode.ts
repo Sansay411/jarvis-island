@@ -36,14 +36,15 @@ export function isLoopbackEndpoint(value: string): boolean {
 type Preset = { id: string; defaultModel: string };
 
 export function selectOfflineOllamaProvider(provider: Settings["provider"], model: string): Settings["provider"] {
-  const sameServer = provider.preset === "ollama";
+  const keepServer = provider.preset === "ollama"
+    && (!provider.baseUrl.trim() || isLoopbackEndpoint(provider.baseUrl));
   return {
     ...provider,
     mode: "local",
     preset: "ollama",
-    baseUrl: sameServer ? provider.baseUrl : "",
+    baseUrl: keepServer ? provider.baseUrl : "",
     model,
-    visionModel: sameServer ? provider.visionModel : "",
+    visionModel: keepServer ? provider.visionModel : "",
     fallbacks: [],
   };
 }

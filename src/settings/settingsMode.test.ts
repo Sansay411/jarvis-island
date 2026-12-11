@@ -31,6 +31,13 @@ describe("settings modes", () => {
     });
   });
 
+  it("falls back to the local Ollama preset address if the prior host is not loopback", () => {
+    const provider = { ...legacy.provider, preset: "ollama", baseUrl: "http://MYPC:11434/v1", visionModel: "llava:7b" };
+    expect(selectOfflineOllamaProvider(provider, "jarvis-qwen3.5:2b")).toMatchObject({
+      mode: "local", preset: "ollama", model: "jarvis-qwen3.5:2b", baseUrl: "", visionModel: "",
+    });
+  });
+
   it("switches the text model and speech together without resetting hardware preferences", () => {
     const local = chooseMode(legacy, "local", presets);
     expect(local.provider).toMatchObject({ mode: "local", preset: "ollama", baseUrl: "", model: "", visionModel: "", fallbacks: [] });
