@@ -1,23 +1,15 @@
-/* «Перезагрузка» — the installer's language: light grey page with a warm
-   amber haze, Onest, big calm headings, one amber primary button, a dark
-   notice block for code. */
-
 body.reset-window {
-  background: #f3f4f6;
+  background: var(--paper);
 }
 
 .reset {
-  --bg: #f3f4f6;
-  --ink: #16161a;
-  --ink-2: #4a4b52;
-  --ink-3: #85868e;
-  --line: rgba(22, 22, 26, 0.09);
-  --amber: #ffb23f;
-  --amber-hi: #ffc566;
-  --amber-ink: #b86a07;
-  --on-amber: #1d1405;
-  --ok: #1f8a4c;
-  --bad: #c2362b;
+  --bg: var(--paper);
+  --ink-2: var(--ink-muted);
+  --ink-3: var(--ink-quiet);
+  --line: var(--paper-line);
+  --on-amber: var(--obsidian-deep);
+  --ok: var(--ok-ink);
+  --bad: var(--danger-ink);
   position: fixed;
   inset: 0;
   display: grid;
@@ -25,9 +17,7 @@ body.reset-window {
   color: var(--ink);
   font-family: var(--font-ui);
   font-feature-settings: "tnum";
-  background:
-    radial-gradient(60% 55% at 50% 30%, rgba(255, 178, 63, 0.1), transparent 70%),
-    linear-gradient(180deg, #f7f7f9, var(--bg));
+  background: var(--bg);
 }
 .reset button {
   cursor: pointer;
@@ -2227,24 +2217,18 @@ body.reset-window {
 
 /* ---------- dark theme (nighttime default) ---------- */
 body.reset-window[data-theme="dark"] {
-  background: #0b0c10;
+  background: var(--obsidian);
 }
 
 .reset[data-theme="dark"] {
-  --bg: #0b0c10;
-  --ink: #f0f1f5;
-  --ink-2: #a8acb8;
-  --ink-3: #6f7482;
-  --line: rgba(255, 255, 255, 0.09);
-  --amber: #ffb23f;
-  --amber-hi: #ffc566;
-  --amber-ink: #ffca73;
-  --on-amber: #1a1204;
-  --ok: #38c172;
-  --bad: #f0655b;
-  background:
-    radial-gradient(60% 55% at 50% 24%, rgba(255, 178, 63, 0.08), transparent 70%),
-    linear-gradient(180deg, #101218, #0b0c10);
+  --bg: var(--obsidian);
+  --ink: var(--text-1);
+  --ink-2: var(--text-2);
+  --ink-3: var(--text-3);
+  --line: var(--line-strong);
+  --amber-ink: var(--amber-hi);
+  --ok: var(--ok-light);
+  --bad: var(--danger);
 }
 
 .reset[data-theme="dark"] .brand-mark {

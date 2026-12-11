@@ -2,7 +2,8 @@
 // Geometry is driven by springs; the native hit-tester receives the target
 // rect on every state change so the transparent canvas never blocks clicks.
 
-import { AnimatePresence, motion, useMotionValue, useReducedMotion, useSpring, useTransform } from "motion/react";
+import { AnimatePresence, motion, useMotionValue, useSpring, useTransform } from "motion/react";
+import { duration, easeOut, springs, useInterfaceReducedMotion } from "../styles/motion";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "@tauri-apps/api/core";
@@ -50,8 +51,6 @@ import { SecretPromptView } from "./views/SecretPromptView";
 import { useMcpPrompt } from "../store/mcpPrompt";
 import "./island.css";
 
-const SHAPE_SPRING = { stiffness: 500, damping: 36, mass: 0.6 };
-const REDUCED = { stiffness: 1000, damping: 100, mass: 1 };
 
 /** Measure real frame pacing for ~700 ms after a shape change and log it
  *  natively (Settings → Diagnostics reads the log). Costs nothing at rest. */
@@ -384,9 +383,8 @@ export function Island() {
   const artworkRgb = useSystem((s) => s.artworkRgb);
   const refreshControls = useSystem((s) => s.refreshControls);
   const agentMood = useAgentMood();
-  const prefersReducedMotion = useReducedMotion();
   const reduceMotion = usePrefs((p) => p.reduceMotion);
-  const reduced = prefersReducedMotion || reduceMotion;
+  const reduced = useInterfaceReducedMotion(reduceMotion);
   const skin = usePrefs((p) => p.skin);
 
   const filesOpen = useFiles((s) => s.open);
@@ -576,15 +574,19 @@ export function Island() {
     confirm: confirmPending,
   });
 
-  const spring = reduced ? REDUCED : SHAPE_SPRING;
-  const w = useSpring(dims.w, spring);
-  const h = useSpring(dims.h, spring);
+  const w = useSpring(dims.w, springs.shell);
+  const h = useSpring(dims.h, springs.shell);
   useEffect(() => {
-    w.set(dims.w);
-    h.set(dims.h);
+    if (reduced) {
+      w.jump(dims.w);
+      h.jump(dims.h);
+    } else {
+      w.set(dims.w);
+      h.set(dims.h);
+    }
     void ipc.island.setShape(shapeRect(dims, interactiveSpanW));
     return sampleFrames(`${mode} ${dims.w}x${dims.h}`);
-  }, [dims, interactiveSpanW, mode, w, h]);
+  }, [dims, interactiveSpanW, mode, reduced, w, h]);
 
   useEffect(() => {
     if (mode === "peek") void refreshControls();
@@ -667,8 +669,8 @@ export function Island() {
                 className="island-content"
                 style={{ width: dims.w, height: dims.h - (mode === "compact" ? 0 : notch.top) }}
                 initial={{ opacity: 0, scale: 0.99 }}
-                animate={{ opacity: 1, scale: 1, transition: { duration: reduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] } }}
-                exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.07 } }}
+                animate={{ opacity: 1, scale: 1, transition: { duration: reduced ? 0 : duration.enter, ease: easeOut } }}
+                exit={{ opacity: 0, transition: { duration: reduced ? 0 : duration.exit } }}
               >
                 {mode === "compact" && <CompactView />}
                 {mode === "peek" && <PeekView />}

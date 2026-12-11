@@ -46,7 +46,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: 1.5px solid var(--amber);
+  outline: 2px solid var(--select);
   outline-offset: 2px;
 }
 
@@ -57,7 +57,7 @@ textarea {
 }
 
 ::selection {
-  background: rgba(255, 178, 63, 0.28);
+  background: var(--select-deep);
 }
 
 /* Thin, quiet scrollbars that only show on hover. */
@@ -85,6 +85,7 @@ textarea {
   *::before,
   *::after {
     animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
 }
@@ -104,11 +105,11 @@ textarea {
   transform: scale(0.97);
 }
 .btn-solid {
-  background: var(--text-1);
-  color: var(--obsidian);
+  background: var(--select);
+  color: var(--on-bone);
 }
 .btn-solid:hover:not(:disabled) {
-  background: #ffffff;
+  background: var(--select-hi);
 }
 .btn-quiet {
   color: var(--text-2);

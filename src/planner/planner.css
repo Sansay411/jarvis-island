@@ -1,30 +1,26 @@
-/* The planner: Google Calendar's light layout. Grey page, white grid sheet,
-   #dadce0 hairlines, blue for today and selection, the red «now» line.
-   JARVIS shows only in its mark, the plan button and the mentor panel. */
-
 body.planner-window {
-  background: #f8fafd;
+  background: var(--paper);
 }
 
 .planner {
-  --pl-page: #f8fafd;
-  --pl-sheet: #ffffff;
-  --pl-line: #dadce0;
-  --pl-line-soft: #ecedef;
-  --pl-ink: #1f1f1f;
-  --pl-ink-2: #444746;
-  --pl-ink-3: #70757a;
-  --pl-blue: #0b57d0;
-  --pl-blue-soft: #c2e7ff;
-  --pl-blue-tint: #e9eef6;
-  --pl-hover: rgba(68, 71, 70, 0.08);
-  --pl-press: rgba(68, 71, 70, 0.12);
-  --pl-red: #ea4335;
-  --pl-amber: #ffb23f;
-  --pl-amber-ink: #b86a07;
-  --pl-shadow-1: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
-  --pl-shadow-2: 0 1px 3px 0 rgba(60, 64, 67, 0.3), 0 4px 8px 3px rgba(60, 64, 67, 0.15);
-  --pl-shadow-dialog: 0 24px 38px 3px rgba(0, 0, 0, 0.14), 0 9px 46px 8px rgba(0, 0, 0, 0.12), 0 11px 15px -7px rgba(0, 0, 0, 0.2);
+  --pl-page: var(--paper);
+  --pl-sheet: var(--paper-raised);
+  --pl-line: var(--paper-line);
+  --pl-line-soft: var(--paper-line-soft);
+  --pl-ink: var(--ink);
+  --pl-ink-2: var(--ink-muted);
+  --pl-ink-3: var(--ink-quiet);
+  --pl-blue: var(--select-ink);
+  --pl-blue-soft: var(--select-pale);
+  --pl-blue-tint: var(--select-paper);
+  --pl-hover: color-mix(in srgb, var(--ink) 8%, transparent);
+  --pl-press: color-mix(in srgb, var(--ink) 12%, transparent);
+  --pl-red: var(--danger-ink);
+  --pl-amber: var(--amber);
+  --pl-amber-ink: var(--amber-ink);
+  --pl-shadow-1: var(--shadow-raised);
+  --pl-shadow-2: var(--shadow-float);
+  --pl-shadow-dialog: var(--shadow-overlay);
   position: fixed;
   inset: 0;
   display: flex;
