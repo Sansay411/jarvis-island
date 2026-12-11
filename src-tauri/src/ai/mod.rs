@@ -217,7 +217,7 @@ pub fn use_auto_provider(s: &mut Settings) {
 /// the step. Cancels and request problems a backup wouldn't fix are not.
 pub fn unavailable(e: &AppError) -> bool {
     match e {
-        AppError::RateLimited(_) | AppError::Network(_) | AppError::Timeout(_) => true,
+        AppError::RateLimited(_) | AppError::CloudLimit(_) | AppError::Network(_) | AppError::Timeout(_) => true,
         AppError::Provider(m) => {
             let m = m.to_lowercase();
             ["ключ", "временно", "средств", "лимит", "не найдены", "недоступ", "high demand", "quota", "exhausted", "overloaded", "429", "rate limit"]
