@@ -1531,7 +1531,7 @@ export default function SettingsApp({
 
   return (
     <MotionConfig reducedMotion={draft.reduceMotion ? "always" : "user"}>
-      <div className="settings" data-skin={draft.appearance.skin} style={skinCssVars(draft.appearance.skin)}>
+      <div className="settings" data-motion={draft.reduceMotion ? "reduce" : undefined} data-skin={draft.appearance.skin} style={skinCssVars(draft.appearance.skin)}>
       <TitleBar />
       <aside className="rail">
         <Face

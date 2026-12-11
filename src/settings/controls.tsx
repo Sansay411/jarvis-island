@@ -1,7 +1,8 @@
 // Building blocks shared by the settings sections.
 
 import { motion } from "motion/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { springs } from "../styles/motion";
 
 export function Row({ label, hint, children, wide }: { label: ReactNode; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
@@ -177,11 +178,12 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
 }
 
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { id: T; label: string }[]; onChange: (v: T) => void; label: string }) {
+  const thumbId = useId();
   return (
     <div className="segmented" role="radiogroup" aria-label={label}>
       {options.map((o) => (
         <button key={o.id} role="radio" aria-checked={value === o.id} className={value === o.id ? "is-on" : ""} onClick={() => onChange(o.id)}>
-          {value === o.id && <motion.span layoutId={`seg-${label}`} className="segmented-thumb" transition={{ type: "spring", stiffness: 500, damping: 38 }} />}
+          {value === o.id && <motion.span layoutId={thumbId} className="segmented-thumb" transition={springs.control} />}
           <span className="segmented-text">{o.label}</span>
         </button>
       ))}

@@ -4,10 +4,11 @@
    label-left / control-right with hairlines, not a pile of cards. */
 
 .settings {
-  --panel: #0e0e11;
-  --field: #131317;
-  --field-hi: #1a1a1f;
-  --rail-w: 248px;
+  --panel: var(--graphite-2);
+  --field: var(--obsidian-deep);
+  --field-hi: var(--graphite-3);
+  --rail-w: clamp(194px, 19vw, 248px);
+  color-scheme: dark;
   display: grid;
   grid-template-columns: var(--rail-w) minmax(0, 1fr);
   /* One row exactly the window's height: an auto row grows to the page's
@@ -66,7 +67,7 @@
 }
 
 .settings :focus-visible {
-  outline: 2px solid rgba(255, 178, 63, 0.7);
+  outline: 2px solid var(--select);
   outline-offset: 2px;
 }
 
@@ -75,9 +76,9 @@
 .rail {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 0 16px 20px;
-  background: linear-gradient(180deg, #0c0c0f 0%, var(--obsidian) 55%);
+  gap: var(--space-6);
+  padding: 0 var(--space-4) var(--space-6);
+  background: var(--graphite-1);
   border-right: 1px solid var(--line);
   overflow-y: auto;
   scrollbar-width: none;
@@ -100,11 +101,9 @@
   display: grid;
   place-items: center;
   padding-top: 4px;
-  border-radius: 0 0 30px 30px;
-  background: radial-gradient(130% 110% at 50% 0%, #1e1e23 0%, #0b0b0d 72%);
-  box-shadow:
-    inset 0 -1px 0 rgba(255, 255, 255, 0.13),
-    0 22px 46px rgba(0, 0, 0, 0.55);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  background: var(--obsidian-deep);
+  box-shadow: inset 0 -1px var(--line-strong);
 }
 
 .face-caption {
@@ -132,13 +131,13 @@
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
 }
 
 .nav-item {
   position: relative;
   padding: 9px 12px 9px 28px;
-  border-radius: 10px;
+  border-radius: var(--r-sm);
   text-align: left;
   font-size: var(--fs-14);
   color: var(--text-2);
@@ -148,24 +147,22 @@
 }
 .nav-item:hover {
   color: var(--text-1);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--graphite-3);
 }
 .nav-item.is-active {
   color: var(--text-1);
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--select-deep);
 }
 
-/* One of JARVIS's eyes marks where you are. */
 .nav-mark {
   position: absolute;
   left: 12px;
   top: 50%;
-  width: 5px;
+  width: 3px;
   height: 14px;
   margin-top: -7px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, var(--skin-accent-hi, var(--amber-hi)), var(--skin-accent, var(--amber)) 55%, var(--skin-accent-lo, var(--amber-lo)));
-  box-shadow: 0 0 10px var(--skin-glow, var(--amber-glow));
+  border-radius: var(--r-xs);
+  background: var(--select);
 }
 
 /* ---------- page ---------- */
@@ -182,48 +179,32 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 46px 56px 128px;
+  padding: 52px clamp(24px, 5vw, 72px) 128px;
   scrollbar-width: thin;
-  scrollbar-color: #2a2a31 transparent;
+  scrollbar-color: var(--graphite-4) transparent;
 }
 .page-scroll > * {
-  max-width: 760px;
+  max-width: 820px;
 }
 
 .page-head {
-  animation: head-in 280ms var(--ease-out);
+  animation: head-in var(--dur-enter) var(--ease-out);
 }
 .page-head h1 {
   margin: 0;
-  font-size: 30px;
+  font-size: var(--fs-28);
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.15;
 }
 
-/* JARVIS speaking about the section: a pair of tiny eyes, then the line. */
 .says {
-  position: relative;
-  margin: 10px 0 0;
-  padding-left: 20px;
+  margin: var(--space-2) 0 0;
   max-width: 58ch;
-  font-size: 15px;
+  font-size: var(--fs-14);
   line-height: 1.5;
   color: var(--text-2);
 }
-.says::before {
-  content: "";
-  position: absolute;
-  left: 1px;
-  top: 0.48em;
-  width: 3px;
-  height: 9px;
-  border-radius: 2px;
-  background: var(--skin-accent, var(--amber));
-  box-shadow: 6px 0 0 var(--skin-accent, var(--amber));
-  opacity: 0.85;
-}
-
 @keyframes head-in {
   from {
     opacity: 0;
@@ -232,13 +213,13 @@
 }
 
 .group {
-  margin-top: 34px;
+  margin-top: var(--space-8);
 }
 .group h2 {
-  margin: 0 0 4px;
-  font-size: var(--fs-13);
-  font-weight: 600;
-  color: var(--text-2);
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-16);
+  font-weight: 650;
+  color: var(--text-1);
 }
 .group-rows {
   border-top: 1px solid var(--line);
@@ -248,8 +229,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   align-items: center;
-  gap: 28px;
-  padding: 15px 0;
+  gap: var(--space-6);
+  padding: var(--space-4) 0;
   border-bottom: 1px solid var(--line);
 }
 .row.is-wide {
@@ -263,7 +244,7 @@
 .row-hint {
   margin-top: 3px;
   max-width: 46ch;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   line-height: 1.45;
   color: var(--text-3);
 }
@@ -305,12 +286,12 @@
 .settings select,
 .settings textarea {
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   color: var(--text-1);
   background: var(--field);
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  padding: var(--space-2) var(--space-3);
   outline: none;
   min-width: 0;
   transition:
@@ -324,13 +305,13 @@
 .settings input:hover,
 .settings select:hover,
 .settings textarea:hover {
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--rim);
 }
 .settings input:focus,
 .settings select:focus,
 .settings textarea:focus {
-  border-color: rgba(255, 178, 63, 0.55);
-  box-shadow: 0 0 0 3px rgba(255, 178, 63, 0.12);
+  border-color: var(--select);
+  box-shadow: 0 0 0 2px var(--select-deep);
 }
 .settings select {
   appearance: none;
@@ -341,7 +322,7 @@
   text-overflow: ellipsis;
 }
 .settings select option {
-  background: #16161a;
+  background: var(--panel);
   color: var(--text-1);
 }
 .settings textarea {
@@ -371,11 +352,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-2);
   flex: none;
   height: auto;
-  padding: 8px 14px;
-  border-radius: 10px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--r-sm);
   border: 1px solid var(--line-strong);
   font-size: var(--fs-13);
   font-weight: 500;
@@ -387,8 +368,8 @@
     opacity var(--dur-fast) var(--ease-out);
 }
 .settings .btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: var(--graphite-3);
+  border-color: var(--rim);
 }
 .settings .btn:disabled {
   opacity: 0.45;
@@ -396,13 +377,13 @@
 }
 .settings .btn-primary,
 .settings .btn.btn-solid {
-  background: var(--text-1);
+  background: var(--select);
   border-color: transparent;
   color: var(--obsidian);
 }
 .settings .btn-primary:hover:not(:disabled),
 .settings .btn.btn-solid:hover:not(:disabled) {
-  background: #ffffff;
+  background: var(--select-hi);
   border-color: transparent;
 }
 .settings .btn-danger {
@@ -420,8 +401,8 @@
   height: 24px;
   flex: none;
   border-radius: var(--r-pill);
-  background: #26262c;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  background: var(--graphite-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
   transition: background var(--dur-med) var(--ease-out);
 }
 .switch span {
@@ -431,13 +412,14 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #8c8c94;
+  background: var(--text-3);
   transition:
     transform var(--dur-med) var(--ease-out),
     background var(--dur-med) var(--ease-out);
 }
 .switch.is-on {
-  background: var(--text-1);
+  background: var(--select);
+  box-shadow: none;
 }
 .switch.is-on span {
   transform: translateX(18px);
@@ -446,36 +428,39 @@
 
 .segmented {
   display: inline-flex;
-  padding: 3px;
+  padding: var(--space-1);
   gap: 2px;
-  border-radius: 12px;
+  border-radius: var(--r-md);
   background: var(--field);
   border: 1px solid var(--line-strong);
 }
 .segmented button {
   position: relative;
-  padding: 7px 14px;
-  border-radius: 9px;
+  padding: 7px var(--space-3);
+  border-radius: var(--r-sm);
   font-size: var(--fs-13);
   color: var(--text-2);
   white-space: nowrap;
   transition: color var(--dur-fast) var(--ease-out);
 }
 .segmented button.is-on {
+  color: var(--select-hi);
+}
+.segmented button:hover:not(.is-on) {
   color: var(--text-1);
+  background: var(--graphite-3);
 }
 .segmented-thumb {
   position: absolute;
   inset: 0;
-  border-radius: 9px;
-  background: #27272d;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-radius: inherit;
+  background: var(--select-deep);
 }
 .segmented-text {
   position: relative;
 }
 
-.slider {
+.settings .slider {
   appearance: none;
   width: 100%;
   height: 24px;
@@ -484,19 +469,19 @@
   box-shadow: none !important;
   background: transparent !important;
 }
-.slider::-webkit-slider-runnable-track {
+.settings .slider::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 2px;
-  background: #2a2a31;
+  background: var(--graphite-4);
 }
-.slider::-webkit-slider-thumb {
+.settings .slider::-webkit-slider-thumb {
   appearance: none;
   width: 16px;
   height: 16px;
   margin-top: -6px;
   border-radius: 50%;
-  background: var(--text-1);
-  box-shadow: 0 0 0 5px rgba(242, 242, 240, 0.08);
+  background: var(--select);
+  box-shadow: 0 0 0 3px var(--select-deep);
 }
 
 .keycaps {
@@ -595,8 +580,8 @@
     box-shadow var(--dur-fast) var(--ease-out);
 }
 .voice.is-on .voice-mark {
-  background: linear-gradient(180deg, var(--amber-hi), var(--amber) 55%, var(--amber-lo));
-  box-shadow: 0 0 9px var(--amber-glow);
+  background: var(--select);
+  box-shadow: none;
 }
 .voice-name {
   overflow: hidden;
@@ -786,19 +771,18 @@
 
 .savebar {
   position: absolute;
-  left: 56px;
-  right: 56px;
+  left: clamp(24px, 5vw, 72px);
+  right: clamp(24px, 5vw, 72px);
   bottom: 20px;
-  max-width: 760px;
+  max-width: 820px;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 10px 10px 18px;
-  border-radius: 14px;
-  background: rgba(20, 20, 24, 0.92);
-  backdrop-filter: blur(14px);
+  border-radius: var(--r-md);
+  background: var(--panel);
   border: 1px solid var(--line-strong);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-overlay);
 }
 .savebar-status {
   flex: 1;
@@ -986,24 +970,21 @@
   transform: scale(0.985);
 }
 .skin-card.is-on {
-  border-color: rgba(var(--card-rgb), 0.56);
-  background: linear-gradient(180deg, rgba(var(--card-rgb), 0.08) 0%, var(--panel) 72%);
-  box-shadow: inset 0 1px 0 rgba(var(--card-rgb), 0.2);
+  border-color: var(--select);
+  background: var(--select-deep);
 }
 .skin-stage {
   height: 64px;
-  border-radius: 10px;
-  background: radial-gradient(110% 100% at 50% 0%, #15151a 0%, #070709 78%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  border-radius: var(--r-sm);
+  background: var(--obsidian-deep);
+  box-shadow: inset 0 0 0 1px var(--line);
   display: grid;
   place-items: center;
   overflow: hidden;
   position: relative;
 }
 .skin-card.is-on .skin-stage {
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--card-rgb), 0.28),
-    inset 0 -10px 18px -12px rgba(var(--card-rgb), 0.45);
+  box-shadow: inset 0 0 0 1px var(--select);
 }
 .skin-meta {
   display: flex;
@@ -1461,8 +1442,8 @@
   box-shadow: inset 0 0 0 1.5px var(--text-4);
 }
 .tts-hd-card.is-selected .tts-hd-mark {
-  background: linear-gradient(180deg, var(--amber-hi), var(--amber) 55%, var(--amber-lo));
-  box-shadow: 0 0 8px var(--amber-glow);
+  background: var(--select);
+  box-shadow: none;
 }
 
 .tts-hd-name {
@@ -2359,8 +2340,8 @@ details.more[open] {
   margin: 14px 0 16px;
   padding: 16px;
   border-radius: 14px;
-  background: linear-gradient(180deg, rgba(255, 178, 63, 0.07), rgba(255, 255, 255, 0.025));
-  border: 1px solid rgba(255, 178, 63, 0.22);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
   display: flex;
   flex-direction: column;
   gap: 13px;
@@ -2768,13 +2749,12 @@ details.more[open] {
   inset: 0;
   border-radius: inherit;
   transform-origin: left center;
-  background: linear-gradient(90deg, var(--amber-lo), var(--amber) 70%, var(--amber-hi));
+  background: var(--amber);
   opacity: 0.72;
   transition: opacity var(--dur-med) var(--ease-out), box-shadow var(--dur-med) var(--ease-out);
 }
 .mic-meter.is-speech .mic-meter-fill {
   opacity: 1;
-  box-shadow: 0 0 14px var(--amber-glow);
 }
 .mic-meter-target {
   position: absolute;

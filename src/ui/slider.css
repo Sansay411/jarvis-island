@@ -46,7 +46,7 @@
   inset: 0;
   transform-origin: left center;
   border-radius: inherit;
-  background: linear-gradient(90deg, #d9d9d6, #ffffff);
+  background: var(--select);
 }
 
 .slider-value {
