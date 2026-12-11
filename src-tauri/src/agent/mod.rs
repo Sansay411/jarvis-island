@@ -1320,13 +1320,7 @@ impl Agent {
                         return Ok(false);
                     }
                     Err(e) if ai::can_fallback(&turn.settings, &model, &e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
-                        let queue = backups.get_or_insert_with(|| {
-                            ai::fallback_clients(&turn.settings, &self.state().store, &client)
-                                .into_iter()
-                                .filter(|(_, next)| !compact_offline || ai::is_local_url(&next.base_url))
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                        });
+                        let queue = backups.get_or_insert_with(|| ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter());
                         let Some((label, next)) = queue.next() else { return Err(e) };
                         tracing::warn!(from = %model.model, to = %next.model, "model failed, switching to backup: {e}");
                         self.fallback_notice(&label);

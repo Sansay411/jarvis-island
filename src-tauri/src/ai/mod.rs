@@ -274,9 +274,10 @@ pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible)
     if s.local_mode() || s.provider.mode == "cloud" {
         return out;
     }
+    let compact_offline = settings::is_compact_offline_model(&primary.model);
     if s.provider.preset == "auto" {
         let cloud = settings::preset("jarvis-cloud");
-        if primary.base_url != cloud.base_url {
+        if !compact_offline && primary.base_url != cloud.base_url {
             let client = OpenAiCompatible::new(cloud.base_url.into(), None, cloud.default_model.into(), false, s.provider.temperature);
             out.push(("Jarvis Cloud".into(), client));
         }
@@ -303,6 +304,9 @@ pub fn fallback_clients(s: &Settings, store: &Store, primary: &OpenAiCompatible)
         alt.provider.base_url = if preset.id == s.provider.preset { s.provider.base_url.clone() } else { String::new() };
         alt.provider.model = model.clone();
         alt.provider.vision_model = String::new();
+        if compact_offline && !is_local_url(&alt.provider.effective_base_url()) {
+            continue;
+        }
         let Ok(c) = client_from_settings(&alt, store) else { continue };
         if (c.base_url == primary.base_url && c.model == primary.model) || out.iter().any(|(_, o)| o.base_url == c.base_url && o.model == c.model) {
             continue;
@@ -351,6 +355,24 @@ mod tests {
         let primary = super::client_from_settings(&settings, &store).unwrap();
         assert!(super::fallback_clients(&settings, &store, &primary).is_empty());
         assert!(!super::is_loopback_url("https://localhost.example/v1"));
+    }
+
+    #[test]
+    fn legacy_compact_ollama_only_allows_local_backups() {
+        let store = Store::in_memory().unwrap();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.provider.preset = "ollama".into();
+        settings.provider.model = "jarvis-qwen3.5:2b".into();
+        settings.provider.fallbacks = vec![
+            crate::store::settings::FallbackModel { preset: "jarvis-cloud".into(), model: String::new() },
+            crate::store::settings::FallbackModel { preset: "ollama".into(), model: "qwen3.5:2b".into() },
+        ];
+        let primary = super::client_from_settings(&settings, &store).unwrap();
+        assert!(super::can_fallback(&settings, &primary, &AppError::Network("Ollama unavailable".into())));
+        let backups = super::fallback_clients(&settings, &store, &primary);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].1.model, "qwen3.5:2b");
+        assert!(super::is_local_url(&backups[0].1.base_url));
     }
 
     #[test]
