@@ -297,15 +297,14 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
   const [started, setStarted] = useState(false);
   const [sec, resetClock] = useClock(started && next <= 25);
   const t0 = useRef(0);
-  const completion = useRef<number | undefined>(undefined);
   const restart = () => {
-    window.clearTimeout(completion.current);
     setCells(shuffle(cells));
     setNext(1);
     setStarted(false);
     resetClock();
   };
   const tap = (v: number) => {
+    if (next > 25) return;
     if (!started) {
       setStarted(true);
       t0.current = performance.now();
@@ -318,7 +317,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
     if (v === 25) {
       const s = (performance.now() - t0.current) / 1000;
       setNext(26);
-      completion.current = window.setTimeout(() => onDone(Math.max(5, Math.round(180 - s * 3)), `25 чисел за ${s.toFixed(1)} с`), 900);
+      onDone(Math.max(5, Math.round(180 - s * 3)), `25 чисел за ${s.toFixed(1)} с`);
     } else setNext(v + 1);
   };
   return (
@@ -326,7 +325,7 @@ export function Schulte({ onDone }: { onDone: (score: number, note: string) => v
       <div className="pz-bar">
         <span className="pz-stat">Найди: <b className="pz-next">{next <= 25 ? next : "✓"}</b></span>
         <span className="pz-stat pz-time">Время: {clock(sec)}</span>
-        <button type="button" className="pz-back" onClick={restart}>
+        <button type="button" className="pz-back" onClick={restart} disabled={next > 25}>
           ↻ Заново
         </button>
       </div>
