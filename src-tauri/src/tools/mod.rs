@@ -222,6 +222,14 @@ fn strip_schema_meta(v: &mut Value) {
     }
 }
 
+/// Strip redundant per-property metadata (`description`, `default`, `examples`)
+/// from online tool schemas to cut input token overhead across all ~79 tools
+/// while preserving top-level tool descriptions, parameter names, types, enums,
+/// and `required` fields — and keeping the prefix cache byte-identical.
+pub fn compact_online_spec(spec: &mut ToolSpec) {
+    strip_schema_meta(&mut spec.parameters);
+}
+
 /// Small offline models pay for every schema token at the start of a turn.
 /// Keep the wire schema and the facts they need, but replace the long
 /// teaching prose of the full desktop agent with compact operational text.

@@ -96,7 +96,8 @@ pub fn system_prompt(p: &PromptInputs) -> String {
     let mut known = String::new();
     if !p.memories.is_empty() {
         known.push_str("\n\nMemory:\n");
-        for m in p.memories {
+        let skip = p.memories.len().saturating_sub(60);
+        for m in p.memories.iter().skip(skip) {
             known.push_str(&format!("  [{}] {}\n", m.id, m.text));
         }
     }
@@ -125,6 +126,24 @@ pub fn system_prompt(p: &PromptInputs) -> String {
         persona_block,
         capabilities,
         home,
+    )
+}
+
+/// Compact prompt for pure knowledge/explanation/translation questions that
+/// need no PC tools (~140 tokens, zero tool schemas).
+pub fn knowledge_system_prompt(settings: &Settings, voice: bool) -> String {
+    let p = &settings.persona;
+    let name = p.user_name.trim();
+    let name_line = if name.is_empty() { String::new() } else { format!(" User's name: {name}.") };
+    let addr = if p.address == "vy" { "вы" } else { "ты" };
+    let format_rule = if voice {
+        "\nReply for TTS: natural spoken Russian, 1-3 short sentences, numbers and foreign names in words, no Markdown, digits, lists, or emoji."
+    } else {
+        "\nChat reply: clear, accurate, concise, well-structured when helpful. No filler («Конечно!», «Отличный вопрос») or AI disclaimers."
+    };
+    format!(
+        "You are JARVIS — a sharp, helpful desktop assistant. Reply in Russian unless asked in another language (address with «{addr}»).{name_line} Style: «{}» (humour {}%). Answer directly and accurately.{format_rule}",
+        p.style, p.humor
     )
 }
 

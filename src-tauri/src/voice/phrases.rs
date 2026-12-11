@@ -11,9 +11,9 @@ pub struct PhraseSplitter {
 }
 
 /// Turbo first-clause flush: on the very first emitted chunk of a response,
-/// flush on `,`, `—`, `–`, `:`, `;` (or spaced `-`) once >= 24 chars (3–5 words)
-/// have arrived so synthesis begins ~2–3× sooner.
-const MIN_FIRST_CLAUSE: usize = 24;
+/// flush on `,`, `—`, `–`, `:`, `;` (or spaced `-`) once >= 18 chars (2–4 words)
+/// have arrived so synthesis begins sooner without cutting tiny 2-word openers.
+const MIN_FIRST_CLAUSE: usize = 18;
 
 /// Short fragments are held back and joined with the next sentence so
 /// speech doesn't stutter phrase by phrase.

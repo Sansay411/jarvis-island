@@ -313,6 +313,9 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
     if let Some(reply) = local_time_or_date(s, chrono::Local::now().naive_local()) {
         return Some(Fast::Reply(reply));
     }
+    if let Some(reply) = quick_math(s) {
+        return Some(Fast::Reply(reply));
+    }
     if let Some(emote) = small_talk(s) {
         return Some(Fast::SmallTalk(emote));
     }
@@ -328,10 +331,10 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
 fn local_time_or_date(s: &str, now: chrono::NaiveDateTime) -> Option<String> {
     use chrono::{Datelike, Timelike};
     match s {
-        "сколько времени" | "который час" | "сколько сейчас времени" | "текущее время" => {
+        "сколько времени" | "который час" | "сколько сейчас времени" | "текущее время" | "сколько время" | "время" => {
             Some(format!("Сейчас {:02}:{:02}.", now.hour(), now.minute()))
         }
-        "какое сегодня число" | "какая сегодня дата" | "какой сегодня день" | "какой сегодня день недели" => {
+        "какое сегодня число" | "какая сегодня дата" | "какой сегодня день" | "какой сегодня день недели" | "какой день недели" | "сегодняшняя дата" => {
             const DAYS: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
             const MONTHS: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
             let wd = DAYS[now.weekday().num_days_from_monday() as usize];
@@ -340,6 +343,105 @@ fn local_time_or_date(s: &str, now: chrono::NaiveDateTime) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Zero-token deterministic arithmetic for simple two-operand expressions
+/// («сколько будет 15 * 24», «15 процентов от 2400», «128 + 256»).
+fn quick_math(s: &str) -> Option<String> {
+    let mut expr = s.trim().trim_end_matches(['?', '.', '!']).trim();
+    for prefix in ["сколько будет ", "посчитай ", "вычисли ", "сколько "] {
+        if let Some(rest) = expr.strip_prefix(prefix) {
+            expr = rest.trim();
+            break;
+        }
+    }
+    // Percentage: "15 процентов от 2400" / "15% от 2400"
+    if let Some((left, right)) = expr.split_once(" от ") {
+        let p_str = left
+            .trim()
+            .trim_end_matches("процентов")
+            .trim_end_matches("процента")
+            .trim_end_matches("процент")
+            .trim_end_matches('%')
+            .trim()
+            .replace(',', ".");
+        let n_str = right.trim().replace(',', ".");
+        if let (Ok(p), Ok(n)) = (p_str.parse::<f64>(), n_str.parse::<f64>()) {
+            if p.is_finite() && n.is_finite() {
+                return Some(format!("{}.", format_num(p * n / 100.0)));
+            }
+        }
+    }
+    // Binary op: +, -, *, /, x, ×, ÷, or Russian words
+    let normalized = expr
+        .replace(" умножить на ", " * ")
+        .replace(" разделить на ", " / ")
+        .replace(" поделить на ", " / ")
+        .replace(" плюс ", " + ")
+        .replace(" минус ", " - ")
+        .replace('×', "*")
+        .replace('÷', "/");
+    for (op, sym) in [('+', "+"), ('-', "-"), ('*', "*"), ('/', "/")] {
+        let parts: Vec<&str> = normalized.split(sym).collect();
+        if parts.len() == 2 {
+            let a_str = parts[0].trim().replace(',', ".");
+            let b_str = parts[1].trim().replace(',', ".");
+            if let (Ok(a), Ok(b)) = (a_str.parse::<f64>(), b_str.parse::<f64>()) {
+                if !a.is_finite() || !b.is_finite() {
+                    return None;
+                }
+                let res = match op {
+                    '+' => a + b,
+                    '-' => a - b,
+                    '*' => a * b,
+                    '/' if b.abs() > f64::EPSILON => a / b,
+                    _ => return None,
+                };
+                if res.is_finite() {
+                    return Some(format!("{}.", format_num(res)));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn format_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.4}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Conservative classifier for pure general-knowledge / explanation /
+/// translation questions that need no PC tools, personal memory, or live web.
+/// Routing these to a compact zero-tool prompt saves ~90% of input tokens.
+pub fn is_pure_knowledge_question(text: &str) -> bool {
+    let s = text.trim().to_lowercase().replace('ё', "е");
+    if s.len() < 10 || s.len() > 260 {
+        return false;
+    }
+    const TOOL_OR_FRESH_CUES: &[&str] = &[
+        "файл", "папк", "экран", "окн", "вкладк", "браузер", "громк", "ярк", "музык", "трек",
+        "таймер", "напомн", "календар", "задач", "погод", "новост", "курс ", "сегодня", "сейчас",
+        "вчера", "завтра", "запомни", "удали", "открой", "закрой", "запусти", "найди", "поищи",
+        "покажи", "обведи", "нажми", "введи", "скопируй", "буфер", "свет", "ламп", "климат",
+        "температур", "комп", "процесс", "батаре", "диск", "терминал", "проект", "приложен",
+        "установ", "скачай", "отправ", "телеграм", "почт", "письм", "заметк", "http", "www.",
+        ".ru", ".com", "2025", "2026", "последн", "актуальн", "свеж", "погугли", "в интернете",
+    ];
+    if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) {
+        return false;
+    }
+    const KNOWLEDGE_STARTS: &[&str] = &[
+        "что такое ", "кто такой ", "кто такая ", "кто такие ", "объясни ", "расскажи про ",
+        "расскажи о ", "в чем разница между ", "чем отличается ", "как работает ", "как устроен",
+        "как сварить ", "как приготовить ", "переведи ", "почему ", "зачем ", "когда появился ",
+        "что значит ", "что означает ", "дай определение ",
+    ];
+    KNOWLEDGE_STARTS.iter().any(|p| s.starts_with(p))
 }
 
 /// The player action a whole utterance asks for, if that is all it asks
