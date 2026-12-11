@@ -10,6 +10,7 @@ pub mod format;
 pub mod search;
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,24 @@ fn now_rfc3339() -> String {
     Utc::now().to_rfc3339()
 }
 
+fn require_plain_path(path: &Path, directory: bool) -> AppResult<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let linked = meta.file_type().is_symlink();
+    #[cfg(windows)]
+    let linked = {
+        use std::os::windows::fs::MetadataExt;
+        linked || meta.file_attributes() & 0x400 != 0
+    };
+    if linked || if directory { !meta.is_dir() } else { !meta.is_file() } {
+        return Err(AppError::PermissionDenied("Недопустимый путь к файлам навыка".into()));
+    }
+    Ok(())
+}
+
 fn validate_fields(name: &str, description: &str, body: &str) -> AppResult<()> {
     let name = name.trim();
     if name.is_empty() {
@@ -122,11 +141,18 @@ impl SkillStore {
         }
     }
 
-    fn skill_path(&self, slug: &str) -> PathBuf {
-        self.root.join(slug).join("SKILL.md")
+    fn skill_path(&self, slug: &str) -> AppResult<PathBuf> {
+        require_valid_slug(slug)?;
+        require_plain_path(&self.root, true)?;
+        let dir = self.root.join(slug);
+        require_plain_path(&dir, true)?;
+        let path = dir.join("SKILL.md");
+        require_plain_path(&path, false)?;
+        Ok(path)
     }
 
     fn load_all_unlocked(&self) -> AppResult<Vec<Skill>> {
+        require_plain_path(&self.root, true)?;
         if !self.root.exists() {
             return Ok(Vec::new());
         }
@@ -136,20 +162,10 @@ impl SkillStore {
                 Ok(e) => e,
                 Err(_) => continue,
             };
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
             let Some(slug) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            if !is_valid_slug(&slug) {
-                continue;
-            }
-            let md_path = path.join("SKILL.md");
-            if !md_path.is_file() {
-                continue;
-            }
+            let Ok(md_path) = self.skill_path(&slug) else { continue };
             if let Ok(raw) = std::fs::read_to_string(&md_path) {
                 out.push(parse_skill_md(&raw, &slug));
             }
@@ -158,17 +174,17 @@ impl SkillStore {
     }
 
     fn write_skill_unlocked(&self, skill: &Skill) -> AppResult<()> {
-        require_valid_slug(&skill.slug)?;
+        let path = self.skill_path(&skill.slug)?;
         let dir = self.root.join(&skill.slug);
         std::fs::create_dir_all(&dir)?;
-        let path = dir.join("SKILL.md");
-        let tmp = dir.join("SKILL.md.tmp");
+        let tmp = dir.join(format!(".skill-{}.tmp", uuid::Uuid::new_v4().simple()));
         let content = serialize_skill_md(skill);
-        std::fs::write(&tmp, content.as_bytes())?;
-        if let Err(e) = std::fs::rename(&tmp, &path) {
-            // Windows rename may fail over an existing file; fall back to direct write.
+        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        let wrote = file.write_all(content.as_bytes());
+        drop(file);
+        if let Err(e) = wrote.and_then(|()| std::fs::rename(&tmp, &path)) {
             let _ = std::fs::remove_file(&tmp);
-            std::fs::write(&path, content.as_bytes()).map_err(|_| AppError::from(e))?;
+            return Err(e.into());
         }
         Ok(())
     }
@@ -179,14 +195,14 @@ impl SkillStore {
             return Ok(None);
         }
         if is_valid_slug(needle) {
-            let p = self.skill_path(needle);
+            let p = self.skill_path(needle)?;
             if p.is_file() {
                 let raw = std::fs::read_to_string(&p)?;
                 return Ok(Some(parse_skill_md(&raw, needle)));
             }
         }
         let slug_guess = slugify(needle);
-        let p = self.skill_path(&slug_guess);
+        let p = self.skill_path(&slug_guess)?;
         if p.is_file() {
             let raw = std::fs::read_to_string(&p)?;
             return Ok(Some(parse_skill_md(&raw, &slug_guess)));
@@ -253,8 +269,9 @@ impl SkillStore {
                 }
                 None => slugify(&input.name),
             };
-            let existing = if self.skill_path(&slug).is_file() {
-                std::fs::read_to_string(self.skill_path(&slug))
+            let path = self.skill_path(&slug)?;
+            let existing = if path.is_file() {
+                std::fs::read_to_string(&path)
                     .ok()
                     .map(|raw| parse_skill_md(&raw, &slug))
             } else {
@@ -316,8 +333,7 @@ impl SkillStore {
     pub fn set_enabled(&self, slug: &str, enabled: bool) -> AppResult<SkillSummary> {
         let summary = {
             let _g = self.io_lock.lock();
-            require_valid_slug(slug)?;
-            let p = self.skill_path(slug);
+            let p = self.skill_path(slug)?;
             if !p.is_file() {
                 return Err(AppError::not_found(format!("Навык «{slug}» не найден")));
             }
@@ -371,7 +387,7 @@ impl SkillStore {
         validate_fields(&parsed.name, &parsed.description, &parsed.body)?;
         let exists = {
             let _g = self.io_lock.lock();
-            self.skill_path(&parsed.slug).is_file()
+            self.skill_path(&parsed.slug)?.is_file()
         };
         let preview = SkillInstallPreview {
             url: trimmed.clone(),
@@ -440,6 +456,77 @@ fn sort_by_recency(skills: &mut [Skill]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_matter_never_assigns_a_path() {
+        let raw = "---\nname: Папка / Отчёт\nslug: ignored\n---\nИнструкция";
+        assert_eq!(parse_skill_md(raw, "").slug, "papka-otchet");
+        assert_eq!(parse_skill_md(raw, "existing").slug, "existing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skill_paths_reject_indirection_even_within_the_store() {
+        use std::os::unix::fs::symlink as symlink_file;
+
+        let (dir, store) = temp_store("plain-path");
+        let skill_dir = dir.join("example");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let target = dir.join("regular.md");
+        std::fs::write(&target, "Инструкция").unwrap();
+        symlink_file(&target, skill_dir.join("SKILL.md")).unwrap();
+        assert!(matches!(store.skill_path("example"), Err(AppError::PermissionDenied(_))));
+        assert!(store.list().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_skills_reject_directory_junctions() {
+        let (dir, store) = temp_store("junction");
+        let target = dir.join("regular");
+        std::fs::create_dir_all(&target).unwrap();
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(dir.join("example"))
+            .arg(&target)
+            .output().unwrap();
+        assert!(status.status.success(), "could not create test junction: {:?}", status);
+        assert!(matches!(store.skill_path("example"), Err(AppError::PermissionDenied(_))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_install_uses_the_validated_storage_path() {
+        let (dir, store) = temp_store("install");
+        let key = "https://example.invalid/SKILL.md";
+        let preview = SkillInstallPreview {
+            url: key.into(),
+            raw_url: key.into(),
+            slug: "example".into(),
+            name: "Навык / Отчёт".into(),
+            description: "Описание".into(),
+            body: "Инструкция".into(),
+            size_bytes: 20,
+            exists: false,
+        };
+        let cache = || {
+            store.previews.lock().insert(key.into(), CachedPreview {
+                preview: preview.clone(),
+                fetched_at: Instant::now(),
+            });
+        };
+        let cancel = CancellationToken::new();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("example"), "Не каталог").unwrap();
+        cache();
+        assert!(matches!(store.commit_install(key, &cancel).await, Err(AppError::PermissionDenied(_))));
+        std::fs::remove_file(dir.join("example")).unwrap();
+        cache();
+        assert_eq!(store.commit_install(key, &cancel).await.unwrap().slug, "example");
+        assert!(dir.join("example").join("SKILL.md").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp_store(label: &str) -> (PathBuf, SkillStore) {
         let dir = std::env::temp_dir().join(format!(

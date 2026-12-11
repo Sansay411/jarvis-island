@@ -543,6 +543,29 @@ async fn schedule(app: &AppHandle, token: &str) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct UpdatesCursor {
+    bot_id: String,
+    offset: i64,
+}
+
+impl UpdatesCursor {
+    fn for_token(&mut self, token: &str) -> i64 {
+        let bot_id = token.split_once(':').map_or(token, |(id, _)| id);
+        if self.bot_id != bot_id {
+            self.bot_id = bot_id.to_owned();
+            self.offset = 0;
+        }
+        self.offset
+    }
+
+    fn acknowledge(&mut self, update: &Value) {
+        if let Some(id) = update.get("update_id").and_then(Value::as_i64) {
+            self.offset = self.offset.max(id.saturating_add(1));
+        }
+    }
+}
+
 pub fn spawn(app: AppHandle, bot: Arc<Bot>) {
     // Scheduled messages.
     {
@@ -561,7 +584,7 @@ pub fn spawn(app: AppHandle, bot: Arc<Bot>) {
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(7)).await;
-        let mut offset: i64 = 0;
+        let mut cursor = UpdatesCursor::default();
         loop {
             let enabled = app.state::<crate::state::AppState>().store.settings().telegram.enabled;
             let token = secrets::get(secrets::TELEGRAM_BOT_TOKEN).ok().flatten().filter(|t| t.contains(':'));
@@ -594,11 +617,12 @@ pub fn spawn(app: AppHandle, bot: Arc<Bot>) {
                 }
             }
             bot.inner.lock().running = true;
+            let offset = cursor.for_token(&token);
             match call(&token, "getUpdates", json!({ "offset": offset, "timeout": 50, "allowed_updates": ["message", "callback_query", "poll_answer"] }), 65).await {
                 Ok(Value::Array(updates)) => {
                     bot.inner.lock().error = None;
                     for u in updates {
-                        offset = offset.max(u.get("update_id").and_then(Value::as_i64).unwrap_or(0) + 1);
+                        cursor.acknowledge(&u);
                         if let Err(e) = handle(&app, &bot, &token, &u).await {
                             tracing::warn!("telegram update: {e}");
                         }
@@ -617,6 +641,19 @@ pub fn spawn(app: AppHandle, bot: Arc<Bot>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_offset_tracks_bot_identity_not_token_rotation() {
+        let mut cursor = UpdatesCursor::default();
+        assert_eq!(cursor.for_token("100:old"), 0);
+        cursor.acknowledge(&json!({ "update_id": 987 }));
+        assert_eq!(cursor.for_token("100:new"), 988);
+        assert_eq!(cursor.for_token("200:other"), 0);
+        cursor.acknowledge(&json!({}));
+        assert_eq!(cursor.for_token("200:other"), 0);
+        cursor.acknowledge(&json!({ "update_id": 5 }));
+        assert_eq!(cursor.for_token("200:other"), 6);
+    }
 
     #[test]
     fn quick_add_understands_dates_times_and_lengths() {

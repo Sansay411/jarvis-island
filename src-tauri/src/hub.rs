@@ -314,12 +314,7 @@ fn parse_local_date(ts: &str) -> Option<NaiveDate> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(ts) {
         return Some(dt.with_timezone(&Local).date_naive());
     }
-    if ts.len() >= 10 {
-        if let Ok(d) = NaiveDate::parse_from_str(&ts[..10], "%Y-%m-%d") {
-            return Some(d);
-        }
-    }
-    None
+    NaiveDate::parse_from_str(ts.get(..10)?, "%Y-%m-%d").ok()
 }
 
 impl Hub {
@@ -1490,6 +1485,11 @@ pub fn build_heatmap_from_daily(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_multibyte_timestamp_is_not_a_date() {
+        assert!(super::parse_local_date("123456789я").is_none());
+        assert_eq!(super::parse_local_date("2026-12-11 15:30").unwrap().to_string(), "2026-12-11");
+    }
     use super::*;
     use crate::ai::types::{ChatMessage, Role};
 

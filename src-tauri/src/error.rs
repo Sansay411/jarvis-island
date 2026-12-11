@@ -21,6 +21,8 @@ pub enum AppError {
     Network(String),
     #[error("{0}")]
     Provider(String),
+    #[error("{0}")]
+    CloudLimit(String),
     #[error("Задача отменена")]
     Cancelled,
     /// Provider rate limit; seconds the server asked us to wait.
@@ -43,7 +45,7 @@ impl AppError {
             AppError::NotFound(_) => "not_found",
             AppError::PermissionDenied(_) => "permission_denied",
             AppError::Network(_) => "network",
-            AppError::Provider(_) => "provider",
+            AppError::Provider(_) | AppError::CloudLimit(_) => "provider",
             AppError::Cancelled => "cancelled",
             AppError::RateLimited(_) => "rate_limited",
             AppError::Timeout(_) => "timeout",

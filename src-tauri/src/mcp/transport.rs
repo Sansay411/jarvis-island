@@ -32,6 +32,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const STDERR_LINES: usize = 20;
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest JSON-RPC message accepted from a stdio server (a big `tools/list`
 /// is well under 1 MB).
 const MAX_MESSAGE_BYTES: usize = 16 << 20;
@@ -124,10 +125,12 @@ impl Connection {
 
     pub async fn notify(&self, method: &str, params: Value) -> AppResult<()> {
         let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        match &self.kind {
-            Kind::Stdio(s) => s.send(&msg).await,
-            Kind::Http(h) => h.post(&msg).await.map(|_| ()),
-        }
+        bounded_notification(NOTIFY_TIMEOUT, async {
+            match &self.kind {
+                Kind::Stdio(s) => s.send(&msg).await,
+                Kind::Http(h) => h.post(&msg).await.map(|_| ()),
+            }
+        }).await
     }
 
     /// All pages of `tools/list`.
@@ -150,6 +153,14 @@ impl Connection {
         }
         Ok(tools)
     }
+}
+
+async fn bounded_notification(
+    timeout: Duration,
+    send: impl std::future::Future<Output = AppResult<()>>,
+) -> AppResult<()> {
+    tokio::time::timeout(timeout, send).await
+        .unwrap_or_else(|_| Err(AppError::Timeout("Не удалось отправить уведомление MCP вовремя".into())))
 }
 
 /// Replies to requests a server sends us. We advertise no client
@@ -298,7 +309,6 @@ impl StdioConn {
 
         {
             let tail = tail.clone();
-            let name = command.to_string();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
                 while let Ok(Some((raw, _))) = read_line_capped(&mut reader, 4096).await {
@@ -306,7 +316,6 @@ impl StdioConn {
                     if line.is_empty() {
                         continue;
                     }
-                    tracing::debug!(server = %name, "mcp stderr: {}", line.chars().take(300).collect::<String>());
                     let mut t = tail.lock();
                     if t.len() == STDERR_LINES {
                         t.pop_front();
@@ -338,7 +347,9 @@ impl StdioConn {
                             }
                             Incoming::Request(req) => {
                                 let line = format!("{}\n", answer(&req));
-                                let _ = stdin.lock().await.write_all(line.as_bytes()).await;
+                                let _ = tokio::time::timeout(NOTIFY_TIMEOUT, async {
+                                    stdin.lock().await.write_all(line.as_bytes()).await
+                                }).await;
                             }
                             Incoming::Notification(m) if m == "notifications/tools/list_changed" => on_change(),
                             _ => {}
@@ -391,7 +402,7 @@ struct HttpConn {
 
 impl HttpConn {
     fn new(url: &str, secrets: &Secrets, on_change: OnChange) -> AppResult<HttpConn> {
-        let parsed = url::Url::parse(url.trim()).map_err(|_| AppError::invalid(format!("Некорректный адрес MCP-сервера: {url}")))?;
+        let parsed = url::Url::parse(url.trim()).map_err(|_| AppError::invalid("Некорректный адрес MCP-сервера"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(AppError::invalid("Адрес MCP-сервера должен начинаться с http:// или https://"));
         }
@@ -419,7 +430,7 @@ impl HttpConn {
         if let Some(p) = self.protocol.lock().clone() {
             req = req.header("MCP-Protocol-Version", p);
         }
-        let resp = req.send().await.map_err(|e| AppError::Network(format!("MCP-сервер недоступен: {e}")))?;
+        let resp = req.send().await?;
         if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
             *self.session.lock() = Some(s.to_string());
         }
@@ -427,7 +438,6 @@ impl HttpConn {
         if status.is_success() {
             return Ok(resp);
         }
-        let body: String = resp.text().await.unwrap_or_default().chars().take(300).collect();
         Err(match status.as_u16() {
             401 | 403 => AppError::PermissionDenied(
                 "Сервер требует авторизацию. Добавьте заголовок Authorization с токеном; вход через OAuth пока не поддерживается".into(),
@@ -436,7 +446,7 @@ impl HttpConn {
                 self.expired.store(true, Ordering::Relaxed);
                 AppError::Network("MCP-сервер завершил сессию".into())
             }
-            code => AppError::Network(format!("MCP-сервер ответил {code}: {}", body.trim())),
+            code => AppError::Network(format!("MCP-сервер ответил: HTTP {code}")),
         })
     }
 
@@ -448,7 +458,7 @@ impl HttpConn {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
         if !sse {
-            let body: Value = resp.json().await.map_err(|e| AppError::Network(format!("Некорректный ответ MCP-сервера: {e}")))?;
+            let body: Value = resp.json().await?;
             let msgs = if let Value::Array(b) = body { b } else { vec![body] };
             for m in msgs {
                 if let Some(r) = self.handle(m, id).await {
@@ -459,7 +469,7 @@ impl HttpConn {
         }
         let mut stream = resp.bytes_stream().eventsource();
         while let Some(ev) = stream.next().await {
-            let ev = ev.map_err(|e| AppError::Network(format!("Поток MCP-сервера прервался: {e}")))?;
+            let ev = ev.map_err(|_| AppError::Network("Поток MCP-сервера прервался".into()))?;
             let Ok(m) = serde_json::from_str::<Value>(&ev.data) else { continue };
             if let Some(r) = self.handle(m, id).await {
                 return r;
@@ -488,6 +498,12 @@ impl HttpConn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn notification_to_unresponsive_server_is_bounded() {
+        let result = bounded_notification(Duration::ZERO, std::future::pending()).await;
+        assert!(matches!(result, Err(AppError::Timeout(_))));
+    }
 
     #[test]
     fn classifies_messages() {
