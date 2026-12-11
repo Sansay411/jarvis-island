@@ -97,7 +97,7 @@ pub fn system_prompt(p: &PromptInputs) -> String {
     if !p.memories.is_empty() {
         known.push_str("\n\nMemory:\n");
         for m in p.memories {
-            known.push_str(&format!("  [{}] {}\n", m.id, single_line_cut(&m.text, 140)));
+            known.push_str(&format!("  [{}] {}\n", m.id, &m.text));
         }
     }
     let lessons = if p.compact { String::new() } else { crate::learn::prompt_block(p.lessons) };
@@ -652,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn full_prompt_keeps_every_memory_id_with_short_single_line_text() {
+    fn full_prompt_keeps_every_memory_id_and_complete_text() {
         let settings = Settings::default();
         let memories: Vec<_> = (1..=61).map(|id| Memory {
             id, text: format!("Факт\n{}", "я".repeat(140)), created_at: String::new(),
@@ -662,11 +662,7 @@ mod tests {
             home: None, voice: false, compact: false,
         });
         for m in &memories {
-            let prefix = format!("  [{}] ", m.id);
-            let text = full.lines().find_map(|line| line.strip_prefix(&prefix)).unwrap();
-            assert!(text.starts_with("Факт "));
-            assert_eq!(text.chars().count(), 140);
-            assert!(text.ends_with('…'));
+            assert!(full.contains(&format!("\n  [{}] {}\n", m.id, &m.text)));
         }
     }
 

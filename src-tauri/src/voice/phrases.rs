@@ -123,8 +123,10 @@ fn expand_spoken_units(s: &str) -> String {
         }
         let temp = rest.strip_prefix(' ').unwrap_or(rest);
         if let Some(tail) = rest.strip_prefix('%') {
-            out.push_str(" процентов");
-            rest = tail;
+            if !tail.starts_with(char::is_alphanumeric) {
+                out.push_str(" процентов");
+                rest = tail;
+            }
         } else if let Some(tail) = rest.strip_prefix('₽') {
             out.push_str(" рублей");
             rest = tail;
@@ -247,6 +249,7 @@ mod tests {
         );
         assert_eq!(speakable("-3 °C и 0°С"), "-3 градусов и 0 градусов");
         assert_eq!(speakable("Курсы в ₽, метки °C и 2°CX"), "Курсы в ₽, метки °C и 2°CX");
+        assert_eq!(speakable("5%2, 5%Ж, 45%, 45%"), "5%2, 5%Ж, 45 процентов, 45 процентов");
         assert_eq!(speakable(""), "");
     }
 }
