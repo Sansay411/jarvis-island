@@ -2877,6 +2877,27 @@ body.reset-window[data-theme="dark"] {
 .pz-schulte,
 .pz-memory { border-radius: var(--r-xs); border-top: 3px solid var(--rs-selection-ink); }
 .pz-grid { border-radius: var(--r-xs); }
+.pz-sudoku-controls { display: contents; }
+.pz-controls-label { display: none; }
+@media (min-width: 760px) {
+  .pz-sudoku {
+    display: grid;
+    grid-template-columns: auto 158px;
+    align-items: start;
+    gap: 12px 20px;
+  }
+  .pz-sudoku .pz-bar, .pz-sudoku .pz-win { grid-column: 1 / -1; }
+  .pz-sudoku-controls {
+    display: block;
+    align-self: stretch;
+    border-left: 1px solid var(--line);
+    padding-left: 14px;
+  }
+  .pz-controls-label { display: block; color: var(--ink-2); }
+  .pz-sudoku .pz-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .pz-sudoku .pz-key { width: 100%; }
+  .pz-sudoku .pz-tools { flex-direction: column; align-items: stretch; }
+}
 .pz-sudoku .pz-pad .pz-key { border-radius: var(--r-xs); }
 .pz-cell .pz-entry { display: grid; place-items: center; animation: pz-confirm 220ms var(--ease-out) both; }
 .pz-cell .pz-entry img { width: 70%; }

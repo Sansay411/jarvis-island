@@ -261,24 +261,27 @@ function SudokuBoard({ mode, onDone, onBack }: { mode: SudokuMode; onDone: (scor
           );
         })}
       </div>
-      <div className="pz-pad">
-        {Array.from({ length: n }, (_, k) => (
-          <button key={k} type="button" className={`pz-key${counts[k]! >= n ? " is-full" : ""}`} onClick={() => put(k + 1)} disabled={won}>
-            {face(k + 1)}
-            {!mode.icons && <small>{n - counts[k]!}</small>}
+      <div className="pz-sudoku-controls">
+        <div className="instrument-label pz-controls-label">Клавиши</div>
+        <div className="pz-pad">
+          {Array.from({ length: n }, (_, k) => (
+            <button key={k} type="button" className={`pz-key${counts[k]! >= n ? " is-full" : ""}`} onClick={() => put(k + 1)} disabled={won}>
+              {face(k + 1)}
+              {!mode.icons && <small>{n - counts[k]!}</small>}
+            </button>
+          ))}
+        </div>
+        <div className="pz-tools">
+          <button type="button" className={`pz-tool${pencil ? " is-on" : ""}`} onClick={() => setPencil((p) => !p)}>
+            ✎ Заметки {pencil ? "вкл" : "выкл"}
           </button>
-        ))}
-      </div>
-      <div className="pz-tools">
-        <button type="button" className={`pz-tool${pencil ? " is-on" : ""}`} onClick={() => setPencil((p) => !p)}>
-          ✎ Заметки {pencil ? "вкл" : "выкл"}
-        </button>
-        <button type="button" className="pz-tool" onClick={() => put(0)}>
-          ⌫ Стереть
-        </button>
-        <button type="button" className="pz-tool is-hint" onClick={hint} disabled={won}>
-          Подсказка
-        </button>
+          <button type="button" className="pz-tool" onClick={() => put(0)}>
+            ⌫ Стереть
+          </button>
+          <button type="button" className="pz-tool is-hint" onClick={hint} disabled={won}>
+            Подсказка
+          </button>
+        </div>
       </div>
       {won && <div className="pz-win">Решено! {clock(sec)}</div>}
     </div>
