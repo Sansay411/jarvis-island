@@ -460,6 +460,21 @@ async fn check_prepared_model_starts(root: &str, target: &str) -> Result<(), Str
     }
 }
 
+async fn prepared_model_exists(
+    cancel: &CancellationToken,
+    timeout: Duration,
+    show: impl std::future::Future<Output = reqwest::Result<reqwest::StatusCode>>,
+) -> AppResult<bool> {
+    let status = await_pull(cancel, timeout, show).await??;
+    if status.is_success() {
+        Ok(true)
+    } else if status == reqwest::StatusCode::NOT_FOUND {
+        Ok(false)
+    } else {
+        Err(AppError::Network(format!("Не удалось проверить установленную модель: HTTP {status}")))
+    }
+}
+
 /// Pull a base Ollama model and create JARVIS's derived variant with the
 /// larger context the desktop agent needs. The derived model reuses the same
 /// weights, so this costs only a few megabytes of metadata after the base pull.
@@ -500,13 +515,15 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
     let result = async {
         // Reuse an already prepared JARVIS model instead of overwriting it:
         // deleting a model that existed before this command would destroy user data.
-        let existing = ai::openai::http_client()
-            .post(format!("{root}/api/show"))
-            .timeout(Duration::from_secs(10))
-            .json(&json!({ "model": target }))
-            .send()
-            .await;
-        if existing.is_ok_and(|r| r.status().is_success()) {
+        let existing = prepared_model_exists(&cancel, Duration::from_secs(10), async {
+            ai::openai::http_client()
+                .post(format!("{root}/api/show"))
+                .json(&json!({ "model": target }))
+                .send()
+                .await
+                .map(|r| r.status())
+        }).await?;
+        if existing {
             emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
             let checked = tokio::select! {
                 _ = cancel.cancelled() => {
@@ -971,6 +988,20 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn only_a_not_found_response_marks_the_prepared_model_absent() {
+        let cancel = CancellationToken::new();
+        let timeout = Duration::from_secs(10);
+        let absent = prepared_model_exists(&cancel, timeout, std::future::ready(Ok(reqwest::StatusCode::NOT_FOUND))).await;
+        assert!(!absent.unwrap());
+        let found = prepared_model_exists(&cancel, timeout, std::future::ready(Ok(reqwest::StatusCode::OK))).await;
+        assert!(found.unwrap());
+        let failed = prepared_model_exists(&cancel, timeout, std::future::ready(Ok(reqwest::StatusCode::SERVICE_UNAVAILABLE))).await;
+        assert!(matches!(failed, Err(AppError::Network(_))));
+        let delayed = prepared_model_exists(&cancel, Duration::ZERO, std::future::pending()).await;
+        assert!(matches!(delayed, Err(AppError::Timeout(_))));
+    }
+
     #[tokio::test]
     async fn silent_ollama_request_has_a_deadline_and_can_be_cancelled() {
         let cancel = tokio_util::sync::CancellationToken::new();
