@@ -93,8 +93,8 @@ export function SynapseSkin(props: EyesProps) {
     const pitch = 0.32 + Math.sin(t * 0.21) * 0.18 - f.lift * 0.06;
     const yaw = s.yaw + f.gx * 0.22;
 
-    // Light trails: erase only part of the last frame.
-    if (f.reduced || f.first) f.clear();
+    // Keep light trails only while the animation clock advances.
+    if (dt <= 0) f.clear();
     else f.fade(1 - Math.exp(-dt * 11));
 
     const cx = BOX_W / 2 + f.gx * 0.7;
