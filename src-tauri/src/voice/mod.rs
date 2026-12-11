@@ -746,6 +746,9 @@ impl VoiceManager {
                 let v_label = resolved_voice.clone();
 
                 let res = tokio::task::spawn_blocking(move || {
+                    if vm_chunk.tts_gen.load(Ordering::Acquire) != gen {
+                        return Ok(());
+                    }
                     sp.synthesize_stream(&phrase, &mut |pcm| {
                         if vm_chunk.tts_gen.load(Ordering::Acquire) != gen {
                             return false;

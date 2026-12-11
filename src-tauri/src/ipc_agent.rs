@@ -160,6 +160,9 @@ fn save_settings(app: AppHandle, store: &crate::store::Store, mut settings: Sett
             .map_err(|e| AppError::platform(format!("Автозапуск: {e}")))?;
     }
     store.save_settings(&settings)?;
+    if settings.local_speech_only() && !old.local_speech_only() {
+        app.state::<Arc<crate::voice::VoiceManager>>().stop_speaking();
+    }
     if old.shortcuts.workspace != settings.shortcuts.workspace
         || old.shortcuts.voice != settings.shortcuts.voice
         || old.shortcuts.clipboard != settings.shortcuts.clipboard
