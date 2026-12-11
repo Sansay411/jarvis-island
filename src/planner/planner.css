@@ -260,6 +260,7 @@ body.planner-window {
   padding: 8px 0;
   border-radius: 8px;
   background: #fff;
+  color: var(--pl-ink);
   box-shadow: var(--pl-shadow-2);
 }
 .pl-menu-item {
