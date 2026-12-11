@@ -1891,8 +1891,10 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_dangling_calls, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
+    use super::{answer_dangling_calls, external_tool_output, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
     use crate::ai::types::{ChatMessage, Role, ToolCall, ToolSpec};
+    use crate::tools::ToolOutput;
+    use serde_json::{json, Value};
 
     #[test]
     fn unoffered_valid_tool_calls_are_never_executed() {
