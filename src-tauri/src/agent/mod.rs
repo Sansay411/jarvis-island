@@ -366,6 +366,15 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{head}… [обрезано]")
 }
 
+fn external_tool_output(out: ToolOutput) -> String {
+    let ToolOutput { ok, summary, data, .. } = out;
+    let full = json!({ "ok": ok, "summary": summary, "data": data }).to_string();
+    if full.chars().count() <= 6000 {
+        return full;
+    }
+    json!({ "ok": ok, "summary": truncate_chars(&summary, 500), "data": null, "truncated": true }).to_string()
+}
+
 impl Agent {
     pub fn new(app: AppHandle, registry: Arc<Registry>) -> Arc<Self> {
         let store = &app.state::<AppState>().store;
@@ -649,7 +658,7 @@ impl Agent {
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
         match self.execute_one(&turn, &call, args, scope, risk, None).await {
-            Ok(out) => truncate_chars(&json!({ "ok": out.ok, "summary": out.summary, "data": out.data }).to_string(), 6000),
+            Ok(out) => external_tool_output(out),
             Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
         }
     }
@@ -1973,6 +1982,14 @@ mod tests {
         let t = truncate_chars(&s, 7);
         assert!(t.starts_with("привет"));
         assert!(t.ends_with("[обрезано]"));
+    }
+
+    #[test]
+    fn external_tool_output_keeps_json_when_the_result_is_large() {
+        let short = external_tool_output(ToolOutput::ok("Готово", json!({ "count": 1 })));
+        assert_eq!(serde_json::from_str::<Value>(&short).unwrap(), json!({ "ok": true, "summary": "Готово", "data": { "count": 1 } }));
+        let long = external_tool_output(ToolOutput::fail("Не удалось", json!({ "details": "текст".repeat(2000) })));
+        assert_eq!(serde_json::from_str::<Value>(&long).unwrap(), json!({ "ok": false, "summary": "Не удалось", "data": null, "truncated": true }));
     }
 
     #[test]
