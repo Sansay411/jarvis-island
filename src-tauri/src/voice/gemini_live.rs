@@ -16,7 +16,7 @@
 //! gemini-3.1-flash-live-preview): JSON comes in binary frames, the key
 //! goes in the `x-goog-api-key` header (never in the URL, never logged).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -421,6 +421,34 @@ impl Said {
     }
 }
 
+#[derive(Default)]
+struct LiveCalls(HashMap<String, CancellationToken>);
+
+impl LiveCalls {
+    fn start(&mut self, id: &str, session: &CancellationToken) -> Option<CancellationToken> {
+        if self.0.contains_key(id) {
+            return None;
+        }
+        let cancel = session.child_token();
+        self.0.insert(id.to_owned(), cancel.clone());
+        Some(cancel)
+    }
+
+    fn cancel(&mut self, id: &str) {
+        if let Some(call) = self.0.remove(id) {
+            call.cancel();
+        }
+    }
+
+    fn finish(&mut self, id: &str, cancel: &CancellationToken) -> bool {
+        !cancel.is_cancelled() && self.0.remove(id).is_some()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 impl VoiceManager {
     /// The live call. `seed`: words already heard (said with the name while
     /// JARVIS was waiting for it), answered first.
@@ -476,7 +504,9 @@ impl VoiceManager {
         }
         *seed = None;
 
-        let (tool_tx, mut tool_rx) = mpsc::channel::<Value>(16);
+        let (tool_tx, mut tool_rx) = mpsc::channel::<(String, CancellationToken, Value)>(16);
+        let tool_session = cancel.child_token();
+        let _cancel_tools = tool_session.clone().drop_guard();
         let mut level_tick = tokio::time::interval(Duration::from_millis(33));
         level_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut handle: Option<String> = None;
@@ -487,7 +517,7 @@ impl VoiceManager {
         let mut last_activity = Instant::now();
         let mut user_spoke_at: Option<Instant> = None;
         let mut first_audio_logged = true;
-        let mut tools_running = 0usize;
+        let mut calls = LiveCalls::default();
 
         let result: AppResult<()> = 'call: loop {
             let (mut sink, mut stream) = ws.split();
@@ -508,8 +538,10 @@ impl VoiceManager {
                             break Err(e);
                         }
                     }
-                    Some(out) = tool_rx.recv() => {
-                        tools_running = tools_running.saturating_sub(1);
+                    Some((id, token, out)) = tool_rx.recv() => {
+                        if !calls.finish(&id, &token) {
+                            continue;
+                        }
                         last_activity = Instant::now();
                         if let Err(e) = send_ws(&mut sink, Message::Text(out.to_string().into()), &cancel, WRITE_TIMEOUT).await {
                             break Err(e);
@@ -523,7 +555,7 @@ impl VoiceManager {
                         } else if st == VoiceState::Speaking {
                             self.set_state(VoiceState::Listening, None, None);
                         }
-                        if tools_running == 0 && last_activity.elapsed() > IDLE_END {
+                        if calls.is_empty() && last_activity.elapsed() > IDLE_END {
                             tracing::info!("Gemini Live: a minute of silence, ending the call");
                             break Ok(());
                         }
@@ -598,13 +630,13 @@ impl VoiceManager {
                                         let _ = self.app.emit(EVT_TRANSCRIPT, TranscriptEvent { role: "assistant", text: t.clone(), is_final: true });
                                         self.app.state::<Arc<Agent>>().record_voice("assistant", &t);
                                     }
-                                    if !audio.is_playing() && tools_running == 0 {
+                                    if !audio.is_playing() && calls.is_empty() {
                                         self.set_state(VoiceState::Listening, None, None);
                                     }
                                 }
-                                LiveEvent::ToolCalls(calls) => {
+                                LiveEvent::ToolCalls(incoming) => {
                                     last_activity = Instant::now();
-                                    for (id, name, args) in calls {
+                                    for (id, name, args) in incoming {
                                         if !declared_tool(&decls, &name) {
                                             let out = tool_response(&id, &name, json!({"ok": false, "error": "Инструмент недоступен в этом сеансе Gemini Live"}));
                                             if let Err(e) = send_ws(&mut sink, Message::Text(out.to_string().into()), &cancel, WRITE_TIMEOUT).await {
@@ -612,32 +644,38 @@ impl VoiceManager {
                                             }
                                             continue;
                                         }
-                                        tools_running += 1;
+                                        let Some(c) = calls.start(&id, &tool_session) else { continue };
                                         if name != DELEGATE {
                                             self.set_state(VoiceState::Thinking, None, None);
                                         }
                                         tracing::info!(tool = %name, "Gemini Live: function call");
                                         let app = self.app.clone();
                                         let tx = tool_tx.clone();
-                                        let c = cancel.clone();
                                         tokio::spawn(async move {
                                             let agent = app.state::<Arc<Agent>>().inner().clone();
                                             let output = if name == DELEGATE {
                                                 let task = args.get("task").and_then(Value::as_str).unwrap_or("").to_string();
-                                                match agent.delegate(task).await {
+                                                match agent.delegate_cancellable(task, c.clone()).await {
                                                     Ok(t) => json!({ "ok": true, "result": t }),
                                                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                                                 }
                                             } else {
-                                                let raw = agent.run_tool_external(&name, &args.to_string(), c).await;
+                                                let raw = agent.run_tool_external(&name, &args.to_string(), c.clone()).await;
                                                 serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw))
                                             };
-                                            let _ = tx.send(tool_response(&id, &name, output)).await;
+                                            let response = tool_response(&id, &name, output);
+                                            let _ = tx.send((id, c, response)).await;
                                         });
                                     }
                                 }
                                 LiveEvent::ToolCancelled(ids) => {
                                     tracing::info!(n = ids.len(), "Gemini Live: function calls cancelled by the user cutting in");
+                                    for id in ids {
+                                        calls.cancel(&id);
+                                    }
+                                    if calls.is_empty() && self.state() == VoiceState::Thinking {
+                                        self.set_state(VoiceState::Listening, None, None);
+                                    }
                                 }
                                 LiveEvent::Resumable(h) => handle = Some(h),
                                 LiveEvent::GoAway => go_away = true,
@@ -688,6 +726,22 @@ impl VoiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_barge_in_cancels_only_the_named_calls_and_drops_stale_results() {
+        let session = CancellationToken::new();
+        let mut calls = LiveCalls::default();
+        let interrupted = calls.start("a", &session).unwrap();
+        let other = calls.start("b", &session).unwrap();
+        calls.cancel("a");
+        assert!(interrupted.is_cancelled());
+        assert!(!other.is_cancelled());
+        let replacement = calls.start("a", &session).unwrap();
+        assert!(!calls.finish("a", &interrupted));
+        assert!(calls.finish("a", &replacement));
+        session.cancel();
+        assert!(other.is_cancelled());
+    }
 
     #[tokio::test]
     async fn pending_websocket_write_is_cancelled() {

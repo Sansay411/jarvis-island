@@ -366,6 +366,38 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{head}… [обрезано]")
 }
 
+fn external_tool_output(name: &str, out: ToolOutput) -> String {
+    const LIMIT: usize = 6000;
+    let ToolOutput { ok, summary, data, .. } = out;
+    let full = json!({ "ok": ok, "summary": summary, "data": data }).to_string();
+    if full.chars().count() <= LIMIT {
+        return full;
+    }
+    let mut truncated = json!({ "ok": ok, "summary": truncate_chars(&summary, 500), "data": null, "truncated": true });
+    if let Some(hits) = (name == "brain_search").then(|| data["hits"].as_array()).flatten() {
+        truncated["data"] = json!({ "hits": [] });
+        let mut remaining = LIMIT.saturating_sub(truncated.to_string().chars().count());
+        let mut kept = Vec::new();
+        for hit in hits {
+            let cost = hit.to_string().chars().count() + usize::from(!kept.is_empty());
+            if cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            kept.push(hit.clone());
+        }
+        truncated["data"]["hits"] = Value::Array(kept);
+    }
+    truncated.to_string()
+}
+
+fn parse_tool_arguments(raw: &str) -> AppResult<Value> {
+    match serde_json::from_str(raw) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        _ => Err(AppError::invalid("Аргументы инструмента должны быть объектом JSON")),
+    }
+}
+
 impl Agent {
     pub fn new(app: AppHandle, registry: Arc<Registry>) -> Arc<Self> {
         let store = &app.state::<AppState>().store;
@@ -590,8 +622,12 @@ impl Agent {
     /// Run a full agent turn for a task and wait for its verified final answer
     /// (used by the voice session for multi-step work).
     pub async fn delegate(self: &Arc<Self>, task: String) -> AppResult<String> {
+        self.delegate_cancellable(task, CancellationToken::new()).await
+    }
+
+    pub async fn delegate_cancellable(self: &Arc<Self>, task: String, cancel: CancellationToken) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(task, Vec::new(), Some(tx), true, None, None, Heard::Addressed, true)?;
+        self.start_turn_with_settings(task, Vec::new(), Some(tx), true, None, None, Heard::Addressed, true, self.state().store.settings(), None, cancel)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -606,7 +642,7 @@ impl Agent {
         if gemini_fallback {
             ai::use_auto_provider(&mut settings);
         }
-        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings, None)?;
+        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings, None, CancellationToken::new())?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -639,7 +675,7 @@ impl Agent {
             heard: Heard::Addressed,
         };
         let call = ToolCall { id: uuid::Uuid::new_v4().to_string(), name: name.to_string(), arguments: arguments.to_string(), extra: None };
-        let mut args: Value = match serde_json::from_str(arguments) {
+        let mut args = match parse_tool_arguments(arguments) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": format!("invalid JSON arguments: {e}") }).to_string(),
         };
@@ -649,7 +685,7 @@ impl Agent {
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
         match self.execute_one(&turn, &call, args, scope, risk, None).await {
-            Ok(out) => truncate_chars(&json!({ "ok": out.ok, "summary": out.summary, "data": out.data }).to_string(), 6000),
+            Ok(out) => external_tool_output(name, out),
             Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
         }
     }
@@ -680,13 +716,13 @@ impl Agent {
     }
 
     pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
-        self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id)
+        self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id, CancellationToken::new())
     }
 
     pub(crate) fn continue_voice_in_text(self: &Arc<Self>, text: String) -> AppResult<SendResult> {
         let mut settings = self.state().store.settings();
         ai::use_auto_provider(&mut settings);
-        self.start_turn_with_settings(text, Vec::new(), None, false, None, None, Heard::Addressed, true, settings, None)
+        self.start_turn_with_settings(text, Vec::new(), None, false, None, None, Heard::Addressed, true, settings, None, CancellationToken::new())
     }
 
     /// A request from another program (`jarvis.exe --ask`). Anyone on this
@@ -714,7 +750,7 @@ impl Agent {
         heard: Heard,
         consume_area: bool,
     ) -> AppResult<SendResult> {
-        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings(), None)
+        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings(), None, CancellationToken::new())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -730,7 +766,11 @@ impl Agent {
         consume_area: bool,
         mut settings: Settings,
         turn_id: Option<uuid::Uuid>,
+        cancel: CancellationToken,
     ) -> AppResult<SendResult> {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let mut text = text.trim().to_string();
         let area_mgr = self.app.try_state::<Arc<crate::area::AreaManager>>();
         let has_pending_area = consume_area && !heard.may_be_silent() && area_mgr.as_ref().is_some_and(|m| m.has_pending());
@@ -759,7 +799,7 @@ impl Agent {
             None
         };
 
-        let turn = {
+        let (turn, conversation_id) = {
             let mut i = self.inner.lock();
             if i.active.is_some() {
                 // Put the area back if the agent was busy so the user does not lose it.
@@ -772,7 +812,7 @@ impl Agent {
             }
             let t = Turn {
                 id: turn_id.unwrap_or_else(uuid::Uuid::new_v4).to_string(),
-                cancel: CancellationToken::new(),
+                cancel,
                 attachments: Arc::new(attachments),
                 area,
                 settings,
@@ -784,9 +824,8 @@ impl Agent {
             if let Some(w) = waiter {
                 i.waiters.insert(t.id.clone(), w);
             }
-            t
+            (t, i.conversation_id.clone())
         };
-        let conversation_id = self.inner.lock().conversation_id.clone();
         let result = SendResult { turn_id: turn.id.clone(), conversation_id: conversation_id.clone() };
 
         let agent = Arc::clone(self);
@@ -1636,7 +1675,7 @@ impl Agent {
         let mut prepared = Vec::new();
         for call in calls {
             let mut call = call.clone();
-            let mut args: Result<Value, _> = serde_json::from_str(&call.arguments);
+            let mut args = parse_tool_arguments(&call.arguments);
             // The user's own word for a target that once failed and then
             // worked under its real name goes straight to the real name.
             if turn.settings.agent.self_learning {
@@ -1650,9 +1689,7 @@ impl Agent {
                     args = Ok(fixed);
                 }
             }
-            let args = args
-                .map_err(|e| AppError::invalid(format!("Аргументы не являются корректным JSON: {e}")))
-                .map(|mut a| {
+            let args = args.map(|mut a| {
                     let scope = ApprovalScope::prepare(&call.name, &mut a);
                     (a, scope)
                 });
@@ -1777,7 +1814,7 @@ impl Agent {
                 details = format!("Удалить сохранённый навык «{name}» с диска.");
             }
         }
-        tracing::info!(tool = %call.name, risk = risk.as_str(), title = %title, "confirmation requested");
+        tracing::info!(tool = %call.name, risk = risk.as_str(), "confirmation requested");
         let (tx, rx) = oneshot::channel();
         self.inner.lock().confirms.insert(call.id.clone(), tx);
         self.emit(AgentEvent::ConfirmationRequired {
@@ -1789,14 +1826,18 @@ impl Agent {
             details: if call.name == "file_read" { args["path"].to_string() } else { truncate_chars(&details, 2000) },
         });
         let approved = tokio::select! {
-            _ = turn.cancel.cancelled() => return Err(AppError::Cancelled),
-            r = tokio::time::timeout(CONFIRM_TIMEOUT, rx) => matches!(r, Ok(Ok(true))),
+            biased;
+            _ = turn.cancel.cancelled() => Err(AppError::Cancelled),
+            r = tokio::time::timeout(CONFIRM_TIMEOUT, rx) => Ok(matches!(r, Ok(Ok(true)))),
         };
         self.inner.lock().confirms.remove(&call.id);
-        Ok(approved)
+        approved
     }
 
     async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk, vision: Option<&ToolVision>) -> AppResult<ToolOutput> {
+        if turn.cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let Some(tool) = self.registry.describe(&call.name, &args) else {
             return Err(AppError::not_found(format!("Инструмента «{}» нет. Доступные: {}", call.name, self.registry.names().join(", "))));
         };
@@ -1811,7 +1852,20 @@ impl Agent {
             Risk::Low => false,
         };
         if needs_confirm {
-            let approved = self.ask_confirmation(turn, call, &title, risk, &args).await?;
+            let approved = match self.ask_confirmation(turn, call, &title, risk, &args).await {
+                Err(AppError::Cancelled) => {
+                    self.emit(AgentEvent::ToolFinished {
+                        turn_id: turn.id.clone(),
+                        call_id: call.id.clone(),
+                        ok: false,
+                        summary: "Действие отменено".into(),
+                        error: None,
+                        card: None,
+                    });
+                    return Err(AppError::Cancelled);
+                }
+                result => result?,
+            };
             store.audit(Some(&turn.id), &tool.name, risk.as_str(), &args_text, if approved { "approved" } else { "declined" }, None);
             if !approved {
                 self.emit(AgentEvent::ToolFinished {
@@ -1882,8 +1936,10 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_dangling_calls, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
+    use super::{answer_dangling_calls, external_tool_output, parse_tool_arguments, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
     use crate::ai::types::{ChatMessage, Role, ToolCall, ToolSpec};
+    use crate::tools::ToolOutput;
+    use serde_json::{json, Value};
 
     #[test]
     fn unoffered_valid_tool_calls_are_never_executed() {
@@ -1973,6 +2029,40 @@ mod tests {
         let t = truncate_chars(&s, 7);
         assert!(t.starts_with("привет"));
         assert!(t.ends_with("[обрезано]"));
+    }
+
+    #[test]
+    fn only_json_objects_are_tool_arguments() {
+        for raw in ["", "{", "null", "[]", "42", r#""{}""#, r#""текст""#] {
+            assert!(parse_tool_arguments(raw).is_err());
+        }
+        assert_eq!(parse_tool_arguments(r#"{"title":"Привет"}"#).unwrap(), json!({"title": "Привет"}));
+    }
+
+    #[test]
+    fn external_tool_output_keeps_json_when_the_result_is_large() {
+        let short = external_tool_output("test", ToolOutput::ok("Готово", json!({ "count": 1 })));
+        assert_eq!(serde_json::from_str::<Value>(&short).unwrap(), json!({ "ok": true, "summary": "Готово", "data": { "count": 1 } }));
+        let long = external_tool_output("test", ToolOutput::fail("Не удалось", json!({ "details": "текст".repeat(2000) })));
+        assert_eq!(serde_json::from_str::<Value>(&long).unwrap(), json!({ "ok": false, "summary": "Не удалось", "data": null, "truncated": true }));
+    }
+
+    #[test]
+    fn truncated_note_search_keeps_as_many_ranked_hits_as_fit() {
+        let hits: Vec<Value> = (0..8).map(|i| json!({
+            "path": format!("заметки/заметка-{i}.md"),
+            "lines": vec![format!("1: {}", r#"«строка» "цитата""#.repeat(11)); 4],
+        })).collect();
+        let summary = "Нашёл в заметках: 8";
+        let encoded = external_tool_output("brain_search", ToolOutput::ok(summary, json!({ "hits": hits })));
+        assert!(encoded.chars().count() <= 6000);
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["summary"], summary);
+        assert_eq!(parsed["truncated"], true);
+        let kept = parsed["data"]["hits"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < hits.len());
+        assert_eq!(kept, &hits[..kept.len()]);
+        assert!(encoded.chars().count() + 1 + hits[kept.len()].to_string().chars().count() > 6000);
     }
 
     #[test]

@@ -227,6 +227,20 @@ fn retryable(e: &AppError) -> bool {
     }
 }
 
+async fn cloud_limit_body(
+    body: impl std::future::Future<Output = reqwest::Result<String>>,
+    cancel: &CancellationToken,
+) -> AppResult<Option<AppError>> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AppError::Cancelled),
+        result = tokio::time::timeout(Duration::from_secs(10), body) => Ok(result
+            .ok().and_then(Result::ok)
+            .and_then(|body| crate::cloud::limit_message(&body))
+            .map(AppError::CloudLimit)),
+    }
+}
+
 fn cloud_chat_auth_error(status: reqwest::StatusCode, body: &str) -> Option<(AppError, bool)> {
     if !matches!(status.as_u16(), 401 | 403) {
         return None;
@@ -326,11 +340,19 @@ impl OpenAiCompatible {
         }
     }
 
+    async fn cancellable_bearer(&self, cancel: &CancellationToken) -> AppResult<Option<String>> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(AppError::Cancelled),
+            result = self.bearer() => result,
+        }
+    }
+
     pub async fn deepseek_tool(&self, name: &str, args: Value, cancel: &CancellationToken) -> AppResult<Value> {
         if !self.supports_web() || !matches!(name, "search" | "fetch") {
             return Err(AppError::Unsupported("Поиск и чтение сайтов доступны с официальным API DeepSeek.".into()));
         }
-        let key = self.bearer().await?.ok_or_else(|| AppError::invalid("Добавьте API-ключ DeepSeek"))?;
+        let key = self.cancellable_bearer(cancel).await?.ok_or_else(|| AppError::invalid("Добавьте API-ключ DeepSeek"))?;
         let url = if self.is_cloud() {
             format!("{}/tools/{name}", crate::cloud::API)
         } else {
@@ -348,12 +370,14 @@ impl OpenAiCompatible {
                     crate::cloud::forget_token();
                     return Err(AppError::Provider("Jarvis Cloud не принял токен устройства, повторите запрос.".into()));
                 }
-                let body = response.text().await.unwrap_or_default();
-                if let Some(m) = crate::cloud::limit_message(&body) {
-                    return Err(AppError::Provider(m));
+                if let Some(error) = cloud_limit_body(response.text(), cancel).await? {
+                    return Err(error);
                 }
                 if attempt < 2 {
-                    tokio::time::sleep(Duration::from_secs(1 + attempt)).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                        _ = tokio::time::sleep(Duration::from_secs(1 + attempt)) => {}
+                    }
                     continue;
                 }
                 return Err(AppError::RateLimited(5));
@@ -526,7 +550,7 @@ impl OpenAiCompatible {
     ) -> AppResult<Completion> {
         let started = Instant::now();
         let mut req = self.client.post(format!("{}/chat/completions", self.base_url)).json(body);
-        if let Some(key) = self.bearer().await? {
+        if let Some(key) = self.cancellable_bearer(cancel).await? {
             req = req.bearer_auth(key);
         }
         let resp = tokio::select! {
@@ -544,9 +568,8 @@ impl OpenAiCompatible {
                 .unwrap_or(20);
             // A daily cap of Jarvis Cloud is not worth waiting for.
             if self.is_cloud() {
-                let body = tokio::time::timeout(Duration::from_secs(10), resp.text()).await.ok().and_then(Result::ok).unwrap_or_default();
-                if let Some(m) = crate::cloud::limit_message(&body) {
-                    return Err(AppError::Provider(m));
+                if let Some(error) = cloud_limit_body(resp.text(), cancel).await? {
+                    return Err(error);
                 }
             }
             return Err(AppError::RateLimited(secs.clamp(1, 120)));
@@ -748,6 +771,33 @@ impl OpenAiCompatible {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cloud_429_body_does_not_hold_up_cancellation() {
+        let cancel = CancellationToken::new();
+        let (started, reading) = tokio::sync::oneshot::channel();
+        let body = async {
+            let _ = started.send(());
+            std::future::pending().await
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(cloud_limit_body(body, &cancel), async {
+                reading.await.unwrap();
+                cancel.cancel();
+            })
+        }).await.expect("cancel must not wait for the error body");
+        assert!(matches!(result, Err(AppError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn cloud_daily_limit_is_not_a_retryable_provider_failure() {
+        let cancel = CancellationToken::new();
+        let body = r#"{"error":{"code":"jarvis_limit","message":"Лимит временно исчерпан"}}"#;
+        let result = cloud_limit_body(std::future::ready(Ok(body.into())), &cancel).await.unwrap();
+        assert!(matches!(&result, Some(AppError::CloudLimit(message)) if message == "Лимит временно исчерпан"));
+        assert!(!retryable(&result.unwrap()));
+        assert!(cloud_limit_body(std::future::ready(Ok(String::new())), &cancel).await.unwrap().is_none());
+    }
 
     #[test]
     fn deepseek_disables_default_high_thinking_without_affecting_other_providers() {
@@ -1130,7 +1180,7 @@ mod rate {
         // The rejected request is in `recent`; the server allowed one fewer.
         let allowed = g.recent.len().saturating_sub(1).max(1);
         g.limit = Some(g.limit.map_or(allowed, |l| l.min(allowed)));
-        tracing::info!(key, limit = g.limit, "learned provider request limit per minute");
+        tracing::info!(limit = g.limit, "learned provider request limit per minute");
     }
 
     #[cfg(test)]

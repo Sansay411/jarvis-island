@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "../lib/ipc";
 import { CardView } from "./cards/CardView";
+import { manageOverlayListeners } from "./listeners";
 import {
   clampToViewport,
   computeArrowGeometry,
@@ -252,7 +253,6 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
   useEffect(() => {
     if (qa || !isTauri()) return;
     let alive = true;
-    const unlisteners: Array<() => void> = [];
 
     const applyDraw = (payload: OverlayDrawPayload) => {
       if (!alive) return;
@@ -265,7 +265,7 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
     // The companion wears the island's current look.
     void startPrefsFeed();
 
-    void Promise.all([
+    const listeners = manageOverlayListeners([
       listen<OverlayDrawPayload>("overlay:draw", (e) => applyDraw(e.payload)),
       listen("overlay:clear", () => {
         if (alive) {
@@ -281,12 +281,9 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
       listen("overlay:pulse", () => {
         if (alive) setPulseSeq((n) => n + 1);
       }),
-    ]).then((fns) => {
-      if (!alive) {
-        fns.forEach((f) => f());
-        return;
-      }
-      unlisteners.push(...fns);
+    ]);
+    void listeners.ready.then(() => {
+      if (!alive) return;
       void invoke<OverlaySnapshot>("overlay_ready")
         .then((snap) => {
           if (!alive) return;
@@ -300,7 +297,7 @@ export default function OverlayApp({ qa }: OverlayAppProps) {
 
     return () => {
       alive = false;
-      unlisteners.forEach((f) => f());
+      listeners.dispose();
     };
   }, [qa]);
 
