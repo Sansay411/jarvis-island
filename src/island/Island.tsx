@@ -16,7 +16,7 @@ import { useAgent, useAgentMood } from "../store/agent";
 import { usePrefs } from "../store/prefs";
 import { useHub } from "../store/hub";
 import { useTts } from "../store/tts";
-import { BROW_H, CANVAS_W, bottomRadius, dimsFor, notchLayout, notchPath, shapeRect, shoulderFor, type IslandMode, type NotchGeometry } from "./geometry";
+import { BROW_H, CANVAS_W, bottomRadius, dimsFor, notchLayout, notchPath, shapeRect, shellReady, shoulderFor, type IslandMode, type NotchGeometry } from "./geometry";
 import { Eyes, type EyeMood } from "./Eyes";
 import { skinCssVars } from "./skins/types";
 import { CompactView } from "./views/CompactView";
@@ -561,6 +561,27 @@ export function Island() {
     return sampleFrames(`${mode} ${dims.w}x${dims.h}`);
   }, [dims, interactiveSpanW, mode, reduced, w, h]);
 
+  const [revealedMode, setRevealedMode] = useState<IslandMode | null>(null);
+  const reveal = reduced || mode === "compact" || revealedMode === mode;
+  const { w: targetW, h: targetH } = dims;
+  useEffect(() => {
+    const ready = () => shellReady(w.get(), h.get(), targetW, targetH);
+    if (reduced || mode === "compact" || ready()) {
+      setRevealedMode(mode);
+      return;
+    }
+    setRevealedMode((previous) => previous === mode ? previous : null);
+    const tryReveal = () => {
+      if (!ready()) return;
+      stop();
+      setRevealedMode(mode);
+    };
+    const offWidth = w.on("change", tryReveal);
+    const offHeight = h.on("change", tryReveal);
+    const stop = () => { offWidth(); offHeight(); };
+    return stop;
+  }, [mode, reduced, targetW, targetH, w, h]);
+
   useEffect(() => {
     if (mode === "peek") void refreshControls();
   }, [mode, refreshControls]);
@@ -607,19 +628,7 @@ export function Island() {
         }}
       >
         <motion.svg className="island-shape" style={{ width: svgW, height: h, left: svgLeft }} aria-hidden="true">
-          <defs>
-            <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-              <stop offset="0.52" stopColor="#ffffff" stopOpacity="0.045" />
-              <stop offset="1" stopColor="#ffffff" stopOpacity="0.14" />
-            </linearGradient>
-            <radialGradient id="sheen" cx="0.5" cy="0" r="0.96">
-              <stop offset="0" stopColor="#111116" />
-              <stop offset="0.58" stopColor="#070709" />
-              <stop offset="1" stopColor="#040406" />
-            </radialGradient>
-          </defs>
-          <motion.path d={d} fill={notch.hasNotch ? "#000" : "url(#sheen)"} stroke={notch.hasNotch ? "none" : "url(#rim)"} strokeWidth={1} />
+          <motion.path d={d} fill="#000" />
         </motion.svg>
 
         <motion.div className="island-clip" style={{ top: mode === "compact" ? 0 : notch.top, borderBottomLeftRadius: r, borderBottomRightRadius: r }}>
@@ -629,10 +638,11 @@ export function Island() {
                 key={mode}
                 className="island-content"
                 style={{ width: dims.w, height: dims.h - (mode === "compact" ? 0 : notch.top) }}
-                initial={reduced ? false : { opacity: 0, y: mode === "compact" ? 0 : -12, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={reduced ? instant : { ...springs.shell, opacity: { duration: duration.enter, ease: easeOut } }}
-                exit={{ opacity: 0, y: reduced || mode === "compact" ? 0 : -6, transition: { duration: reduced ? 0 : duration.exit } }}
+                inert={!reveal}
+                initial={reduced ? false : { opacity: 0, scale: mode === "compact" ? 1 : 0.975 }}
+                animate={{ opacity: reveal ? 1 : 0, scale: reveal ? 1 : 0.975 }}
+                transition={reduced ? instant : { duration: duration.enter, ease: easeOut }}
+                exit={{ opacity: 0, transition: { duration: reduced ? 0 : duration.exit } }}
               >
                 {mode === "compact" && <CompactView />}
                 {mode === "peek" && <PeekView />}
@@ -674,17 +684,20 @@ export function Island() {
                 pointerEvents: mode === "workspace" ? "auto" : "none",
               }}
               aria-hidden={mode !== "workspace"}
-              inert={mode !== "workspace"}
+              inert={mode !== "workspace" || !reveal}
               initial={false}
-              animate={{ opacity: mode === "workspace" ? 1 : 0, y: mode === "workspace" || reduced ? 0 : -6 }}
-              transition={reduced ? instant : { opacity: { duration: duration.enter, ease: easeOut }, y: springs.control }}
+              animate={{ opacity: mode === "workspace" && reveal ? 1 : 0, scale: (mode === "workspace" && reveal) || reduced ? 1 : 0.975 }}
+              transition={reduced ? instant : {
+                duration: mode === "workspace" ? duration.enter : duration.exit,
+                ease: easeOut,
+              }}
             >
               <WorkspaceView visible={mode === "workspace"} />
             </motion.div>
           )}
         </motion.div>
 
-        <motion.div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}`}
+        <motion.div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}${mode === "peek" && peekDeck === "nook" ? " is-monochrome" : ""}`}
           initial={false}
           animate={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}
           transition={reduced ? instant : springs.shell}

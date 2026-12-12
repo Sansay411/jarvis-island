@@ -59,8 +59,6 @@ function NookPlayer() {
 }
 
 export function PeekView() {
-  const withMedia = useSystem((s) => hasActiveMedia(s.media));
-  const mediaPlaying = useSystem((s) => s.media?.status === "playing");
   const peekDeck = useIsland((s) => s.peekDeck);
   const focusBannerDismissed = useIsland((s) => s.focusBannerDismissed);
   const forceFocusBanner = useIsland((s) => s.forceFocusBanner);
@@ -106,28 +104,8 @@ export function PeekView() {
     if (nextIdx !== curIdx) setDeck(DECKS[nextIdx]!.id);
   };
 
-  // The cover lights the whole opened island from the left — behind the tabs
-  // too — and fades out before the calendar. Only on `Обзор` with music.
-  const ambient = withMedia && !showFocusBanner && peekDeck === "nook";
-
   return (
     <div className="view view-peek" onWheel={onWheel}>
-      <AnimatePresence>
-        {ambient && (
-          <motion.div
-            key="ambient"
-            className={`peek-ambient${mediaPlaying ? " is-playing" : ""}`}
-            aria-hidden="true"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={reduced ? instant : { duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <span className="peek-ambient-pool" />
-            <span className="peek-ambient-veil" />
-          </motion.div>
-        )}
-      </AnimatePresence>
       {/* Top Brow: 3-column grid reserving an untouchable 72px center slot for Eyes.tsx */}
       <div className="brow brow-split">
         <div className="brow-left" role="tablist" aria-label="Разделы острова">
@@ -259,8 +237,6 @@ export function PeekView() {
               {peekDeck === "nook" && (
                 <div className="nook-split">
                   <NookPlayer />
-
-                  <div className="nook-hairline" aria-hidden="true" />
 
                   <div className="nook-right">
                     <WeekCalendar />

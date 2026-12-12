@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { dimsFor, notchLayout, NOTCH_WINGS, shapeRect, type DimsContext, type NotchGeometry } from "./geometry";
+import { dimsFor, notchLayout, NOTCH_WINGS, shapeRect, shellReady, type DimsContext, type NotchGeometry } from "./geometry";
 
 const ctx: DimsContext = { hasMedia: false, hasActivity: false, jobRows: 0, lip: false, confirm: false };
 const notch: NotchGeometry = { has_notch: true, notch_width: 200, notch_height: 32, menu_bar_height: 32 };
 
 describe("notch geometry", () => {
+  it("reveals expanded content only when both shell dimensions are near their targets", () => {
+    const { w, h } = dimsFor("peek", ctx);
+    expect(shellReady(w - 30, h, w, h)).toBe(false);
+    expect(shellReady(w, h - 20, w, h)).toBe(false);
+    expect(shellReady(w + 30, h, w, h)).toBe(false);
+    expect(shellReady(w - 8, h - 4, w, h)).toBe(true);
+    expect(shellReady(w, h, w, h)).toBe(true);
+  });
+
   it("preserves Windows and missing-geometry dimensions", () => {
     expect(dimsFor("compact", ctx)).toEqual({ w: 174, h: 36 });
     expect(dimsFor("peek", ctx)).toEqual({ w: 640, h: 214 });

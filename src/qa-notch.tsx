@@ -1181,7 +1181,7 @@ const styles: Record<string, React.CSSProperties> = {
     left: 0,
     right: 0,
     height: 1,
-    background: "rgba(0, 0, 0, 0.85)",
+    background: "#000",
     pointerEvents: "none",
   },
   dockWrap: {
