@@ -8,7 +8,7 @@ import { WsIcon } from "../../workspace/WorkspaceIcons";
 import { ipc } from "../../lib/ipc";
 import { useMcpPrompt } from "../../store/mcpPrompt";
 
-export function SecretPromptView() {
+export function SecretPromptView({ interactive }: { interactive: boolean }) {
   const prompt = useMcpPrompt((s) => s.prompt);
   const submitting = useMcpPrompt((s) => s.submitting);
   const error = useMcpPrompt((s) => s.error);
@@ -27,6 +27,7 @@ export function SecretPromptView() {
   }, [prompt?.promptId]);
 
   useEffect(() => {
+    if (!interactive) return;
     const focus = () => firstInputRef.current?.focus();
     window.addEventListener("jarvis:input-ready", focus);
     const id = window.requestAnimationFrame(focus);
@@ -34,7 +35,7 @@ export function SecretPromptView() {
       window.cancelAnimationFrame(id);
       window.removeEventListener("jarvis:input-ready", focus);
     };
-  }, [prompt?.promptId]);
+  }, [interactive, prompt?.promptId]);
 
   useLayoutEffect(() => {
     const el = rootRef.current;

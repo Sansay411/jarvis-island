@@ -651,7 +651,7 @@ export function Island() {
                 {mode === "files" && <FilesView />}
                 {mode === "notice" && <NoticeView />}
                 {mode === "weather" && <WeatherView />}
-                {mode === "clips" && <ClipsView />}
+                {mode === "clips" && <ClipsView interactive={reveal} />}
                 {mode === "hello" &&
                   (helloCard ? (
                     <HeadsetHello />
@@ -669,7 +669,7 @@ export function Island() {
                   ) : null)}
                 {mode === "event" && <EventCard />}
                 {mode === "moment" && <MomentCard />}
-                {mode === "secret" && <SecretPromptView />}
+                {mode === "secret" && <SecretPromptView interactive={reveal} />}
               </motion.div>
             )}
           </AnimatePresence>
@@ -692,7 +692,7 @@ export function Island() {
                 ease: easeOut,
               }}
             >
-              <WorkspaceView visible={mode === "workspace"} />
+              <WorkspaceView visible={mode === "workspace" && reveal} />
             </motion.div>
           )}
         </motion.div>

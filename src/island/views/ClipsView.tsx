@@ -57,7 +57,7 @@ function Row({ clip, index }: { clip: Clip; index: number }) {
   );
 }
 
-export function ClipsView() {
+export function ClipsView({ interactive }: { interactive: boolean }) {
   const items = useClips((s) => s.items);
   const query = useClips((s) => s.query);
   const selected = useClips((s) => s.selected);
@@ -87,10 +87,15 @@ export function ClipsView() {
   // No scrolling: the island is still growing, and revealing the box would
   // scroll its clipped frame and leave the header out of sight for good.
   useEffect(() => {
+    if (!interactive || !keyboard) return;
     const focus = () => inputRef.current?.focus({ preventScroll: true });
     window.addEventListener("jarvis:input-ready", focus);
-    return () => window.removeEventListener("jarvis:input-ready", focus);
-  }, []);
+    const id = window.requestAnimationFrame(focus);
+    return () => {
+      window.cancelAnimationFrame(id);
+      window.removeEventListener("jarvis:input-ready", focus);
+    };
+  }, [interactive, keyboard]);
 
   useEffect(() => () => window.clearTimeout(sureTimer.current), []);
 
