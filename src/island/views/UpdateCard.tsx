@@ -22,7 +22,7 @@ export function UpdateCard() {
         <div className="hello-text">
           <span className="hello-title">Джарвис {next.version}</span>
           <span className="hello-sub">
-            {error ? error : busy ? (pct != null ? `Скачиваю обновление: ${pct}%` : "Скачиваю обновление…") : `Доступно обновление · сейчас ${next.current}`}
+            {error ? error : busy ? (pct != null ? `Скачиваю обновление — ${pct}%` : "Скачиваю обновление…") : `Доступно обновление · сейчас ${next.current}`}
           </span>
         </div>
         {!busy && (

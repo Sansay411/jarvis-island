@@ -5,7 +5,7 @@
 
 import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import type { TaskItem } from "../lib/types";
-import { eventColor, calendarSwatch, type CalEvent } from "../store/planner";
+import { eventColor, hexOf, inkOn, type CalEvent } from "../store/planner";
 import { addDays, hm, isoDate, MONTHS_SHORT, parseLocal, sameDay, startOfDay, WEEKDAYS_SHORT } from "./dates";
 import type { Draft } from "./TimeGrid";
 import { isBanner, layoutBanners } from "./layout";
@@ -136,7 +136,7 @@ export function MonthView(p: Props) {
                             onPointerDown={(e) => down(e, ev)}
                             title={ev.title}
                           >
-                            <i style={{ background: calendarSwatch(color) }} />
+                            <i style={{ background: hexOf(color) }} />
                             <span className="pl-mchip-time">{hm(parseLocal(ev.start))}</span>
                             <span className="pl-mchip-title">{ev.title}</span>
                           </div>
@@ -172,8 +172,8 @@ export function MonthView(p: Props) {
                         left: `calc(${(b.from / 7) * 100}% + 4px)`,
                         width: `calc(${((b.to - b.from + 1) / 7) * 100}% - 8px)`,
                         top: 28 + b.row * ROW_H,
-                        background: calendarSwatch(color),
-                        color: "var(--ink)",
+                        background: hexOf(color),
+                        color: inkOn(color),
                       }}
                       onPointerDown={(e) => down(e, b.item)}
                       title={b.item.title}

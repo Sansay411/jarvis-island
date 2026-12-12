@@ -110,7 +110,7 @@ export function Slider({ icon, label, value, disabled, disabledReason, throttleM
       >
         <div className="slider-fill" style={{ transform: `scaleX(${shown / 100})` }} />
       </div>
-      <span className="slider-value">{value === null && local === null ? "н/д" : `${shown}`}</span>
+      <span className="slider-value">{value === null && local === null ? "—" : `${shown}`}</span>
     </div>
   );
 }

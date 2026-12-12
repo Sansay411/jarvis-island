@@ -31,7 +31,7 @@ function DayRing({ xp, goal }: { xp: number; goal: number }) {
   const c = 2 * Math.PI * r;
   const done = xp >= goal;
   return (
-    <div className={`growth-ring${done ? " is-done" : ""}`} title={done ? `Сегодня ${xp} XP: день засчитан` : `Сегодня ${xp} из ${goal} XP`}>
+    <div className={`growth-ring${done ? " is-done" : ""}`} title={done ? `Сегодня ${xp} XP — день засчитан` : `Сегодня ${xp} из ${goal} XP`}>
       <svg className="growth-ring-svg" viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} className="growth-ring-track" />
         <circle
@@ -85,7 +85,7 @@ function QuickCard({ onClose }: { onClose: () => void }) {
   if (!card) {
     return (
       <div className="growth-card is-empty">
-        <span>Короткие карточки на сегодня кончились: в ленте их больше.</span>
+        <span>Короткие карточки на сегодня кончились — в ленте их больше.</span>
         <div className="growth-card-foot">
           <button type="button" className="deck-btn" onClick={onClose}>
             Назад
@@ -104,7 +104,7 @@ function QuickCard({ onClose }: { onClose: () => void }) {
   const answer = typeof card.data.answer === "number" ? card.data.answer : -1;
   const track = TRACK[card.track] ?? TRACK.code!;
   const right = picked !== null && picked === answer;
-  const explain = word ? [card.data.ex, card.data.exRu].filter(Boolean).join(": ") : String(card.data.explain ?? "");
+  const explain = word ? [card.data.ex, card.data.exRu].filter(Boolean).join(" — ") : String(card.data.explain ?? "");
 
   const choose = (k: number) => {
     if (picked !== null) return;
@@ -164,7 +164,7 @@ function QuickCard({ onClose }: { onClose: () => void }) {
       </div>
       <div className="growth-card-foot">
         {picked === null ? (
-          <span className="growth-card-hint">Верно: +{10 * (card.rare ? 3 : 1)} XP, ошибка вернётся завтра</span>
+          <span className="growth-card-hint">Верно — +{10 * (card.rare ? 3 : 1)} XP, ошибка вернётся завтра</span>
         ) : (
           <span className="growth-card-explain" title={explain}>
             <b>{right ? "Верно." : "Не то."}</b> {explain}

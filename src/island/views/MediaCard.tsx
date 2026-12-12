@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
-import { motion } from "motion/react";
 import { Icon } from "../../ui/Icon";
 import { errorMessage, ipc, isTauri } from "../../lib/ipc";
 import type { MediaAction, MediaState } from "../../lib/types";
 import { getLastTrack, onLastTrack, useSystem } from "../../store/system";
-import { usePrefs } from "../../store/prefs";
-import { springs, useInterfaceReducedMotion } from "../../styles/motion";
 
 export type MediaSourceKind =
   | "spotify"
@@ -246,14 +243,13 @@ export function Artwork({
   const url = art && media && art.trackKey === media.trackKey ? art.dataUrl : null;
   const playing = media?.status === "playing";
   const appIcon = useAppIcon(media?.sourceApp);
-  const reduced = useInterfaceReducedMotion(usePrefs((s) => s.reduceMotion));
 
   return (
     <div
       className={`artwork-wrap${playing ? " is-playing" : " is-paused"}${nudge ? ` is-nudge-${nudge}` : ""}`}
       style={{ width: size, height: size, ["--r" as string]: `${radius}px` }}
     >
-      <motion.div className="artwork" layoutId={reduced ? undefined : "island-media-cover"} transition={springs.shell} style={{ width: size, height: size, borderRadius: radius }} aria-hidden="true">
+      <div className="artwork" style={{ width: size, height: size, borderRadius: radius }} aria-hidden="true">
         {url ? (
           <img key={media?.trackKey} className="art-swap" src={url} alt="" draggable={false} />
         ) : appIcon && size >= 28 ? (
@@ -262,7 +258,7 @@ export function Artwork({
         ) : (
           <Icon name="music" size={Math.max(11, Math.round(size * 0.36))} />
         )}
-      </motion.div>
+      </div>
       {showBadge && media && <SourceBadge aumid={media.sourceApp} site={media.site} size={Math.max(14, Math.round(size * 0.26))} />}
     </div>
   );
@@ -464,7 +460,7 @@ export function IdlePlayer() {
     try {
       const out = await ipc.media.control("play");
       if (out.state.available) useSystem.setState({ media: out.state });
-      else setNote("Плеер закрыт: включите музыку в нём");
+      else setNote("Плеер закрыт — включите музыку в нём");
     } catch (e) {
       setNote(errorMessage(e));
     } finally {

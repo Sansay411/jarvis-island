@@ -190,7 +190,7 @@ function ServerForm({ initial, onDone, notify }: { initial: Draft; onDone: () =>
       <Row label="Название">
         <input value={d.name} placeholder="Например, GitHub" onChange={(e) => patch({ name: e.target.value })} />
       </Row>
-      <Row label="Где работает" hint="Локальный сервер · программа на этом компьютере. Удалённый · адрес Streamable HTTP.">
+      <Row label="Где работает" hint="Локальный сервер — программа на этом компьютере. Удалённый — адрес Streamable HTTP.">
         <Segmented
           label="mcp-kind"
           value={d.kind}
@@ -206,10 +206,10 @@ function ServerForm({ initial, onDone, notify }: { initial: Draft; onDone: () =>
           <Row label="Команда" hint="npx, uvx, docker или полный путь к программе.">
             <input className="mono" value={d.command} spellCheck={false} onChange={(e) => patch({ command: e.target.value })} />
           </Row>
-          <Row label="Аргументы" hint="По одному на строку · пути с пробелами так не ломаются. Переменные вида %USERPROFILE% раскрываются.">
+          <Row label="Аргументы" hint="По одному на строку — пути с пробелами так не ломаются. Переменные вида %USERPROFILE% раскрываются.">
             <textarea className="mono" rows={3} value={d.args} spellCheck={false} onChange={(e) => patch({ args: e.target.value })} />
           </Row>
-          <Row label="Рабочая папка" hint="Необязательно. По умолчанию · папка пользователя.">
+          <Row label="Рабочая папка" hint="Необязательно. По умолчанию — папка пользователя.">
             <input className="mono" value={d.cwd} spellCheck={false} onChange={(e) => patch({ cwd: e.target.value })} />
           </Row>
         </>
@@ -284,7 +284,7 @@ function ImportForm({ onDone, notify }: { onDone: () => void; notify: (tone: Ton
   return (
     <div className="mcp-form">
       <p className="note">
-        Вставьте конфигурацию из Claude Desktop, Cursor или VS Code · объект «mcpServers» целиком. Переменные окружения и заголовки уйдут в диспетчер учётных данных.
+        Вставьте конфигурацию из Claude Desktop, Cursor или VS Code — объект «mcpServers» целиком. Переменные окружения и заголовки уйдут в диспетчер учётных данных.
       </p>
       <textarea
         className="mono mcp-import"
@@ -496,7 +496,7 @@ function ServerCard({ s, onEdit, notify }: { s: ServerView; onEdit: () => void; 
           >
             {s.serverInfo && <p className="note">Сервер: {s.serverInfo}</p>}
             {s.tools.length === 0 ? (
-              <p className="empty">Инструменты ещё не прочитаны · нажмите «Проверить».</p>
+              <p className="empty">Инструменты ещё не прочитаны — нажмите «Проверить».</p>
             ) : (
               <ul className="mcp-tools">
                 {s.tools.map((t) => (
@@ -521,7 +521,7 @@ function ServerCard({ s, onEdit, notify }: { s: ServerView; onEdit: () => void; 
               <button
                 className="btn"
                 disabled={busy || !s.config.enabled}
-                onClick={() => void act(() => invoke<number>("mcp_refresh", { id }).then((n) => notify("ok", `${s.config.name}: инструментов · ${n}`)))}
+                onClick={() => void act(() => invoke<number>("mcp_refresh", { id }).then((n) => notify("ok", `${s.config.name}: инструментов — ${n}`)))}
               >
                 {busy ? "Проверяю…" : "Проверить"}
               </button>
@@ -558,12 +558,12 @@ export function McpSection({ notify, vy }: { notify: (tone: Tone, text: string) 
   return (
     <>
       <p className="note">
-        MCP · открытый стандарт подключения инструментов: GitHub, Notion, файлы, базы данных и сотни других серверов. Их инструменты я использую так же, как свои, с теми же
+        MCP — открытый стандарт подключения инструментов: GitHub, Notion, файлы, базы данных и сотни других серверов. Их инструменты я использую так же, как свои, с теми же
         подтверждениями. Локальный сервер запускается, когда {vy ? "вы просите" : "ты просишь"} о его деле, и выключается после десяти минут без работы.
       </p>
       {total > 60 && (
         <div className="callout">
-          Включено {total} инструментов MCP. Описание каждого уходит модели в каждом запросе · отключите лишние, чтобы я отвечал быстрее и точнее.
+          Включено {total} инструментов MCP. Описание каждого уходит модели в каждом запросе — отключите лишние, чтобы я отвечал быстрее и точнее.
         </div>
       )}
 

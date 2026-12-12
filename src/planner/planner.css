@@ -1,26 +1,30 @@
+/* The planner: Google Calendar's light layout. Grey page, white grid sheet,
+   #dadce0 hairlines, blue for today and selection, the red «now» line.
+   JARVIS shows only in its mark, the plan button and the mentor panel. */
+
 body.planner-window {
-  background: var(--paper);
+  background: #f8fafd;
 }
 
 .planner {
-  --pl-page: var(--paper);
-  --pl-sheet: var(--paper-raised);
-  --pl-line: var(--paper-line);
-  --pl-line-soft: var(--paper-line-soft);
-  --pl-ink: var(--ink);
-  --pl-ink-2: var(--ink-muted);
-  --pl-ink-3: var(--ink-quiet);
-  --pl-blue: var(--select-ink);
-  --pl-blue-soft: var(--select-pale);
-  --pl-blue-tint: var(--select-paper);
-  --pl-hover: color-mix(in srgb, var(--ink) 8%, transparent);
-  --pl-press: color-mix(in srgb, var(--ink) 12%, transparent);
-  --pl-red: var(--danger-ink);
-  --pl-amber: var(--amber);
-  --pl-amber-ink: var(--amber-ink);
-  --pl-shadow-1: var(--shadow-raised);
-  --pl-shadow-2: var(--shadow-float);
-  --pl-shadow-dialog: var(--shadow-overlay);
+  --pl-page: #f8fafd;
+  --pl-sheet: #ffffff;
+  --pl-line: #dadce0;
+  --pl-line-soft: #ecedef;
+  --pl-ink: #1f1f1f;
+  --pl-ink-2: #444746;
+  --pl-ink-3: #70757a;
+  --pl-blue: #0b57d0;
+  --pl-blue-soft: #c2e7ff;
+  --pl-blue-tint: #e9eef6;
+  --pl-hover: rgba(68, 71, 70, 0.08);
+  --pl-press: rgba(68, 71, 70, 0.12);
+  --pl-red: #ea4335;
+  --pl-amber: #ffb23f;
+  --pl-amber-ink: #b86a07;
+  --pl-shadow-1: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
+  --pl-shadow-2: 0 1px 3px 0 rgba(60, 64, 67, 0.3), 0 4px 8px 3px rgba(60, 64, 67, 0.15);
+  --pl-shadow-dialog: 0 24px 38px 3px rgba(0, 0, 0, 0.14), 0 9px 46px 8px rgba(0, 0, 0, 0.12), 0 11px 15px -7px rgba(0, 0, 0, 0.2);
   position: fixed;
   inset: 0;
   display: flex;
@@ -50,10 +54,8 @@ body.planner-window {
   height: 64px;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 0 0 0 var(--space-3);
-  background: var(--pl-sheet);
-  border-bottom: 1px solid var(--pl-line);
+  gap: 4px;
+  padding: 0 0 0 8px;
 }
 .pl-header-left {
   width: 248px;
@@ -79,17 +81,18 @@ body.planner-window {
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  background: var(--obsidian);
+  background: #0b0b0d;
 }
 .pl-brand-mark i {
   width: 3.5px;
   height: 9px;
   border-radius: 3px;
   background: var(--pl-amber);
+  box-shadow: 0 0 5px rgba(255, 178, 63, 0.7);
 }
 .pl-brand-name {
-  font-size: var(--fs-20);
-  font-weight: 620;
+  font-size: 22px;
+  font-weight: 450;
   letter-spacing: -0.01em;
   color: var(--pl-ink-2);
 }
@@ -125,8 +128,8 @@ body.planner-window {
   height: 36px;
   padding: 0 20px;
   margin-right: 8px;
-  border-radius: var(--r-sm);
-  box-shadow: inset 0 0 0 1px var(--pl-line);
+  border-radius: 18px;
+  box-shadow: inset 0 0 0 1px #747775;
   font-size: 14px;
   font-weight: 560;
   color: var(--pl-ink);
@@ -139,8 +142,8 @@ body.planner-window {
 }
 .pl-period {
   margin: 0 0 0 10px;
-  font-size: var(--fs-20);
-  font-weight: 620;
+  font-size: 22px;
+  font-weight: 400;
   letter-spacing: -0.005em;
   white-space: nowrap;
   color: var(--pl-ink);
@@ -156,9 +159,9 @@ body.planner-window {
   gap: 8px;
   padding: 0 16px 0 12px;
   margin-right: 6px;
-  border-radius: var(--r-sm);
-  background: var(--pl-blue-tint);
-  color: var(--pl-blue);
+  border-radius: 18px;
+  background: #fff4e0;
+  color: #6b3d00;
   font-size: 14px;
   font-weight: 560;
   transition: background 120ms ease;
@@ -167,7 +170,7 @@ body.planner-window {
   color: var(--pl-amber-ink);
 }
 .pl-plan-btn:hover:not(:disabled) {
-  background: var(--pl-blue-soft);
+  background: #ffe9c2;
 }
 .pl-plan-wrap {
   position: relative;
@@ -211,14 +214,14 @@ body.planner-window {
 .pl-plan-go {
   height: 34px;
   padding: 0 14px;
-  border-radius: var(--r-sm);
-  background: var(--pl-blue);
-  color: var(--pl-sheet);
+  border-radius: 17px;
+  background: #ffb23f;
+  color: #1d1405;
   font-size: 14px;
   font-weight: 600;
 }
 .pl-plan-go:hover {
-  background: var(--ink);
+  background: #ffc566;
 }
 .pl-plan-btn.is-busy svg {
   animation: pl-pulse 1.2s ease-in-out infinite;
@@ -238,8 +241,8 @@ body.planner-window {
   align-items: center;
   gap: 6px;
   padding: 0 10px 0 16px;
-  border-radius: var(--r-sm);
-  box-shadow: inset 0 0 0 1px var(--pl-line);
+  border-radius: 18px;
+  box-shadow: inset 0 0 0 1px #747775;
   font-size: 14px;
   font-weight: 560;
 }
@@ -1817,81 +1820,4 @@ body.planner-window {
 }
 .pl-mentor .pl-field {
   background: #f1f3f4;
-}
-
-.pl-header {
-  height: 72px;
-  background: var(--graphite-1);
-  border-bottom: 3px solid var(--select-ink);
-  color: var(--text-1);
-}
-.pl-header .pl-icon-btn,
-.pl-header .pl-win-btn,
-.pl-header .pl-today { color: var(--text-1); }
-.pl-header .pl-today:hover { background: var(--graphite-3); }
-.pl-header .pl-icon-btn:hover,
-.pl-header .pl-win-btn:hover { background-color: var(--graphite-3); }
-.pl-header .pl-brand-name {
-  color: var(--text-1);
-  font: var(--label-type);
-  letter-spacing: var(--label-tracking);
-  text-transform: uppercase;
-}
-.pl-header .pl-period {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  color: var(--text-1);
-  font: 600 clamp(15px, 2vw, 25px)/1.15 var(--font-display);
-  letter-spacing: -.06em;
-}
-.pl-period small { color: var(--select-hi); }
-.pl-side {
-  width: 226px;
-  padding: 14px 12px;
-  background: var(--paper-muted);
-  border-right: 1px solid var(--pl-line);
-}
-.pl-side .pl-create {
-  align-self: stretch;
-  border: 1px solid var(--select-ink);
-  border-radius: var(--r-xs);
-  height: 42px;
-  margin: 0 0 12px;
-  background: var(--select-paper);
-  box-shadow: none;
-}
-.pl-cals,
-.pl-mentor-head { border-top: 2px solid var(--pl-line); }
-.pl-cals-head,
-.pl-mentor-head b {
-  font: var(--label-type);
-  letter-spacing: var(--label-tracking);
-  text-transform: uppercase;
-}
-.pl-mentor {
-  padding: 10px;
-  background: var(--paper-muted);
-  border-left: 1px solid var(--pl-line);
-}
-.pl-heads { background: var(--select-paper); }
-.pl-hour span { font-family: var(--font-display); font-weight: 600; }
-.pl-ev {
-  border-radius: var(--r-xs);
-  box-shadow: inset 3px 0 color-mix(in srgb, var(--ink), transparent 52%);
-}
-.pl-now {
-  height: 1px;
-  background: repeating-linear-gradient(90deg, var(--pl-red) 0 6px, transparent 6px 9px);
-}
-.pl-now i {
-  width: auto;
-  height: auto;
-  left: 0;
-  top: -8px;
-  padding: 1px 4px;
-  border-radius: 0;
-  color: var(--paper-raised);
-  font: var(--label-type);
-  font-style: normal;
 }

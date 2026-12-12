@@ -313,7 +313,7 @@ export function SkillsSection({ draft, set, notify, vy }: Props) {
   const renderEditorForm = (state: EditorState, isNew: boolean) => (
     <div className="skill-editor">
       {isNew && <div className="skill-editor-head">Новый навык</div>}
-      <Row label="Название" hint="Короткое имя · по нему Джарвис узнаёт навык.">
+      <Row label="Название" hint="Короткое имя — по нему Джарвис узнаёт навык.">
         <input
           value={state.name}
           maxLength={120}
@@ -426,7 +426,7 @@ export function SkillsSection({ draft, set, notify, vy }: Props) {
 
         {skills.length === 0 ? (
           <p className="empty">
-            Пока ни одного навыка. {vy ? "Скажите" : "Скажи"} «запомни, как ты это сделал» после задачи · или установите готовый по ссылке ниже.
+            Пока ни одного навыка. {vy ? "Скажите" : "Скажи"} «запомни, как ты это сделал» после задачи — или установите готовый по ссылке ниже.
           </p>
         ) : visible.length === 0 ? (
           <p className="empty">По запросу «{query}» ничего не нашлось.</p>
@@ -527,7 +527,7 @@ export function SkillsSection({ draft, set, notify, vy }: Props) {
 
       <Group title="Установить по ссылке">
         <p className="note skill-install-note">
-          Поддерживаются прямые ссылки на <code>SKILL.md</code> и ссылки GitHub на файл, папку или репозиторий. Сначала откроется предпросмотр. Установленные навыки · только текстовые инструкции, новых разрешений они не дают.
+          Поддерживаются прямые ссылки на <code>SKILL.md</code> и ссылки GitHub на файл, папку или репозиторий. Сначала откроется предпросмотр. Установленные навыки — только текстовые инструкции, новых разрешений они не дают.
         </p>
         <div className="skill-install-bar">
           <input

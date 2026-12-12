@@ -1,9 +1,9 @@
 // The focus dial: a 60-minute face with tick marks, the arc of what is left,
 // a glowing head at the arc's end while focus runs, a ripple when a session
-// starts and a shake on pause.
+// starts, a shake on pause and an amber burst when a session is done.
 // Every effect is one-shot (on an event); nothing loops while idle.
 
-import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type WheelEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type WheelEvent } from "react";
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
 import { FlipNumber } from "./FocusDeck";
 
@@ -15,6 +15,7 @@ export function FocusDial({
   live,
   paused,
   active,
+  burstKey,
   onSetMinutes,
 }: {
   size?: number;
@@ -26,6 +27,8 @@ export function FocusDial({
   live: boolean;
   paused: boolean;
   active: boolean;
+  /** Bump to fire the completion burst. */
+  burstKey: number;
   /** Idle only: turning the dial (drag or wheel) sets 1..60 minutes. */
   onSetMinutes?: (m: number) => void;
 }) {
@@ -86,6 +89,16 @@ export function FocusDial({
     void animate(scope.current, { x: [0, -4, 4, -2, 0] }, { duration: 0.38, ease: "easeOut" });
   }, [paused, animate, scope, reduced]);
 
+  const sparks = useMemo(
+    () =>
+      Array.from({ length: 18 }, (_, i) => {
+        const a = (i / 18) * Math.PI * 2 + (i % 3) * 0.17;
+        const d = 58 + (i % 4) * 9;
+        return { x: Math.cos(a) * d, y: Math.sin(a) * d, s: 4 + (i % 3), rot: (i % 2 ? 1 : -1) * (90 + i * 12), amber: i % 3 !== 0 };
+      }),
+    [],
+  );
+
   return (
     <div
       ref={scope}
@@ -142,6 +155,20 @@ export function FocusDial({
         </AnimatePresence>
       )}
 
+      {!reduced && burstKey > 0 && (
+        <div key={`burst-${burstKey}`} className="focus-dial-burst" aria-hidden="true">
+          {sparks.map((p, i) => (
+            <motion.span
+              key={i}
+              className={`focus-spark${p.amber ? " is-amber" : ""}`}
+              style={{ width: p.s, height: p.s }}
+              initial={{ x: 0, y: 0, opacity: 1, scale: 1, rotate: 0 }}
+              animate={{ x: p.x, y: p.y, opacity: 0, scale: 0.4, rotate: p.rot }}
+              transition={{ duration: 0.95, ease: [0.16, 1, 0.3, 1], delay: (i % 4) * 0.02 }}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -14,7 +14,7 @@ export function MomentCard() {
       <div className="hello-main">
         <img className="moment-art" src={level ? ART.level : m.best ? ART.trophy : ART.streak} alt="" draggable={false} />
         <div className="hello-text">
-          <span className="hello-title">{level ? `Новый уровень: ${m.name}` : m.best ? "Новый рекорд серии" : "День засчитан"}</span>
+          <span className="hello-title">{level ? `Новый уровень — ${m.name}` : m.best ? "Новый рекорд серии" : "День засчитан"}</span>
           <span className="hello-sub">
             {level ? `Уровень ${m.level}${toNext != null ? ` · до следующего ${toNext} XP` : ""}` : `Серия ${daysRu(m.streak)} подряд`}
           </span>

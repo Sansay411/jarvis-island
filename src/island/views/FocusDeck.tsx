@@ -190,6 +190,7 @@ export function FocusDeck() {
   const taskRemove = useHub((s) => s.taskRemove);
 
   const [presetMin, setPresetMin] = useState<number>(25);
+  const [burstKey, setBurstKey] = useState(0);
   const events = useAgenda((s) => s.events);
   useTick(30_000, !focus.active);
   const block = focus.active ? null : focusBlock(events, new Date());
@@ -243,6 +244,7 @@ export function FocusDeck() {
           live={focus.active && !focus.paused}
           paused={focus.active && focus.paused}
           active={focus.active}
+          burstKey={burstKey}
           onSetMinutes={focus.active ? undefined : setPresetMin}
         />
 
@@ -343,6 +345,7 @@ export function FocusDeck() {
                 title="Готово"
                 onClick={() => {
                   emote("star");
+                  setBurstKey((k) => k + 1);
                   void focusComplete();
                 }}
               >
@@ -378,7 +381,7 @@ export function FocusDeck() {
         <div className="focus-task-list scroll">
           {sortedTasks.length === 0 ? (
             <div className="focus-empty">
-              Задач на сегодня нет. Чтобы поставить задачу в календарь, добавьте время: «Отчёт 15:00».
+              Задач на сегодня нет. Время в конце строки — «Отчёт 15:00» — поставит задачу в календарь.
             </div>
           ) : (
             <AnimatePresence initial={false}>

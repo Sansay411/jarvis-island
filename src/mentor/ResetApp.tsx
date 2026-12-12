@@ -63,10 +63,10 @@ const STEP_KIND: Record<string, { label: string; icon: IconName }> = {
 };
 
 const RECOMMEND: Record<Exclude<Mood, null>, { tile: string; line: string }> = {
-  bored: { tile: "feed", line: "Семь карточек на три минуты." },
-  tired: { tile: "workout", line: "Три упражнения для перерыва." },
+  bored: { tile: "feed", line: "Скуке нужна новизна. Лента даст её за три минуты — и что-то останется в голове." },
+  tired: { tile: "workout", line: "Усталость после экрана снимает движение, а не ещё один экран. Три упражнения — и бодрее." },
   avoid: { tile: "step", line: "Тянет туда, где нет неприятного чувства. Сделаем первый шаг крошечным: десять минут, потом можно остановиться." },
-  rest: { tile: "breath", line: "Минута дыхания с подсказками." },
+  rest: { tile: "breath", line: "Отдых — это хорошо. Только лента не отдыхает мозг, а грузит его. Минута дыхания отдыхает лучше." },
 };
 
 function close() {
@@ -109,7 +109,7 @@ export default function ResetApp() {
         label: q.get("label") ?? "TikTok",
         usedSec: 612,
         strict: reason === "strict" ? "Идёт фокус «Rust: владение»" : null,
-        why: "Выберите короткое занятие, прежде чем вернуться к видео.",
+        why: "Тяга — волна: пик через пару минут, потом спад. Займи руки и голову на три минуты, и она сойдёт сама.",
         title: "Смешные коты | TikTok",
         url: null,
         closed: true,
@@ -157,13 +157,13 @@ export default function ResetApp() {
     ? "Чем зарядиться?"
     : iv!.reason === "strict"
       ? `${iv!.strict ?? "Время фокуса"}. ${iv!.label} подождёт.`
-      : `${iv!.label}: ${minutesRu(usedMin)}. ${iv!.closed ? "Видео закрыто." : "Пора остановиться."}`;
+      : `${iv!.label} — ${minutesRu(usedMin)}. ${iv!.closed ? "Я закрыл его." : "Пора остановиться."}`;
   const sub = voluntary ? "Три минуты, после которых голова свежая. Выбирай, что ближе." : iv!.why;
   const recommended = mood ? RECOMMEND[mood] : null;
   const learnable = Boolean(iv && iv.url && (iv.site === "youtube" || iv.site === "shorts"));
 
   const tiles = [
-    { id: "feed", title: "Лента знаний", meta: "7 карточек · 3 мин", text: "Код, английский и упражнения.", earn: "+3 мин видео" },
+    { id: "feed", title: "Лента знаний", meta: "7 карточек · 3 мин", text: "Код, английский, тело. Как лента — только после неё ты умнее.", earn: "+3 мин видео" },
     { id: "games", title: "Игры для головы", meta: "Шахматы, шашки, морской бой, судоку", text: "Спокойная партия или быстрый рекорд. Без лишнего шума, с пользой для ума.", earn: "+2 мин видео" },
     { id: "workout", title: "Разминка", meta: "3 упражнения · 3 мин", text: "Движение снимает тягу лучше силы воли.", earn: "+3 мин видео" },
     { id: "step", title: "Шаг по проекту", meta: "10 минут фокуса", text: "Самое маленькое действие. Дальше пойдёт само.", earn: "+2 XP за минуту" },
@@ -261,7 +261,7 @@ export default function ResetApp() {
                   }}
                 >
                   <Icon name="book" size={16} />
-                  Вернуть учебное видео
+                  Это была учёба — вернуть видео
                 </button>
               )}
             </div>
@@ -316,61 +316,54 @@ export default function ResetApp() {
         {screen.id === "step" && <StepScreen onStarted={(title, minutes) => setScreen({ id: "started", title, minutes })} />}
         {screen.id === "started" && (
           <section className="rs-screen rs-center rs-done">
-            <span className="instrument-label rs-result-label">Сессия запущена</span>
             <div className="rs-hero is-small is-art">
               <img src={ART.step} alt="" draggable={false} />
             </div>
             <h1>Фокус пошёл</h1>
             <p className="lead">
-              «{screen.title}»: {minutesRu(screen.minutes)}. Таймер на острове. Короткие видео закрыты до конца сессии.
+              «{screen.title}» — {minutesRu(screen.minutes)}. Таймер на острове, короткие видео закрыты до конца. Начать — самое трудное, дальше обычно тянет продолжить.
             </p>
           </section>
         )}
         {screen.id === "done" && (
           <section className="rs-screen rs-center rs-done">
-            <div className="rs-result">
-              <div className="rs-result-summary">
-                <span className="instrument-label rs-result-label">Итог сессии</span>
-                <div className={`rs-hero is-small${screen.reward.levelUp || screen.reward.best ? " is-art" : ""}`}>
-                  <img src={screen.reward.levelUp ? ART.level : screen.reward.best ? ART.trophy : heroUrl} alt="" draggable={false} />
-                </div>
-                <h1>{screen.reward.levelUp ? `Новый уровень: ${screen.reward.levelName}` : screen.reward.best ? "Новый рекорд!" : "Готово"}</h1>
-                {screen.note && <p className="lead lead-tight">{screen.note}</p>}
-              </div>
-              <div className="rs-result-metrics">
-                <div className="rs-rewards">
-                  <span className="rs-reward is-xp">
-                    <Icon name="spark" size={17} />+{screen.reward.xp + screen.extraXp} XP
-                  </span>
-                  {screen.reward.earnedSec > 0 && (
-                    <span className="rs-reward">
-                      <Icon name="reels" size={17} />+{minutesRu(Math.round(screen.reward.earnedSec / 60))} видео
-                    </span>
-                  )}
-                  {screen.reward.streak > 0 && (
-                    <span className="rs-reward">
-                      <img className="rs-reward-art" src={ART.streak} alt="" draggable={false} />
-                      Серия {daysRu(screen.reward.streak)}
-                    </span>
-                  )}
-                </div>
-                {state && (
-                  <div className="rs-level">
-                    <div className="rs-level-row">
-                      <b>
-                        Уровень {state.level} · {state.levelName}
-                      </b>
-                      <span>
-                        {state.xpTotal} / {state.levelTo} XP
-                      </span>
-                    </div>
-                    <div className="rs-level-bar">
-                      <i style={{ width: `${Math.min(100, ((state.xpTotal - state.levelFrom) / Math.max(1, state.levelTo - state.levelFrom)) * 100)}%` }} />
-                    </div>
-                  </div>
-                )}
-              </div>
+            <div className={`rs-hero is-small${screen.reward.levelUp || screen.reward.best ? " is-art" : ""}`}>
+              <img src={screen.reward.levelUp ? ART.level : screen.reward.best ? ART.trophy : heroUrl} alt="" draggable={false} />
             </div>
+            <h1>{screen.reward.levelUp ? `Новый уровень: ${screen.reward.levelName}` : screen.reward.best ? "Новый рекорд!" : "Готово"}</h1>
+            {screen.note && <p className="lead lead-tight">{screen.note}</p>}
+            <div className="rs-rewards">
+              <span className="rs-reward is-xp">
+                <Icon name="spark" size={17} />+{screen.reward.xp + screen.extraXp} XP
+              </span>
+              {screen.reward.earnedSec > 0 && (
+                <span className="rs-reward">
+                  <Icon name="reels" size={17} />+{minutesRu(Math.round(screen.reward.earnedSec / 60))} видео
+                </span>
+              )}
+              {screen.reward.streak > 0 && (
+                <span className="rs-reward">
+                  <img className="rs-reward-art" src={ART.streak} alt="" draggable={false} />
+                  Серия {daysRu(screen.reward.streak)}
+                </span>
+              )}
+            </div>
+            {state && (
+              <div className="rs-level">
+                <div className="rs-level-row">
+                  <b>
+                    Уровень {state.level} · {state.levelName}
+                  </b>
+                  <span>
+                    {state.xpTotal} / {state.levelTo} XP
+                  </span>
+                </div>
+                <div className="rs-level-bar">
+                  <i style={{ width: `${Math.min(100, ((state.xpTotal - state.levelFrom) / Math.max(1, state.levelTo - state.levelFrom)) * 100)}%` }} />
+                </div>
+              </div>
+            )}
+            <p className="rs-bridge">{screen.kind === "step" ? "" : "Голова разогрета — самое время для дела. Десять минут на проекте?"}</p>
           </section>
         )}
       </main>

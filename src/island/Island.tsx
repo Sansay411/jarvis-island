@@ -582,8 +582,6 @@ export function Island() {
     <div
       className={`stage${notch.hasNotch ? " has-notch" : ""}${visible ? "" : " is-hidden"}${withMedia && mediaPlaying ? " is-music" : ""}`}
       data-motion={reduced ? "reduce" : undefined}
-      data-island-mode={mode}
-      data-live={ttsSpeaking || mode === "voice" || missionActive ? "" : undefined}
       data-skin={skin}
       style={{
         ...skinCssVars(skin),
@@ -609,7 +607,19 @@ export function Island() {
         }}
       >
         <motion.svg className="island-shape" style={{ width: svgW, height: h, left: svgLeft }} aria-hidden="true">
-          <motion.path d={d} className="island-plate" strokeWidth={1} />
+          <defs>
+            <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
+              <stop offset="0.52" stopColor="#ffffff" stopOpacity="0.045" />
+              <stop offset="1" stopColor="#ffffff" stopOpacity="0.14" />
+            </linearGradient>
+            <radialGradient id="sheen" cx="0.5" cy="0" r="0.96">
+              <stop offset="0" stopColor="#111116" />
+              <stop offset="0.58" stopColor="#070709" />
+              <stop offset="1" stopColor="#040406" />
+            </radialGradient>
+          </defs>
+          <motion.path d={d} fill={notch.hasNotch ? "#000" : "url(#sheen)"} stroke={notch.hasNotch ? "none" : "url(#rim)"} strokeWidth={1} />
         </motion.svg>
 
         <motion.div className="island-clip" style={{ top: mode === "compact" ? 0 : notch.top, borderBottomLeftRadius: r, borderBottomRightRadius: r }}>

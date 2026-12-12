@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   pointer-events: none;
-  transition: opacity var(--dur-enter) var(--ease-out);
+  transition: opacity 180ms var(--ease-out);
 }
 .stage.is-hidden {
   opacity: 0;
@@ -29,24 +29,11 @@
   overflow: hidden;
 }
 
-.island-plate {
-  fill: var(--obsidian);
-  stroke: var(--line-strong);
-  transition: stroke var(--dur-med) var(--ease-out), fill var(--dur-med) var(--ease-out);
-}
-.stage[data-live] .island-plate {
-  stroke: color-mix(in srgb, var(--amber), var(--line-strong) 52%);
-}
-.stage[data-island-mode="drop"] .island-plate {
-  fill: var(--select-deep);
-  stroke: var(--select);
-}
-.stage[data-island-mode="notice"] .island-plate {
-  stroke: var(--danger);
-}
-.stage.has-notch .island-plate {
-  fill: #000;
-  stroke: none;
+.island-ambient {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: background 320ms var(--ease-out);
 }
 
 .island-content {
@@ -376,6 +363,7 @@
 @media (prefers-reduced-motion: reduce) {
   .stage.has-notch .island-clip { transition: none; }
 }
+.stage.has-notch .island-ambient,
 .stage.has-notch .island-eyes {
   display: none;
 }
@@ -1541,6 +1529,25 @@
   border-radius: 50%;
   border: 2px solid var(--amber);
   pointer-events: none;
+}
+.focus-dial-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.focus-spark {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  border-radius: 2px;
+  background: var(--bone);
+}
+.focus-spark.is-amber {
+  background: var(--amber);
+  box-shadow: 0 0 6px rgba(255, 178, 63, 0.7);
 }
 /* Preset pills: one bone highlight slides between them. */
 .focus-hero .focus-preset-pill {
@@ -2722,9 +2729,8 @@
 }
 .wing-bar {
   width: 3px;
-  height: 18px;
-  scale: 1 0.2;
-  border-radius: var(--r-xs);
+  height: 4px;
+  border-radius: var(--r-pill);
   background: var(--text-2);
 }
 .wings.is-speaking .wing-bar {
@@ -2806,7 +2812,7 @@
   text-overflow: ellipsis;
 }
 .voice-clock.is-urgent .voice-clock-digits {
-  color: var(--danger);
+  animation: timer-urgent 1s var(--ease-out) infinite;
 }
 
 .voice-area-chip {
@@ -3125,7 +3131,18 @@
 }
 .compact-timer.is-urgent,
 .clock-row.is-urgent .clock-digits {
-  color: var(--danger);
+  animation: timer-urgent 1s var(--ease-out) infinite;
+}
+@keyframes timer-urgent {
+  0%,
+  100% {
+    opacity: 1;
+    text-shadow: 0 0 8px var(--amber-glow);
+  }
+  50% {
+    opacity: 0.55;
+    text-shadow: none;
+  }
 }
 .compact-timer.is-stopwatch {
   color: var(--text-1);
@@ -3139,8 +3156,18 @@
 }
 .is-running .clock-dot {
   background: var(--amber);
+  box-shadow: 0 0 6px var(--amber-glow);
+  animation: clock-blink 1s steps(2, jump-none) infinite;
+}
+@keyframes clock-blink {
+  50% {
+    opacity: 0.25;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
+  .compact-timer.is-urgent,
+  .clock-row.is-urgent .clock-digits,
+  .is-running .clock-dot,
   .eq-bars.is-playing .eq-bar {
     animation: none;
   }
@@ -3804,6 +3831,66 @@
   position: relative;
   isolation: isolate;
 }
+/* The cover lights the opened island from the left, behind the tabs too,
+   and is gone before the calendar. Clipped only by the island's own edge,
+   so there is no seam anywhere. Drifts slowly while music plays. */
+.view-peek {
+  isolation: isolate;
+}
+.peek-ambient {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.75) 16%, rgba(0, 0, 0, 0.25) 32%, transparent 46%);
+  mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.75) 16%, rgba(0, 0, 0, 0.25) 32%, transparent 46%);
+}
+.peek-ambient img {
+  position: absolute;
+  left: -12%;
+  top: -40%;
+  width: 72%;
+  height: 180%;
+  object-fit: cover;
+  filter: blur(40px) saturate(1.35) brightness(0.55);
+  opacity: 0.2;
+  transform: scale(1.1);
+  transition: opacity 900ms var(--ease-out);
+  will-change: transform;
+}
+.peek-ambient.is-playing img {
+  opacity: 0.36;
+  animation: ambient-drift 26s ease-in-out infinite alternate;
+}
+@keyframes ambient-drift {
+  0% {
+    transform: scale(1.1) translate(0, 0) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.28) translate(4%, -3%) rotate(6deg);
+  }
+  100% {
+    transform: scale(1.18) translate(-3%, 4%) rotate(-4deg);
+  }
+}
+.peek-ambient-pool {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(60% 90% at 14% 70%, rgba(var(--art, 120, 120, 120), 0.26), transparent 70%);
+  mix-blend-mode: screen;
+  opacity: 0.4;
+  transition: opacity 900ms var(--ease-out);
+}
+.peek-ambient.is-playing .peek-ambient-pool {
+  opacity: 0.7;
+}
+/* A touch of shade at the top and bottom so the tabs and the clock line stay crisp. */
+.peek-ambient-veil {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.4) 0%, transparent 28%, transparent 58%, rgba(0, 0, 0, 0.45) 100%);
+}
 .nook-media.is-live .media-title {
   font-size: 15px;
   font-weight: 660;
@@ -3906,6 +3993,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .art-swap,
+  .peek-ambient img,
   .nook-media.is-live .nook-media-info,
   .artwork-wrap .artwork {
     animation: none !important;
@@ -4119,6 +4207,16 @@
 .stage.is-music .island-shape {
   filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
 }
+.peek-ambient img,
+.peek-ambient.is-playing img {
+  opacity: 0.1;
+  filter: blur(56px) saturate(1.1) brightness(0.55);
+  animation: none;
+}
+.peek-ambient-pool,
+.peek-ambient.is-playing .peek-ambient-pool {
+  opacity: 0.18;
+}
 .artwork-wrap::before {
   display: none;
 }
@@ -4208,11 +4306,8 @@
   outline-offset: -1px;
 }
 .deck-tab-bg {
-  background: var(--select-deep);
+  background: rgba(255, 255, 255, 0.1);
   box-shadow: none;
-}
-.deck-tab.is-active {
-  color: var(--select-hi);
 }
 .deck-tab-badge {
   background: transparent;
@@ -4277,6 +4372,14 @@
 .focus-task-time {
   color: var(--text-3);
   font-size: 11px;
+}
+/* The blurred cover behind the deck: gone; a faint tint of it stays. */
+.peek-ambient img {
+  display: none;
+}
+.peek-ambient-pool,
+.peek-ambient.is-playing .peek-ambient-pool {
+  opacity: 0.1;
 }
 
 /* Focus: the dial is an instrument, not a lamp. */
@@ -4371,6 +4474,9 @@
 .focus-ring-svg,
 .bt-ring-fill {
   filter: none;
+}
+.focus-spark.is-amber {
+  box-shadow: none;
 }
 .focus-queue {
   flex: 1;
@@ -5467,135 +5573,3 @@ button.growth-week:hover .growth-day i {
   transform: translateY(-2px);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 8px 18px rgba(0, 0, 0, 0.42);
 }
-
-.brow-split {
-  border-bottom: 1px solid var(--line);
-}
-.deck-tab {
-  color: var(--text-3);
-  border-radius: 2px;
-  font: var(--label-type);
-  letter-spacing: 0.035em;
-  text-transform: uppercase;
-}
-.deck-tab.is-active {
-  color: var(--select-hi);
-}
-.deck-tab-bg {
-  inset: auto 3px -5px;
-  height: 2px;
-  border-radius: 0;
-  background: var(--select);
-  box-shadow: none;
-}
-.nook-console {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template: 87px minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1.22fr);
-  gap: 7px 10px;
-  padding: 9px 14px 12px;
-}
-.nook-channel {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--obsidian-deep);
-  border: 1px solid var(--line);
-  border-radius: var(--r-xs);
-  padding: 5px 10px;
-}
-.nook-channel-label {
-  flex: none;
-  color: var(--text-3);
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 3px;
-  margin-bottom: 4px;
-}
-.nook-clock .now-face {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: 2px 12px;
-}
-.nook-clock .now-face-time {
-  grid-row: span 2;
-  color: var(--amber-hi);
-  font: 600 33px/1 var(--font-display);
-  letter-spacing: -0.07em;
-}
-.nook-clock .now-face-date {
-  flex-direction: column;
-  gap: 0;
-}
-.nook-clock .now-face-wx {
-  margin: 0;
-  padding: 1px 2px;
-}
-.nook-clock .now-face-range,
-.nook-clock .now-face-text {
-  display: none;
-}
-.nook-player .nook-media {
-  flex: 1;
-  gap: 4px;
-}
-.nook-player .nook-media .artwork-wrap {
-  scale: 0.83;
-}
-.nook-agenda {
-  grid-column: 2;
-  grid-row: 1 / 3;
-}
-.nook-agenda .week-cal {
-  flex: 1;
-  min-height: 0;
-}
-.nook-agenda .agenda-time,
-.compact-timer,
-.think-time,
-.voice-clock-digits {
-  font-family: var(--font-display);
-  font-weight: 600;
-}
-.stage:not(.has-notch) .view-compact .compact-side:not(:empty) {
-  border-inline-start: 1px solid var(--line);
-  background: var(--obsidian-deep);
-  padding-inline: 5px;
-}
-.stage:not(.has-notch) .view-compact .compact-center-spacer {
-  background: var(--obsidian-deep);
-  border-inline: 1px solid var(--line);
-  height: 23px;
-}
-.stage:not(.has-notch) .view-compact .compact-side:empty::after {
-  content: "";
-  width: 17px;
-  height: 3px;
-  background: repeating-linear-gradient(90deg, var(--line-strong) 0 1px, transparent 1px 4px);
-}
-.wings .wing { gap: 2px; }
-.wings .wing-bar {
-  width: 4px;
-  height: 11px;
-  scale: none;
-  border-radius: 1px;
-  background: var(--text-3);
-  opacity: 0.2;
-  box-shadow: none;
-  transition: opacity var(--dur-fast) linear;
-}
-.wings .wing-bar:nth-child(5n) { height: 15px; }
-.wings .wing-bar[data-on="true"] { opacity: 1; background: var(--select); }
-.wings.is-speaking .wing-bar[data-on="true"] { background: var(--amber); }
-.view-voice .voice-line {
-  border-top: 1px solid var(--line);
-  padding-top: 6px;
-}
-.view-voice .brow-name.instrument-label {
-  font: var(--label-type);
-  letter-spacing: var(--label-tracking);
-}
-.view-voice[data-voice-state="thinking"] .brow-name { color: var(--text-3); }
-.view-voice[data-voice-state="speaking"] .brow-name { color: var(--amber); }

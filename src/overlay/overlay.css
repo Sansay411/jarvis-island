@@ -36,7 +36,7 @@ body.overlay-window {
   fill: none;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.24;
+  animation: ov-ring-breathe 3s ease-in-out infinite;
 }
 
 .ov-ring-underlay {
@@ -80,6 +80,17 @@ body.overlay-window {
   }
 }
 
+@keyframes ov-ring-breathe {
+  0%,
+  100% {
+    opacity: 0.32;
+    stroke-width: 9px;
+  }
+  50% {
+    opacity: 0.62;
+    stroke-width: 13px;
+  }
+}
 
 @keyframes ov-ripple {
   0% {
@@ -104,9 +115,10 @@ body.overlay-window {
   max-width: 260px;
   padding: 5px 10px;
   border-radius: var(--r-pill);
-  background: var(--obsidian);
+  background: rgba(10, 10, 13, 0.9);
   border: 1px solid var(--rim);
-  box-shadow: var(--shadow-float);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(12px);
   color: var(--text-1);
   font-size: var(--fs-12);
   font-weight: 560;
@@ -123,6 +135,7 @@ body.overlay-window {
   height: 6px;
   border-radius: 50%;
   flex: 0 0 auto;
+  box-shadow: 0 0 8px currentColor;
 }
 
 /* ---------- Curved Arrow ---------- */
@@ -178,9 +191,12 @@ body.overlay-window {
   max-width: 390px;
   padding: 12px 14px;
   border-radius: var(--r-lg);
-  background: var(--obsidian);
+  background: rgba(10, 10, 13, 0.91);
   border: 1px solid var(--rim);
-  box-shadow: var(--shadow-overlay);
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
   color: var(--text-1);
   pointer-events: none;
   animation: ov-fade-up 240ms var(--ease-out) both;

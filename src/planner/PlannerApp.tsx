@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../lib/ipc";
-import { CATEGORIES, calendarSwatch, startPlannerFeed, usePlanner, type CalEvent } from "../store/planner";
+import { CATEGORIES, hexOf, startPlannerFeed, usePlanner, type CalEvent } from "../store/planner";
 import { addDays, addMinutes, isoDate, minutesOfDay, periodTitle, sameDay, startOfDay, viewRange, type ViewKind } from "./dates";
 import { PIcon } from "./icons";
 import { MiniMonth } from "./MiniMonth";
@@ -156,7 +156,7 @@ export default function PlannerApp() {
               <i />
             </span>
             <span className="pl-brand-name" data-tauri-drag-region>
-              Планировщик
+              Календарь
             </span>
           </div>
         </div>
@@ -172,7 +172,6 @@ export default function PlannerApp() {
           </button>
         </div>
         <h1 className="pl-period" data-tauri-drag-region>
-          <small className="instrument-label" data-tauri-drag-region>Период</small>
           {periodTitle(view, anchor)}
         </h1>
         <div className="pl-header-gap" data-tauri-drag-region />
@@ -302,7 +301,7 @@ export default function PlannerApp() {
                   return (
                     <label key={c.id} className="pl-cal">
                       <input type="checkbox" checked={on} onChange={() => st().toggleHidden(c.id)} />
-                      <span className="pl-cal-box" style={{ ["--c" as string]: calendarSwatch(c.color) }} aria-hidden="true">
+                      <span className="pl-cal-box" style={{ ["--c" as string]: hexOf(c.color) }} aria-hidden="true">
                         {on && (
                           <svg viewBox="0 0 12 12">
                             <path d="m2.4 6.2 2.4 2.3 4.8-5" />

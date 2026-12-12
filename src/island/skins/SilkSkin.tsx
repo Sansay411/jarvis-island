@@ -1,4 +1,13 @@
-// «Шёлк»: layered cloth with fine strands and a voice-driven wave.
+// «Шёлк» — no eyes, only light: four sheets of violet silk float across the
+// face and drift through each other. Each sheet is a band between two waves,
+// striated with fine fibres; the middle one carries a mesh of light dust; the
+// upper edges catch a soft travelling light; a low-resolution copy of it all
+// is laid back on top as the haze, so the cloth glows like the reference.
+// The face lives in the motion: the voice swells the waves (speaking sends
+// them out from the middle), thinking runs pulses of light along the mesh,
+// the gaze moves the light, a blink breathes the cloth in, joy and hearts
+// warm it to rose and lift it, stars scatter sparkles, an error tears it
+// red, sleep lays it almost flat and dim.
 
 import { useRef } from "react";
 import { CanvasFace, approach, clamp, hash01, mix, wobble, type FaceFrame } from "./CanvasFace";
@@ -9,6 +18,7 @@ const PAD = 10;
 const X0 = -PAD;
 const X1 = BOX_W + PAD;
 const N = 84; // samples along the width
+const GLOW_RES = 1.1; // haze pixels per face unit: low on purpose, it blurs
 
 interface Wave {
   off: number;
@@ -71,8 +81,8 @@ interface Pal {
   lav: Rgb;
   hot: Rgb;
 }
-const JADE: Pal = { deep: [26, 57, 55], mid: [83, 139, 124], lav: [165, 201, 183], hot: [232, 240, 216] };
-const BRASS: Pal = { deep: [84, 56, 30], mid: [171, 120, 60], lav: [221, 181, 111], hot: [255, 224, 167] };
+const VIOLET: Pal = { deep: [58, 22, 168], mid: [132, 86, 255], lav: [196, 172, 255], hot: [244, 238, 255] };
+const ROSE: Pal = { deep: [120, 30, 170], mid: [206, 104, 255], lav: [236, 176, 255], hot: [255, 238, 252] };
 const BLOOD: Pal = { deep: [140, 16, 44], mid: [255, 70, 98], lav: [255, 160, 172], hot: [255, 232, 234] };
 
 const rgba = (c: Rgb, a: number) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${clamp(a, 0, 1).toFixed(3)})`;
@@ -92,6 +102,7 @@ interface State {
   ripple: number;
   sparkle: number;
   light: number;
+  glow: HTMLCanvasElement | null;
   ya: Float32Array;
   yb: Float32Array;
 }
@@ -110,6 +121,7 @@ export function SilkSkin(props: EyesProps) {
     ripple: 0,
     sparkle: 0,
     light: 0.5,
+    glow: null,
     ya: new Float32Array((N + 1) * BANDS.length),
     yb: new Float32Array((N + 1) * BANDS.length),
   });
@@ -138,7 +150,7 @@ export function SilkSkin(props: EyesProps) {
     s.light = approach(s.light, 0.5 + f.gx * 0.09 + (f.reduced ? 0 : Math.sin(t * 0.23) * 0.14), 2, dt);
     if (!f.reduced) s.phase += s.speed * dt;
 
-    const pal = blendPal(blendPal(JADE, BRASS, s.joy), BLOOD, s.err);
+    const pal = blendPal(blendPal(VIOLET, ROSE, s.joy), BLOOD, s.err);
     const life = f.life * s.bright;
     // A blink breathes the cloth in a little; surprise swells it.
     const breathe = (0.72 + 0.28 * clamp(Math.min(f.blinkL, f.blinkR), 0, 1.3)) * (1 + (f.widen - 1) * 0.6);
@@ -190,7 +202,19 @@ export function SilkSkin(props: EyesProps) {
 
     f.clear();
 
-    ctx.globalCompositeOperation = "source-over";
+    // The deep violet haze behind the cloth.
+    ctx.save();
+    ctx.translate(BOX_W / 2, cy);
+    ctx.scale(1.7, 0.62);
+    const haze = ctx.createRadialGradient(0, 0, 0, 0, 0, 17);
+    haze.addColorStop(0, rgba(pal.deep, 0.34 * life));
+    haze.addColorStop(0.5, rgba(pal.deep, 0.12 * life));
+    haze.addColorStop(1, rgba(pal.deep, 0));
+    ctx.fillStyle = haze;
+    ctx.fillRect(-20, -20, 40, 40);
+    ctx.restore();
+
+    ctx.globalCompositeOperation = "lighter";
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     const hair = Math.max(0.2, 0.7 / f.px);
@@ -270,6 +294,44 @@ export function SilkSkin(props: EyesProps) {
       ctx.strokeStyle = crestGrad(0.3 * a, pal.lav, pal.mid);
       ctx.lineWidth = hair;
       ctx.stroke();
+    }
+
+    // The haze: the cloth drawn again at low resolution and laid on top,
+    // which blurs it into a glow without any filter.
+    const gw = Math.max(8, Math.round((X1 - X0) * GLOW_RES));
+    const gh = Math.max(8, Math.round((BOX_H + PAD * 2) * GLOW_RES));
+    if (!s.glow) s.glow = document.createElement("canvas");
+    const glow = s.glow;
+    if (glow.width !== gw || glow.height !== gh) {
+      glow.width = gw;
+      glow.height = gh;
+    }
+    const g = glow.getContext("2d");
+    if (g) {
+      g.setTransform(GLOW_RES, 0, 0, GLOW_RES, PAD * GLOW_RES, PAD * GLOW_RES);
+      g.clearRect(-PAD, -PAD, X1 - X0, BOX_H + PAD * 2);
+      g.globalCompositeOperation = "lighter";
+      g.lineCap = "round";
+      for (let bi = 0; bi < BANDS.length; bi++) {
+        const a = BANDS[bi]!.bright * life;
+        g.beginPath();
+        for (let i = 0; i <= N; i++) {
+          const y = s.ya[bi * (N + 1) + i]!;
+          if (i === 0) g.moveTo(xAt(i), y);
+          else g.lineTo(xAt(i), y);
+        }
+        for (let i = N; i >= 0; i--) g.lineTo(xAt(i), s.yb[bi * (N + 1) + i]!);
+        g.closePath();
+        g.fillStyle = rgba(pal.mid, 0.22 * a);
+        g.fill();
+        g.strokeStyle = rgba(pal.lav, 0.4 * a);
+        g.lineWidth = 2.2;
+        g.stroke();
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.globalAlpha = 0.75;
+      ctx.drawImage(glow, X0, -PAD, X1 - X0, BOX_H + PAD * 2);
+      ctx.globalAlpha = 1;
     }
 
     // Fade the ends of the cloth into the dark.

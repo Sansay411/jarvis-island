@@ -1,5 +1,5 @@
 // Voice conversation, built around the face: the eyes stay in the centre of
-// the brow and the sound is shown as two short level meters.
+// the brow and the sound spreads from them as two short wings.
 
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -12,7 +12,7 @@ import { useArea } from "../../store/area";
 import { useNextTimer, type Reminder } from "../../store/reminders";
 import { clock, elapsedMs, useStopwatch, useTick } from "../../store/stopwatch";
 
-const WING = 10;
+const WING = 4;
 const LABEL: Record<VoiceState, string> = {
   idle: "",
   dormant: "",
@@ -36,10 +36,9 @@ function Wings({ state }: { state: VoiceState }) {
       const level = Math.max(0, Math.min(1, signal?.get() ?? 0));
       for (let i = 0; i < WING * 2; i++) {
         const step = i < WING ? WING - 1 - i : i - WING;
-        const strength = Math.max(0, Math.min(1, level * WING - step));
         const el = bars.current[i];
         if (el) {
-          el.dataset.on = strength >= 0.5 ? "true" : "false";
+          el.style.height = `${(4 + level * (18 - step * 3)).toFixed(1)}px`;
         }
       }
     };
@@ -53,7 +52,7 @@ function Wings({ state }: { state: VoiceState }) {
     };
   }, [state]);
 
-  const bar = (i: number) => <span key={i} ref={(el) => void (bars.current[i] = el)} className="wing-bar" />;
+  const bar = (i: number) => <span key={i} ref={(el) => void (bars.current[i] = el)} className="wing-bar" style={{ opacity: 1 - (i < WING ? WING - 1 - i : i - WING) * 0.18 }} />;
   return (
     <div className={`wings is-${state}`} aria-hidden="true">
       <div className="wing">{Array.from({ length: WING }, (_, i) => bar(i))}</div>
@@ -154,9 +153,9 @@ export function VoiceView() {
   const mine = !(state === "speaking" || (state === "listening" && assistantLine));
 
   return (
-    <div className="view view-voice" data-voice-state={state}>
+    <div className="view view-voice">
       <div className="brow">
-        <span className={`brow-name instrument-label${state === "error" ? " is-error" : ""}`}>{LABEL[state]}</span>
+        <span className={`brow-name${state === "error" ? " is-error" : ""}`}>{LABEL[state]}</span>
         <Wings state={state} />
         <div className="brow-actions">
           {state === "error" && (
@@ -184,7 +183,7 @@ export function VoiceView() {
       </div>
       <p className={`voice-line${mine ? " is-user" : ""}`} aria-live="polite">
         {words.length === 0 && state !== "error" ? (
-          <span className="voice-hint">{state === "thinking" ? "Готовлю ответ" : "Говорите"}</span>
+          <span className="voice-hint">{state === "thinking" ? "Секунду…" : "Говорите — я слушаю"}</span>
         ) : (
           words.map((w, i) => (
             <span key={`${words.length}-${i}`} className={i === words.length - 1 && state !== "error" ? "word is-new" : "word"}>

@@ -54,7 +54,7 @@ export function LessonsSection({ draft, set, notify, vy }: Props) {
     setReviewing(true);
     try {
       const n = await invoke<number>("learn_reflect_now");
-      notify("ok", n > 0 ? `Готово: ${n} ${n === 1 ? "новый вывод" : n < 5 ? "новых вывода" : "новых выводов"}` : "Новых выводов нет · всё уже учтено");
+      notify("ok", n > 0 ? `Готово: ${n} ${n === 1 ? "новый вывод" : n < 5 ? "новых вывода" : "новых выводов"}` : "Новых выводов нет — всё уже учтено");
       load();
     } catch (e) {
       notify("error", errorMessage(e));
@@ -80,7 +80,7 @@ export function LessonsSection({ draft, set, notify, vy }: Props) {
       </Row>
       {groups.length === 0 ? (
         <p className="empty">
-          Пока нет выводов. {vy ? "Поправьте" : "Поправь"} меня, если я ошибусь.
+          Пока ничего. {vy ? "Поправьте" : "Поправь"} меня, когда я ошибусь, — я запомню и в следующий раз пойму с полуслова.
         </p>
       ) : (
         groups.map((g) => (

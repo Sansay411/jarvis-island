@@ -16,7 +16,7 @@ export function QuickControls() {
     <div className="quick-controls">
       <Slider
         icon={audio?.muted ? "muted" : "volume"}
-        label={audio ? `Громкость: ${audio.device}` : "Громкость"}
+        label={audio ? `Громкость — ${audio.device}` : "Громкость"}
         value={audio ? (audio.muted ? 0 : audio.volume) : null}
         iconActive={audio?.muted}
         onIconClick={toggleMute}

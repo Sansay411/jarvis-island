@@ -276,7 +276,7 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
   presets: [
     {
       id: "auto",
-      label: "Авто · Gemini с ключом, иначе Jarvis Cloud",
+      label: "Авто — Gemini с ключом, иначе Jarvis Cloud",
       baseUrl: "https://jarvis-cloud.credo-x5.workers.dev",
       defaultModel: "deepseek-flash",
       needsKey: false,
@@ -292,7 +292,7 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
     },
     {
       id: "gemini",
-      label: "Google Gemini · свой ключ AI Studio",
+      label: "Google Gemini — свой ключ AI Studio",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
       defaultModel: "gemini-3.1-flash-lite",
       needsKey: true,
@@ -423,25 +423,25 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
 /** Gemini Live models (src-tauri/src/voice/gemini_live.rs `MODELS`). */
 const LIVE_MODELS = [
   { id: "gemini-4-live", label: "Gemini 4 Live" },
-  { id: "gemini-3.8-live", label: "Gemini 3.8 Live · умнее, ответ ≈0,6 с" },
-  { id: "gemini-3.1-flash-live-preview", label: "Gemini 3.1 Flash Live · быстрее и дешевле" },
-  { id: "gemini-2.5-flash-native-audio-latest", label: "Gemini 2.5 Native Audio · прошлое поколение" },
+  { id: "gemini-3.8-live", label: "Gemini 3.8 Live — умнее, ответ ≈0,6 с" },
+  { id: "gemini-3.1-flash-live-preview", label: "Gemini 3.1 Flash Live — быстрее и дешевле" },
+  { id: "gemini-2.5-flash-native-audio-latest", label: "Gemini 2.5 Native Audio — прошлое поколение" },
 ];
 
 /** Gemini voices that speak Russian well (voice/gemini_tts.rs `VOICES`). */
 const LIVE_VOICES = [
-  { id: "Charon", label: "Харон · спокойный мужской" },
-  { id: "Orus", label: "Орус · твёрдый мужской" },
-  { id: "Iapetus", label: "Япет · ясный мужской" },
-  { id: "Algenib", label: "Альгениб · низкий с хрипотцой" },
-  { id: "Rasalgethi", label: "Расальгети · деловой мужской" },
-  { id: "Fenrir", label: "Фенрир · живой мужской" },
-  { id: "Puck", label: "Пак · бодрый мужской" },
-  { id: "Kore", label: "Кора · уверенный женский" },
-  { id: "Sulafat", label: "Сулафат · тёплый женский" },
-  { id: "Aoede", label: "Аэда · лёгкий женский" },
-  { id: "Despina", label: "Деспина · мягкий женский" },
-  { id: "Zephyr", label: "Зефир · яркий женский" },
+  { id: "Charon", label: "Харон — спокойный мужской" },
+  { id: "Orus", label: "Орус — твёрдый мужской" },
+  { id: "Iapetus", label: "Япет — ясный мужской" },
+  { id: "Algenib", label: "Альгениб — низкий с хрипотцой" },
+  { id: "Rasalgethi", label: "Расальгети — деловой мужской" },
+  { id: "Fenrir", label: "Фенрир — живой мужской" },
+  { id: "Puck", label: "Пак — бодрый мужской" },
+  { id: "Kore", label: "Кора — уверенный женский" },
+  { id: "Sulafat", label: "Сулафат — тёплый женский" },
+  { id: "Aoede", label: "Аэда — лёгкий женский" },
+  { id: "Despina", label: "Деспина — мягкий женский" },
+  { id: "Zephyr", label: "Зефир — яркий женский" },
 ];
 
 const SECTIONS: { id: Section; label: string; icon: IconName; hint: string }[] = [
@@ -467,17 +467,17 @@ const STYLES: { id: PersonaStyle; label: string; sample: [string, string] }[] = 
     sample: ["Открыл ютуб. Одно коротенькое видео, конечно. Засекаю.", "Открыл ютуб. Одно коротенькое видео, конечно. Засекаю."],
   },
   { id: "playful", label: "Балагур", sample: ["Погнали! Диджей Джарвис за пультом.", "Погнали! Диджей Джарвис за пультом."] },
-  { id: "warm", label: "Тёплая", sample: ["Готово, громкость тридцать. Как ты сегодня · не устал?", "Готово, громкость тридцать. Как вы сегодня · не устали?"] },
+  { id: "warm", label: "Тёплая", sample: ["Готово, громкость тридцать. Как ты сегодня — не устал?", "Готово, громкость тридцать. Как вы сегодня — не устали?"] },
   { id: "concise", label: "Деловая", sample: ["Громкость тридцать процентов.", "Громкость тридцать процентов."] },
 ];
 
 /** What a humour setting means, said plainly (TARS-style percent). */
 function humorHint(level: number): string {
   if (level <= 15) return "Почти без шуток: дружелюбно и по делу.";
-  if (level <= 40) return "Изредка, к месту · примерно каждый четвёртый ответ.";
-  if (level <= 70) return "Регулярно: в разговоре почти всегда, после дел · иногда.";
+  if (level <= 40) return "Изредка, к месту — примерно каждый четвёртый ответ.";
+  if (level <= 70) return "Регулярно: в разговоре почти всегда, после дел — иногда.";
   if (level <= 90) return "Очень смешно: шутка почти в каждом ответе.";
-  return "Максимум: шутит всегда, но дело · в первую очередь.";
+  return "Максимум: шутит всегда, но дело — в первую очередь.";
 }
 
 const mb = (bytes: number) => `${Math.round(bytes / 1_000_000)} МБ`;
@@ -722,7 +722,7 @@ function AzureVoice({
   return (
     <>
       <p className="note">
-        Дополнительное подключение через личный ключ Azure Speech (тариф Free F0 · 500 000 символов в месяц). Не требуется для работы встроенных голосов Edge Neural HD.
+        Дополнительное подключение через личный ключ Azure Speech (тариф Free F0 — 500 000 символов в месяц). Не требуется для работы встроенных голосов Edge Neural HD.
       </p>
       <Row label="Регион" hint="Как в Azure, латиницей: westeurope, eastus, swedencentral…">
         <input className="mono" value={region} spellCheck={false} onChange={(e) => setRegion(e.target.value.trim().toLowerCase())} />
@@ -1543,7 +1543,7 @@ export default function SettingsApp({
                 />
               </Group>
               <Group title="Мимика">
-                <p className="note">Нажмите · лицо слева покажет выражение. Двойной клик по глазам · «тык».</p>
+                <p className="note">Нажмите — лицо слева покажет выражение. Двойной клик по глазам — «тык».</p>
                 <div className="expr-grid">
                   {EMOTES.map((e) => (
                     <button key={e.id} className="expr-chip" onClick={() => emote(e.id)}>
@@ -1577,7 +1577,7 @@ export default function SettingsApp({
                 </div>
               </Group>
               <Group>
-                <Row label={vy ? "Как вас зовут" : "Как тебя зовут"} hint="Я буду иногда обращаться по имени · не в каждой фразе.">
+                <Row label={vy ? "Как вас зовут" : "Как тебя зовут"} hint="Я буду иногда обращаться по имени — не в каждой фразе.">
                   <input
                     value={draft.persona.userName}
                     placeholder="Имя"
@@ -1648,13 +1648,14 @@ export default function SettingsApp({
                   </div>
                 </Row>
                 <p className="note">
-                  Сведения из разговора можно посмотреть в разделе «Память».
+                  Я разговариваю не только о задачах: можно просто поболтать о дне, фильмах, идеях. Что {vy ? "вы расскажете" : "ты расскажешь"} о себе, я запомню —
+                  список в разделе «Память».
                 </p>
               </Group>
               <Group title="Знакомство">
                 <Row
                   label="Настройка профиля и голоса"
-                  hint="Имя, обращение, цели, ритм дня и проверка микрофона · в одном коротком окне."
+                  hint="Имя, обращение, цели, ритм дня и проверка микрофона — в одном коротком окне."
                 >
                   <button
                     type="button"
@@ -1676,21 +1677,6 @@ export default function SettingsApp({
 
           {section === "voice" && (
             <>
-              <Group title="Что используется">
-                <Row label="Режим работы" hint={mode ? MODE_HINTS[mode] : "Модель и голос настроены отдельно. Их можно объединить одним режимом."}>
-                  <button type="button" className="btn" onClick={() => setSection("model")}>Сменить режим</button>
-                </Row>
-                <Row
-                  label="Распознавание"
-                  hint={liveSpeech ? "Разговор идёт через Google. Для отклика на имя нужны локальные модели." : "Для разговора нужны GigaAM и Silero VAD, даже если подключено облако."}
-                >
-                  <span>{liveSpeech ? (view.hasGeminiKey ? "Gemini Live: ключ сохранён" : "Gemini Live: нет ключа") : offlineSpeech || !draft.voice.cloudStt ? "На компьютере" : "На компьютере + Jarvis Cloud"}</span>
-                </Row>
-                <Row label="Голосовые модели" hint="GigaAM и Silero VAD нужны, чтобы слышать вас. Supertonic отвечает голосом без сети.">
-                  <span>{offlineVoiceAssets.length === 0 ? "Статус недоступен" : offlineVoiceReady ? "Пакет скачан" : "Пакет скачан не полностью"}</span>
-                </Row>
-                <p className="note">Изменения применяются после «Сохранить». При смене режима, устройств или параметров Gemini Live текущий разговор перезапускается.</p>
-              </Group>
               <section className="tts-studio-card" aria-label="Голос">
                 <div className="tts-studio-head">
                   <div className="tts-studio-title-wrap">
@@ -1843,6 +1829,22 @@ export default function SettingsApp({
                 </div>
               </section>
 
+              <Group title="Что используется">
+                <Row label="Режим работы" hint={mode ? MODE_HINTS[mode] : "Модель и голос настроены отдельно. Их можно объединить одним режимом."}>
+                  <button type="button" className="btn" onClick={() => setSection("model")}>Сменить режим</button>
+                </Row>
+                <Row
+                  label="Распознавание"
+                  hint={liveSpeech ? "Разговор идёт через Google. Для отклика на имя нужны локальные модели." : "Для разговора нужны GigaAM и Silero VAD, даже если подключено облако."}
+                >
+                  <span>{liveSpeech ? (view.hasGeminiKey ? "Gemini Live: ключ сохранён" : "Gemini Live: нет ключа") : offlineSpeech || !draft.voice.cloudStt ? "На компьютере" : "На компьютере + Jarvis Cloud"}</span>
+                </Row>
+                <Row label="Голосовые модели" hint="GigaAM и Silero VAD нужны, чтобы слышать вас. Supertonic отвечает голосом без сети.">
+                  <span>{offlineVoiceAssets.length === 0 ? "Статус недоступен" : offlineVoiceReady ? "Пакет скачан" : "Пакет скачан не полностью"}</span>
+                </Row>
+                <p className="note">Изменения применяются после «Сохранить». При смене режима, устройств или параметров Gemini Live текущий разговор перезапускается.</p>
+              </Group>
+
               <Group title="Речь">
                 <Row
                   label="Озвучивать ответы в чате"
@@ -1968,7 +1970,7 @@ export default function SettingsApp({
                 )}
                 <Row
                   label="Обвести курсором, пока говорю"
-                  hint="Пока задаёте вопрос голосом, обведите нужный участок экрана кругом · он автоматически прикрепится к запросу."
+                  hint="Пока задаёте вопрос голосом, обведите нужный участок экрана кругом — он автоматически прикрепится к запросу."
                 >
                   <Switch
                     label="Обвести курсором, пока говорю"
@@ -2319,7 +2321,7 @@ export default function SettingsApp({
                     updates.error ??
                     (updates.progress
                       ? updates.progress.total
-                        ? `Скачиваю · ${Math.round((updates.progress.downloaded / updates.progress.total) * 100)}%`
+                        ? `Скачиваю — ${Math.round((updates.progress.downloaded / updates.progress.total) * 100)}%`
                         : "Скачиваю…"
                       : updates.status?.available
                         ? "Скачается, проверится подписью и установится, затем Джарвис перезапустится."
@@ -2444,7 +2446,7 @@ export default function SettingsApp({
               <Group title="История буфера обмена">
                 <Row
                   label="Запоминать, что копируется"
-                  hint="Текст, картинки и списки файлов · только на этом компьютере, в той же базе. Если выключить, буфер вообще не читается."
+                  hint="Текст, картинки и списки файлов — только на этом компьютере, в той же базе. Если выключить, буфер вообще не читается."
                 >
                   <Switch
                     label="Запоминать, что копируется"
@@ -2454,7 +2456,7 @@ export default function SettingsApp({
                 </Row>
                 <Row
                   label="Не запоминать похожее на пароль"
-                  hint="Ключи API, токены, закрытые ключи и номера банковских карт пропускаются. Менеджеры паролей и так помечают свои копии как приватные · их я не читаю."
+                  hint="Ключи API, токены, закрытые ключи и номера банковских карт пропускаются. Менеджеры паролей и так помечают свои копии как приватные — их я не читаю."
                 >
                   <Switch
                     label="Не запоминать похожее на пароль"
@@ -2492,7 +2494,7 @@ export default function SettingsApp({
                     }
                   />
                 </Row>
-                <Row label="Сколько дней хранить" hint="0 · пока не вытеснят новые.">
+                <Row label="Сколько дней хранить" hint="0 — пока не вытеснят новые.">
                   <ClampedNumberInput
                     className="narrow"
                     min={0}
@@ -2544,7 +2546,7 @@ export default function SettingsApp({
             <>
               <Group title="Что я помню">
                 {memories.length === 0 ? (
-                  <p className="empty">Пока ничего. {vy ? "Скажите" : "Скажи"} «запомни, что…» · или просто {vy ? "расскажите" : "расскажи"} о себе.</p>
+                  <p className="empty">Пока ничего. {vy ? "Скажите" : "Скажи"} «запомни, что…» — или просто {vy ? "расскажите" : "расскажи"} о себе.</p>
                 ) : (
                   <ul className="memories">
                     {memories.map((m) => (

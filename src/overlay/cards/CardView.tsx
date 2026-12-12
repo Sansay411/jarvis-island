@@ -228,7 +228,7 @@ function QuizView({ block }: { block: QuizBlock }) {
           transition={reduced ? { duration: 0 } : { duration: 0.18, ease: EASE_OUT }}
         >
           <div className="jcard-quiz-verdict">
-            {isRight ? "Верно" : `Верный вариант: ${QUIZ_LETTERS[block.correct] ?? block.correct + 1}`}
+            {isRight ? "Верно" : `Не совсем — верный вариант: ${QUIZ_LETTERS[block.correct] ?? block.correct + 1}`}
           </div>
           {block.explanation && <div className="jcard-quiz-exp">{block.explanation}</div>}
         </motion.div>

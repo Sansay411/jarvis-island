@@ -46,7 +46,7 @@ export function MentorPanel({ now }: { now: Date }) {
       const current = await invoke<Record<string, unknown> & { mentor: Record<string, unknown> }>("settings_read");
       const settings = { ...current, mentor: { ...current.mentor, ifThen: ifThen.trim() } };
       await invoke("settings_save", { settings });
-      showToast("План запомнил: напомню, когда потянет");
+      showToast("План запомнил — напомню, когда потянет");
     } catch {
       showToast("Не удалось сохранить план");
     }
@@ -111,7 +111,7 @@ export function MentorPanel({ now }: { now: Date }) {
         </div>
         <p className="pl-m-note">
           {st.strict
-            ? `${st.strict}: TikTok и Shorts закрываются сразу.`
+            ? `${st.strict} — TikTok и Shorts закрываются сразу.`
             : st.earnedSec > 0
               ? `Заработано сегодня +${minutesRu(Math.round(st.earnedSec / 60))}: польза открывает минуты.`
               : "Карточки, разминка и фокус добавляют минуты."}
@@ -171,7 +171,7 @@ export function MentorPanel({ now }: { now: Date }) {
           onBlur={() => ifThen.trim() !== st.ifThen && void saveIfThen()}
           onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
         />
-        <p className="pl-m-note">Укажите, что сделаете, если захотите открыть видео. Джарвис напомнит об этом.</p>
+        <p className="pl-m-note">Свой план «если — то» срабатывает в 2–3 раза чаще простого намерения. Джарвис покажет его в момент тяги.</p>
       </div>
 
       {(evening || review) && (
@@ -190,8 +190,8 @@ export function MentorPanel({ now }: { now: Date }) {
           {review ? (
             <>
               <textarea className="pl-field pl-notes" rows={2} placeholder="Что получилось сегодня?" value={r.wentWell} onChange={(e) => setR({ ...r, wentWell: e.target.value })} />
-              <textarea className="pl-field pl-notes" rows={2} placeholder="Что я узнал? (своими словами: так запоминается)" value={r.learned} onChange={(e) => setR({ ...r, learned: e.target.value })} />
-              <input className="pl-field" placeholder="Главное на завтра: одно дело" value={r.tomorrow} onChange={(e) => setR({ ...r, tomorrow: e.target.value })} />
+              <textarea className="pl-field pl-notes" rows={2} placeholder="Что я узнал? (своими словами — так запоминается)" value={r.learned} onChange={(e) => setR({ ...r, learned: e.target.value })} />
+              <input className="pl-field" placeholder="Главное на завтра — одно дело" value={r.tomorrow} onChange={(e) => setR({ ...r, tomorrow: e.target.value })} />
               <button
                 type="button"
                 className="pl-m-btn"
@@ -199,14 +199,14 @@ export function MentorPanel({ now }: { now: Date }) {
                   const reward = await mentorIpc.review(r.wentWell, r.learned, r.tomorrow);
                   setReview(false);
                   setR({ wentWell: "", learned: "", tomorrow: "" });
-                  showToast(`Итог записан: +${reward.xp} XP${r.tomorrow.trim() ? ", главное на завтра: в задачах" : ""}`);
+                  showToast(`Итог записан: +${reward.xp} XP${r.tomorrow.trim() ? ", главное на завтра — в задачах" : ""}`);
                 }}
               >
                 Сохранить итог
               </button>
             </>
           ) : (
-            <p className="pl-m-note">Три вопроса об итогах дня.</p>
+            <p className="pl-m-note">Три вопроса на две минуты. Вспомнить выученное — лучший способ его не забыть.</p>
           )}
         </div>
       )}

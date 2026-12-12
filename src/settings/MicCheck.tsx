@@ -46,7 +46,7 @@ const DEMO_RESULT: MicTestResult = {
   transcript: "Джарвис, какая сегодня погода?",
   wakeDetected: true,
   sttAvailable: true,
-  advice: "Микрофон тихий · включил усиление +21 дБ.",
+  advice: "Микрофон тихий — включил усиление +21 дБ.",
   severity: "ok",
 };
 
@@ -196,7 +196,7 @@ export function MicCheck({ value, onChange }: { value: MicSettings; onChange: (p
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             style={{ overflow: "hidden" }}
           >
-            <Row label="Усиление" hint="От −6 до +30 дБ. Тихому микрофону нужно больше, громкому · меньше.">
+            <Row label="Усиление" hint="От −6 до +30 дБ. Тихому микрофону нужно больше, громкому — меньше.">
               <div className="inline">
                 <input
                   className="slider"
@@ -216,7 +216,7 @@ export function MicCheck({ value, onChange }: { value: MicSettings; onChange: (p
       </AnimatePresence>
       <Row
         label="Шумоподавление"
-        hint="Обычное убирает гул и шипение, но оставляет распознаванию немного живого звука. Сильное · для шумной комнаты."
+        hint="Обычное убирает гул и шипение, но оставляет распознаванию немного живого звука. Сильное — для шумной комнаты."
       >
         <Segmented
           label="Шумоподавление"

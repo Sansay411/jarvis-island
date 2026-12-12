@@ -25,6 +25,13 @@ export const deckVariants: Variants = {
   exit: (dir: number) => ({ x: -18 * dir, opacity: 0 }),
 };
 
+/** Reduced-motion variant: a plain cross-fade. */
+export const deckFadeVariants: Variants = {
+  enter: { opacity: 0 },
+  center: { opacity: 1 },
+  exit: { opacity: 0 },
+};
+
 /** `Bartender Materials` → `Barten…aterials`; the extension always survives. */
 export function middleTruncate(name: string, max: number): string {
   const chars = Array.from(name);

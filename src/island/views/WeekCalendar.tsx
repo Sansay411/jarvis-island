@@ -55,7 +55,7 @@ function EventRow({ row, now }: { row: Extract<AgendaRow, { kind: "event" }>; no
       <button
         type="button"
         className="agenda-title"
-        title={`${e.title}${e.location ? ` · ${e.location}` : ""}: открыть в планировщике`}
+        title={`${e.title}${e.location ? ` · ${e.location}` : ""} — открыть в планировщике`}
         onClick={() => isTauri() && void invoke("planner_open", { date: e.start.slice(0, 10) })}
       >
         {e.title}

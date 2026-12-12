@@ -13,7 +13,6 @@ import type { Emote } from "../store/emote";
 import { TitleBar } from "../settings/TitleBar";
 import type { Settings } from "../settings/SettingsApp";
 import { Icon } from "../ui/Icon";
-import { duration, easeOut, instant } from "../styles/motion";
 import {
   GOAL_OPTIONS,
   OCCUPATION_OPTIONS,
@@ -323,7 +322,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
         if (!alive) return;
         const { state, error: err } = e.payload;
         if (state === "connecting") setMicStatus("Подключаю микрофон…");
-        else if (state === "listening") setMicStatus("Слушаю: скажите фразу");
+        else if (state === "listening") setMicStatus("Слушаю — скажите фразу");
         else if (state === "hearing") setMicStatus("Слышу вас…");
         else if (state === "thinking" || state === "speaking") setMicStatus("Распознано");
         else if (state === "error") {
@@ -378,7 +377,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
     setMicTesting(true);
 
     if (!hasTauri() || qaMode) {
-      setMicStatus("Слушаю: скажите фразу");
+      setMicStatus("Слушаю — скажите фразу");
       let t = 0;
       const iv = window.setInterval(() => {
         t += 1;
@@ -398,7 +397,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
     if (!baseSettings.voice.enabled) {
       const ok = await startBrowserMeter();
       setMicStatus(ok ? "Микрофон работает" : null);
-      setMicHint("Голосовой режим сейчас выключен: включить его можно в Настройках → Голос.");
+      setMicHint("Голосовой режим сейчас выключен — включить его можно в Настройках → Голос.");
       if (!ok) setMicTesting(false);
       return;
     }
@@ -606,17 +605,14 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
             initial="enter"
             animate="center"
             exit="exit"
-            transition={reduced ? instant : { duration: duration.panel, ease: easeOut }}
+            transition={{ duration: reduced ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
             className={`w-step w-step-${step}`}
           >
-            <div className="instrument-label w-stage-label">
-              {step < TOTAL_STEPS ? `Настройка / ${String(step + 1).padStart(2, "0")}` : "Настройка завершена"}
-            </div>
             {step === 0 && (
               <div className="w-hero">
                 <h1>Привет, я Джарвис</h1>
                 <p className="w-lead">
-                  Настройте обращение, цели и голос. Эти параметры можно изменить позже.
+                  Живу в острове наверху экрана и помогаю с делами, планами и голосом. Давай познакомимся за минуту, чтобы я сразу говорил как надо.
                 </p>
                 <div className="w-pillars" aria-hidden="true">
                   <div className="w-pillar">
@@ -639,7 +635,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
               <div className="w-form">
                 <div className="w-title-block">
                   <h1>{vy ? "Как к вам обращаться?" : "Как к тебе обращаться?"}</h1>
-                  <p className="w-sub">Буду иногда называть по имени: без навязчивости.</p>
+                  <p className="w-sub">Буду иногда называть по имени — без навязчивости.</p>
                 </div>
 
                 <div className="w-field-row">
@@ -760,7 +756,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
               <div className="w-form">
                 <div className="w-title-block">
                   <h1>Что сейчас важнее всего?</h1>
-                  <p className="w-sub">Можно выбрать несколько: подстрою советы и треки наставника.</p>
+                  <p className="w-sub">Можно выбрать несколько — подстрою советы и треки наставника.</p>
                 </div>
 
                 <div className="w-chips w-chips-multi" role="group" aria-label="Цели и интересы">
@@ -813,7 +809,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
                           pulseHappy();
                         }}
                       />
-                      <span className="w-dash" aria-hidden="true">:</span>
+                      <span className="w-dash">—</span>
                       <input
                         type="time"
                         className="w-time"
@@ -840,7 +836,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
                         value={answers.wakeTime}
                         onChange={(e) => setAnswers((a) => ({ ...a, wakeTime: e.target.value }))}
                       />
-                      <span className="w-dash" aria-hidden="true">:</span>
+                      <span className="w-dash">—</span>
                       <input
                         type="time"
                         className="w-time"
@@ -967,7 +963,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
                     </span>
                     <div className="w-tip-body">
                       <strong>Настройки и память</strong>
-                      <span>Иконка в трее или шестерёнка на острове: там можно изменить всё</span>
+                      <span>Иконка в трее или шестерёнка на острове — там можно изменить всё</span>
                     </div>
                   </li>
                 </ul>
