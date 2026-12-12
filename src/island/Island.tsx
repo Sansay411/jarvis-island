@@ -2,7 +2,8 @@
 // Geometry is driven by springs; the native hit-tester receives the target
 // rect on every state change so the transparent canvas never blocks clicks.
 
-import { AnimatePresence, motion, useMotionValue, useReducedMotion, useSpring, useTransform } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion, useMotionValue, useSpring, useTransform } from "motion/react";
+import { duration, easeOut, instant, springs, useInterfaceReducedMotion } from "../styles/motion";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,7 +16,7 @@ import { useAgent, useAgentMood } from "../store/agent";
 import { usePrefs } from "../store/prefs";
 import { useHub } from "../store/hub";
 import { useTts } from "../store/tts";
-import { BROW_H, CANVAS_W, bottomRadius, dimsFor, notchLayout, notchPath, shapeRect, shoulderFor, type IslandMode, type NotchGeometry } from "./geometry";
+import { BROW_H, CANVAS_W, bottomRadius, dimsFor, notchLayout, notchPath, shapeRect, shellReady, shoulderFor, type IslandMode, type NotchGeometry } from "./geometry";
 import { Eyes, type EyeMood } from "./Eyes";
 import { skinCssVars } from "./skins/types";
 import { CompactView } from "./views/CompactView";
@@ -50,8 +51,6 @@ import { SecretPromptView } from "./views/SecretPromptView";
 import { useMcpPrompt } from "../store/mcpPrompt";
 import "./island.css";
 
-const SHAPE_SPRING = { stiffness: 500, damping: 36, mass: 0.6 };
-const REDUCED = { stiffness: 1000, damping: 100, mass: 1 };
 
 /** Measure real frame pacing for ~700 ms after a shape change and log it
  *  natively (Settings → Diagnostics reads the log). Costs nothing at rest. */
@@ -384,9 +383,8 @@ export function Island() {
   const artworkRgb = useSystem((s) => s.artworkRgb);
   const refreshControls = useSystem((s) => s.refreshControls);
   const agentMood = useAgentMood();
-  const prefersReducedMotion = useReducedMotion();
   const reduceMotion = usePrefs((p) => p.reduceMotion);
-  const reduced = prefersReducedMotion || reduceMotion;
+  const reduced = useInterfaceReducedMotion(reduceMotion);
   const skin = usePrefs((p) => p.skin);
 
   const filesOpen = useFiles((s) => s.open);
@@ -417,34 +415,7 @@ export function Island() {
   const companionOut = useCompanionOut();
   const voiceState = useVoice((s) => s.state);
 
-  // Eyes follow live `outputLevel` whenever voice session OR standalone TTS is speaking.
-  const speaking = useRef(false);
-  speaking.current = voiceState === "speaking" || ttsSpeaking;
-  const fallbackPulse = useMotionValue(0);
-  useEffect(() => {
-    if (!ttsSpeaking || reduced) {
-      fallbackPulse.set(0);
-      return;
-    }
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = (now: number) => {
-      // Yield 100% to real PCM output amplitude if `voice:level` is active.
-      if (outputLevel.get() > 0.025) {
-        fallbackPulse.set(0);
-      } else {
-        const dt = (now - t0) / 1000;
-        fallbackPulse.set(0.32 + 0.24 * Math.sin(dt * 10.5) + 0.14 * Math.sin(dt * 4.3));
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [ttsSpeaking, reduced, fallbackPulse]);
-
-  const voiceLevel = useTransform(() =>
-    speaking.current ? Math.max(outputLevel.get(), fallbackPulse.get()) : inputLevel.get(),
-  );
+  const voiceLevel = voiceState === "speaking" || ttsSpeaking ? outputLevel : inputLevel;
 
   const timerFinale = useTimerFinale(timer?.dueAt ?? null);
   const clockRows = useClockRows();
@@ -576,15 +547,40 @@ export function Island() {
     confirm: confirmPending,
   });
 
-  const spring = reduced ? REDUCED : SHAPE_SPRING;
-  const w = useSpring(dims.w, spring);
-  const h = useSpring(dims.h, spring);
+  const w = useSpring(dims.w, springs.shell);
+  const h = useSpring(dims.h, springs.shell);
   useEffect(() => {
-    w.set(dims.w);
-    h.set(dims.h);
+    if (reduced) {
+      w.jump(dims.w);
+      h.jump(dims.h);
+    } else {
+      w.set(dims.w);
+      h.set(dims.h);
+    }
     void ipc.island.setShape(shapeRect(dims, interactiveSpanW));
     return sampleFrames(`${mode} ${dims.w}x${dims.h}`);
-  }, [dims, interactiveSpanW, mode, w, h]);
+  }, [dims, interactiveSpanW, mode, reduced, w, h]);
+
+  const [revealedMode, setRevealedMode] = useState<IslandMode | null>(null);
+  const reveal = reduced || mode === "compact" || revealedMode === mode;
+  const { w: targetW, h: targetH } = dims;
+  useEffect(() => {
+    const ready = () => shellReady(w.get(), h.get(), targetW, targetH);
+    if (reduced || mode === "compact" || ready()) {
+      setRevealedMode(mode);
+      return;
+    }
+    setRevealedMode((previous) => previous === mode ? previous : null);
+    const tryReveal = () => {
+      if (!ready()) return;
+      stop();
+      setRevealedMode(mode);
+    };
+    const offWidth = w.on("change", tryReveal);
+    const offHeight = h.on("change", tryReveal);
+    const stop = () => { offWidth(); offHeight(); };
+    return stop;
+  }, [mode, reduced, targetW, targetH, w, h]);
 
   useEffect(() => {
     if (mode === "peek") void refreshControls();
@@ -594,18 +590,6 @@ export function Island() {
   const d = useTransform(() => notchPath(w.get(), h.get(), r.get(), notch.hasNotch ? 0 : shoulderFor(h.get())));
   const svgW = useTransform(() => w.get() + (notch.hasNotch ? 0 : shoulderFor(h.get()) * 2));
   const svgLeft = useTransform(h, (hv) => notch.hasNotch ? 0 : -shoulderFor(hv));
-
-  // State-derived ambient bottom glow (zero generic gradients; strictly real state).
-  const ambientGlow = useMemo(() => {
-    // One source of light: JARVIS itself, a low amber line at the lower
-    // rim while it talks or works. The cover of what plays tints only the
-    // timeline — washing half the deck in it read as a smear (2026-11-21).
-    if (lip || mode === "compact") return "none";
-    if (ttsSpeaking || mode === "voice" || missionActive) {
-      return "radial-gradient(46% 14% at 50% 100%, rgba(var(--skin-rgb, 255, 178, 63), 0.16) 0%, rgba(var(--skin-rgb, 255, 178, 63), 0.04) 60%, transparent 100%)";
-    }
-    return "none";
-  }, [lip, mode, ttsSpeaking, missionActive]);
 
   // Gaze follows the pointer while it is over the island.
   const lookX = useSpring(0, { stiffness: 200, damping: 24 });
@@ -618,6 +602,7 @@ export function Island() {
   return (
     <div
       className={`stage${notch.hasNotch ? " has-notch" : ""}${visible ? "" : " is-hidden"}${withMedia && mediaPlaying ? " is-music" : ""}`}
+      data-motion={reduced ? "reduce" : undefined}
       data-skin={skin}
       style={{
         ...skinCssVars(skin),
@@ -626,6 +611,7 @@ export function Island() {
         ["--compact-height" as string]: `${dims.h}px`,
       }}
     >
+      <LayoutGroup id="island">
       <motion.div
         className="island"
         style={{ width: w, height: h }}
@@ -642,33 +628,21 @@ export function Island() {
         }}
       >
         <motion.svg className="island-shape" style={{ width: svgW, height: h, left: svgLeft }} aria-hidden="true">
-          <defs>
-            <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-              <stop offset="0.52" stopColor="#ffffff" stopOpacity="0.045" />
-              <stop offset="1" stopColor="#ffffff" stopOpacity="0.14" />
-            </linearGradient>
-            <radialGradient id="sheen" cx="0.5" cy="0" r="0.96">
-              <stop offset="0" stopColor="#111116" />
-              <stop offset="0.58" stopColor="#070709" />
-              <stop offset="1" stopColor="#040406" />
-            </radialGradient>
-          </defs>
-          <motion.path d={d} fill={notch.hasNotch ? "#000" : "url(#sheen)"} stroke={notch.hasNotch ? "none" : "url(#rim)"} strokeWidth={1} />
+          <motion.path d={d} fill="#000" />
         </motion.svg>
 
         <motion.div className="island-clip" style={{ top: mode === "compact" ? 0 : notch.top, borderBottomLeftRadius: r, borderBottomRightRadius: r }}>
-          <div className="island-ambient" style={{ background: ambientGlow }} aria-hidden="true" />
-
           <AnimatePresence initial={false} mode="popLayout">
             {mode !== "workspace" && (
               <motion.div
                 key={mode}
                 className="island-content"
                 style={{ width: dims.w, height: dims.h - (mode === "compact" ? 0 : notch.top) }}
-                initial={{ opacity: 0, scale: 0.99 }}
-                animate={{ opacity: 1, scale: 1, transition: { duration: reduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] } }}
-                exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.07 } }}
+                inert={!reveal}
+                initial={reduced ? false : { opacity: 0, scale: mode === "compact" ? 1 : 0.975 }}
+                animate={{ opacity: reveal ? 1 : 0, scale: reveal ? 1 : 0.975 }}
+                transition={reduced ? instant : { duration: duration.enter, ease: easeOut }}
+                exit={{ opacity: 0, transition: { duration: reduced ? 0 : duration.exit } }}
               >
                 {mode === "compact" && <CompactView />}
                 {mode === "peek" && <PeekView />}
@@ -677,7 +651,7 @@ export function Island() {
                 {mode === "files" && <FilesView />}
                 {mode === "notice" && <NoticeView />}
                 {mode === "weather" && <WeatherView />}
-                {mode === "clips" && <ClipsView />}
+                {mode === "clips" && <ClipsView interactive={reveal} />}
                 {mode === "hello" &&
                   (helloCard ? (
                     <HeadsetHello />
@@ -695,7 +669,7 @@ export function Island() {
                   ) : null)}
                 {mode === "event" && <EventCard />}
                 {mode === "moment" && <MomentCard />}
-                {mode === "secret" && <SecretPromptView />}
+                {mode === "secret" && <SecretPromptView interactive={reveal} />}
               </motion.div>
             )}
           </AnimatePresence>
@@ -710,18 +684,25 @@ export function Island() {
                 pointerEvents: mode === "workspace" ? "auto" : "none",
               }}
               aria-hidden={mode !== "workspace"}
-              inert={mode !== "workspace"}
+              inert={mode !== "workspace" || !reveal}
               initial={false}
-              animate={{ opacity: mode === "workspace" ? 1 : 0 }}
-              transition={{ duration: reduced ? 0 : 0.12 }}
+              animate={{ opacity: mode === "workspace" && reveal ? 1 : 0, scale: (mode === "workspace" && reveal) || reduced ? 1 : 0.975 }}
+              transition={reduced ? instant : {
+                duration: mode === "workspace" ? duration.enter : duration.exit,
+                ease: easeOut,
+              }}
             >
-              <WorkspaceView visible={mode === "workspace"} />
+              <WorkspaceView visible={mode === "workspace" && reveal} />
             </motion.div>
           )}
         </motion.div>
 
-        <div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}`} style={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}>
-          <Eyes
+        <motion.div className={`island-eyes${companionOut && !lip ? " is-hidden" : ""}${mode === "peek" && peekDeck === "nook" ? " is-monochrome" : ""}`}
+          initial={false}
+          animate={{ height: lip || (mode === "compact" && notch.compactHeight) ? dims.h : BROW_H }}
+          transition={reduced ? instant : springs.shell}
+        >
+          {visible && !(companionOut && !lip) && !notch.hasNotch && <Eyes
             mood={mode === "voice" ? voiceMood(voiceState, agentMood) : moodFor(mode, agentMood, hovered, ttsSpeaking)}
             level={voiceLevel}
             lookX={mode === "compact" ? zero : lookX}
@@ -735,9 +716,10 @@ export function Island() {
             alarm={mode === "notice"}
             activity={activity}
             onBoop={lip ? undefined : () => emote("boop")}
-          />
-        </div>
+          />}
+        </motion.div>
       </motion.div>
+      </LayoutGroup>
     </div>
   );
 }

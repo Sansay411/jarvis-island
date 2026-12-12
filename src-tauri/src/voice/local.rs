@@ -24,11 +24,23 @@ use super::intent::{self, is_stop, Intent};
 use super::phrases::PhraseSplitter;
 use super::models;
 use super::stt::{self, Recognizer, Transcript};
+use super::tts::CachedSpeaker;
 use super::vad::{Vad, VadEvent};
 use super::{Ctl, LevelEvent, TranscriptEvent, VoiceManager, VoiceState, EVT_LEVEL, EVT_TRANSCRIPT};
 use crate::agent::{Agent, Heard};
 use crate::error::{AppError, AppResult};
 use crate::store::settings::VoiceSettings;
+
+fn session_speaker(result: AppResult<Arc<CachedSpeaker>>) -> AppResult<Option<Arc<CachedSpeaker>>> {
+    match result {
+        Ok(speaker) => Ok(Some(speaker)),
+        Err(AppError::Unsupported(message)) => {
+            tracing::warn!("starting without speech synthesis: {message}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
 
 /// The loaded recognizer, kept between sessions and freed when idle.
 #[derive(Default)]
@@ -770,7 +782,7 @@ impl VoiceManager {
         let store = &self.app.state::<crate::state::AppState>().store;
         let mut settings = store.settings();
         let mut cfg = cfg;
-        if crate::store::settings::is_compact_offline_model(&settings.provider.model) {
+        if settings.local_speech_only() {
             cfg.cloud_stt = false;
             cfg.tts_voice = super::tts::voice_for_model(&cfg.tts_voice, true);
         }
@@ -788,10 +800,10 @@ impl VoiceManager {
             if dormant { crate::platform::in_background(|| engine.ensure(&p)) } else { engine.ensure(&p) }
         });
 
-        let (voice, rate) = (cfg.tts_voice.clone(), cfg.tts_rate);
+        let (voice, rate) = (super::tts::voice_for_model(&cfg.tts_voice, settings.local_speech_only()), cfg.tts_rate);
         let speech=self.speech.clone();
         let speaker = tokio::task::spawn_blocking(move || {
-            if dormant { crate::platform::in_background(|| speech.get(&voice,rate)) } else { speech.get(&voice,rate) }
+            session_speaker(if dormant { crate::platform::in_background(|| speech.get(&voice,rate)) } else { speech.get(&voice,rate) })
         })
         .await
         .map_err(|e| AppError::internal(e.to_string()))??;
@@ -819,20 +831,22 @@ impl VoiceManager {
         }
         let initial = if dormant { VoiceState::Dormant } else { VoiceState::Listening };
         self.set_state(initial, None, Some((&audio.input_device, &audio.output_device)));
-        tracing::info!(voice = %speaker.speaker.name(), dormant, "local voice session started");
+        tracing::info!(voice = ?speaker.as_ref().map(|sp| sp.speaker.name()), dormant, "local voice session started");
         let address_vy = store.settings().persona.address == "vy";
-        let ready_speaker=speaker.clone();
-        tokio::task::spawn_blocking(move || {
-            let _=ready_speaker.synthesize(&acknowledgement(address_vy));
-            let _=ready_speaker.synthesize(&answer_call("привет", address_vy));
-            for f in FILLERS { let _=ready_speaker.synthesize(f); }
-        });
+        if let Some(ready_speaker) = speaker.clone() {
+            tokio::task::spawn_blocking(move || {
+                let _=ready_speaker.synthesize(&acknowledgement(address_vy));
+                let _=ready_speaker.synthesize(&answer_call("привет", address_vy));
+                for f in FILLERS { let _=ready_speaker.synthesize(f); }
+            });
+        }
 
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Ev>();
         // Phrases are synthesised one at a time, in order.
         let (synth_tx, mut synth_rx) = mpsc::unbounded_channel::<(u64, String)>();
         let synth_generation=Arc::new(std::sync::atomic::AtomicU64::new(0));
         let live_speaker = Arc::new(parking_lot::Mutex::new(speaker));
+        let speaker_revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
         {
             let ev_tx = ev_tx.clone();
             let live_speaker = live_speaker.clone();
@@ -840,7 +854,10 @@ impl VoiceManager {
             tauri::async_runtime::spawn(async move {
                 while let Some((gen, phrase)) = synth_rx.recv().await {
                     if gen!=generation.load(std::sync::atomic::Ordering::Acquire) { continue; }
-                    let sp = live_speaker.lock().clone();
+                    let Some(sp) = live_speaker.lock().clone() else {
+                        let _ = ev_tx.send(Ev::Audio(gen, Ok(Vec::new())));
+                        continue;
+                    };
                     let (chunks, live) = (ev_tx.clone(), generation.clone());
                     let pcm = tokio::task::spawn_blocking(move || {
                         // Streaming voices start playing before the phrase is
@@ -918,6 +935,7 @@ impl VoiceManager {
             pl.start_turn(seed, Heard::Addressed);
         }
         let mut level_tick = tokio::time::interval(Duration::from_millis(33));
+        let mut dormant_ticks: u8 = 0;
         let mut last_mic=Instant::now();
         let mut stale_seen=0;
         let mut utt_levels = UttLevels::default();
@@ -1484,10 +1502,11 @@ impl VoiceManager {
                     Ev::Audio(gen, res) if gen == pl.speech_gen => {
                         pl.queued_phrases = pl.queued_phrases.saturating_sub(1);
                         match res {
-                            Ok(pcm) => {
+                            Ok(pcm) if !pcm.is_empty() => {
                                 pl.audio.play_pcm16(&pcm);
                                 pl.playback_pending = true;
                             }
+                            Ok(_) => {}
                             Err(e) => tracing::warn!("speech synthesis failed: {e}"),
                         }
                         pl.refresh_state(&vad);
@@ -1523,13 +1542,17 @@ impl VoiceManager {
                             pl.address_vy = s.persona.address == "vy";
                             let speech = self.speech.clone();
                             let live_sp = live_speaker.clone();
-                            let compact_offline = crate::store::settings::is_compact_offline_model(&s.provider.model);
-                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback && !compact_offline;
-                            let v_id = super::tts::voice_for_model(&s.voice.tts_voice, compact_offline);
+                            pl.cloud_stt = s.voice.cloud_stt && !pl.gemini_fallback && !s.local_speech_only();
+                            let v_id = super::tts::voice_for_model(&s.voice.tts_voice, s.local_speech_only());
                             let v_rate = s.voice.tts_rate;
+                            let revision = speaker_revision.clone();
+                            let requested = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                             tokio::task::spawn_blocking(move || {
-                                if let Ok(sp) = speech.get(&v_id, v_rate) {
-                                    *live_sp.lock() = sp;
+                                if let Ok(sp) = session_speaker(speech.get(&v_id, v_rate)) {
+                                    let mut current = live_sp.lock();
+                                    if revision.load(std::sync::atomic::Ordering::SeqCst) == requested {
+                                        *current = sp;
+                                    }
                                 }
                             });
                             if !pl.wake_enabled && !pl.awake {
@@ -1540,6 +1563,16 @@ impl VoiceManager {
                     pl.refresh_state(&vad);
                 }
                 _ = level_tick.tick() => {
+                    // When completely dormant (not awake, no active turn/hold/playback),
+                    // skip 5 of 6 ticks (~200 ms cadence instead of 33 ms) to cut idle CPU wakeups.
+                    if !pl.awake && !pl.turn_active && pl.held.is_none() && !pl.playback_pending && !pl.sleep_after_reply && !pl.ending {
+                        dormant_ticks = dormant_ticks.wrapping_add(1);
+                        if dormant_ticks % 6 != 0 {
+                            continue;
+                        }
+                    } else {
+                        dormant_ticks = 0;
+                    }
                     // Held, and nothing is being said or recognised any more:
                     // the words (if any) did not interrupt - go on. A long
                     // stretch of sound (a film) cannot hold the reply forever.
@@ -1613,6 +1646,12 @@ impl VoiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_synthesis_does_not_prevent_microphone_startup() {
+        assert!(matches!(session_speaker(Err(AppError::unsupported("platform TTS unavailable"))), Ok(None)));
+        assert!(matches!(session_speaker(Err(AppError::internal("speaker load failed"))), Err(AppError::Internal(_))));
+    }
 
     #[test]
     fn background_speech_cannot_interrupt_but_stop_name_and_continuation_can() {

@@ -167,10 +167,14 @@ export const useAgent = create<AgentStore>((set, get) => ({
     const turnId = crypto.randomUUID();
     sentTurnIds.add(turnId);
     if (area) useArea.setState({ pending: null });
-    set((s) => ({ items: [...s.items, { kind: "user", id: optimisticId, text, attachments, area }] }));
+    set((s) => ({
+      activeTurn: turnId,
+      phase: "thinking",
+      items: [...s.items, { kind: "user", id: optimisticId, text, attachments, area }],
+    }));
     try {
       const res = await invoke<SendResult>("agent_send", { text, attachments, turnId });
-      if (res && sentTurnIds.has(turnId) && !finishedTurns.includes(res.turnId)) {
+      if (res && get().activeTurn === turnId && sentTurnIds.has(turnId) && !finishedTurns.includes(res.turnId)) {
         set({ activeTurn: res.turnId, phase: "thinking" });
       }
     } catch (e) {
@@ -179,6 +183,7 @@ export const useAgent = create<AgentStore>((set, get) => ({
         useArea.setState({ pending: area });
       }
       set((s) => ({
+        ...(s.activeTurn === turnId ? { activeTurn: null, phase: null, waitUntil: null } : {}),
         items: [
           ...s.items.filter((it) => it.id !== optimisticId),
           { kind: "notice", id: uid(), tone: "error", text: errorMessage(e) },
@@ -396,9 +401,7 @@ export function applyAgentEvent(ev: AgentEvent) {
         .join("\n\n");
 
       set((s) => ({
-        activeTurn: null,
-        phase: null,
-        waitUntil: null,
+        ...(s.activeTurn === ev.turnId ? { activeTurn: null, phase: null, waitUntil: null } : {}),
         flash,
         planSteps:
           s.planTurnId === ev.turnId && status === "completed"

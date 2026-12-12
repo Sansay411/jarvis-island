@@ -313,6 +313,9 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
     if let Some(reply) = local_time_or_date(s, chrono::Local::now().naive_local()) {
         return Some(Fast::Reply(reply));
     }
+    if let Some(reply) = quick_math(s) {
+        return Some(Fast::Reply(reply));
+    }
     if let Some(emote) = small_talk(s) {
         return Some(Fast::SmallTalk(emote));
     }
@@ -328,10 +331,10 @@ fn command_with(text: &str, has_player: bool) -> Option<Fast> {
 fn local_time_or_date(s: &str, now: chrono::NaiveDateTime) -> Option<String> {
     use chrono::{Datelike, Timelike};
     match s {
-        "сколько времени" | "который час" | "сколько сейчас времени" | "текущее время" => {
+        "сколько времени" | "который час" | "сколько сейчас времени" | "текущее время" | "сколько время" | "время" => {
             Some(format!("Сейчас {:02}:{:02}.", now.hour(), now.minute()))
         }
-        "какое сегодня число" | "какая сегодня дата" | "какой сегодня день" | "какой сегодня день недели" => {
+        "какое сегодня число" | "какая сегодня дата" | "какой сегодня день" | "какой сегодня день недели" | "какой день недели" | "сегодняшняя дата" => {
             const DAYS: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
             const MONTHS: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
             let wd = DAYS[now.weekday().num_days_from_monday() as usize];
@@ -340,6 +343,258 @@ fn local_time_or_date(s: &str, now: chrono::NaiveDateTime) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Zero-token deterministic arithmetic for simple two-operand expressions
+/// («сколько будет 15 * 24», «15 процентов от 2400», «128 + 256»).
+fn quick_math(s: &str) -> Option<String> {
+    let mut expr = s.trim().trim_end_matches(['?', '.', '!']).trim();
+    for prefix in ["сколько будет ", "посчитай ", "вычисли ", "сколько "] {
+        if let Some(rest) = expr.strip_prefix(prefix) {
+            expr = rest.trim();
+            break;
+        }
+    }
+    // Percentage: "15 процентов от 2400" / "15% от 2400"
+    if let Some((left, right)) = expr.split_once(" от ") {
+        let p_str = ["процентов", "процента", "процент", "%"]
+            .iter()
+            .find_map(|suffix| left.trim().strip_suffix(suffix))?
+            .trim()
+            .replace(',', ".");
+        let n_str = right.trim().replace(',', ".");
+        if let Some(result) = decimal_result(&p_str, &n_str, '%') {
+            return Some(result);
+        }
+        if let (Ok(p), Ok(n)) = (p_str.parse::<f64>(), n_str.parse::<f64>()) {
+            let product = p * n;
+            let result = if product.is_infinite() { p / 100.0 * n } else { product / 100.0 };
+            if result.is_finite() {
+                return Some(format_num(result));
+            }
+        }
+    }
+    // Binary op: +, -, *, /, x, ×, ÷, or Russian words
+    let normalized = expr
+        .replace(" умножить на ", " * ")
+        .replace(" разделить на ", " / ")
+        .replace(" поделить на ", " / ")
+        .replace(" плюс ", " + ")
+        .replace(" минус ", " - ")
+        .replace('×', "*")
+        .replace('÷', "/");
+    for (op, sym) in [('+', "+"), ('-', "-"), ('*', "*"), ('/', "/")] {
+        let parts: Vec<&str> = normalized.split(sym).collect();
+        if parts.len() == 2 {
+            let a_str = parts[0].trim().replace(',', ".");
+            let b_str = parts[1].trim().replace(',', ".");
+            if let Some(result) = decimal_result(&a_str, &b_str, op) {
+                return Some(result);
+            }
+            if let (Ok(a), Ok(b)) = (a_str.parse::<f64>(), b_str.parse::<f64>()) {
+                if !a.is_finite() || !b.is_finite() {
+                    return None;
+                }
+                let res = match op {
+                    '+' => a + b,
+                    '-' => a - b,
+                    '*' => a * b,
+                    '/' if b.abs() > f64::EPSILON => a / b,
+                    _ => return None,
+                };
+                if res.is_finite() {
+                    return Some(format_num(res));
+                }
+            }
+        }
+    }
+    None
+}
+
+struct Decimal {
+    units: i128,
+    scale: u32,
+}
+
+impl Decimal {
+    fn parse(text: &str) -> Option<Self> {
+        let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+            None => (text, 0),
+        };
+        let unsigned = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        if unsigned == "." || unsigned.is_empty()
+            || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let fraction = fraction.trim_end_matches('0');
+        let sign = if mantissa.starts_with('-') { "-" } else { "" };
+        let mut units: i128 = format!("{sign}0{whole}{fraction}").parse().ok()?;
+        if units == 0 {
+            return Some(Self { units, scale: 0 });
+        }
+        let scale = i32::try_from(fraction.len()).ok()?.checked_sub(exponent)?;
+        if scale < 0 {
+            units = units.checked_mul(10_i128.checked_pow(scale.unsigned_abs())?)?;
+        } else if scale > 324 {
+            return None;
+        }
+        Some(Self { units, scale: scale.max(0) as u32 })
+    }
+
+    fn at_scale(&self, scale: u32) -> Option<i128> {
+        if self.units == 0 {
+            return Some(0);
+        }
+        self.units.checked_mul(10_i128.checked_pow(scale - self.scale)?)
+    }
+}
+
+fn decimal_result(left: &str, right: &str, op: char) -> Option<String> {
+    let (a, b) = (Decimal::parse(left)?, Decimal::parse(right)?);
+    if op == '/' {
+        return terminating_quotient(a, b);
+    }
+    let (units, scale) = match op {
+        '+' | '-' => {
+            let scale = a.scale.max(b.scale);
+            let (a, b) = (a.at_scale(scale)?, b.at_scale(scale)?);
+            let units = if op == '+' { a.checked_add(b)? } else { a.checked_sub(b)? };
+            (units, scale)
+        }
+        '*' | '%' => (a.units.checked_mul(b.units)?, a.scale + b.scale + if op == '%' { 2 } else { 0 }),
+        _ => return None,
+    };
+    if units == 0 {
+        return Some("0".into());
+    }
+    Some(render_decimal(units.unsigned_abs().to_string(), scale as i32, units < 0))
+}
+
+fn terminating_quotient(a: Decimal, b: Decimal) -> Option<String> {
+    if b.units == 0 {
+        return None;
+    }
+    if a.units == 0 {
+        return Some("0".into());
+    }
+    let (numerator, denominator) = (a.units.unsigned_abs(), b.units.unsigned_abs());
+    let (mut gcd, mut remainder) = (numerator, denominator);
+    while remainder != 0 {
+        (gcd, remainder) = (remainder, gcd % remainder);
+    }
+    let mut denominator = denominator / gcd;
+    let twos = denominator.trailing_zeros();
+    denominator >>= twos;
+    let mut fives = 0;
+    while denominator % 5 == 0 {
+        denominator /= 5;
+        fives += 1;
+    }
+    if denominator != 1 {
+        return None;
+    }
+    let places = twos.max(fives);
+    let units = (numerator / gcd)
+        .checked_mul(2_u128.checked_pow(places - twos)?)?
+        .checked_mul(5_u128.checked_pow(places - fives)?)?;
+    let scale = places as i32 + a.scale as i32 - b.scale as i32;
+    Some(render_decimal(units.to_string(), scale, (a.units < 0) != (b.units < 0)))
+}
+
+fn format_num(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    let scientific = format!("{:.14e}", v.abs());
+    let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+    let exponent: i32 = exponent.parse().expect("scientific exponent");
+    render_decimal(mantissa.replace('.', ""), 14 - exponent, v < 0.0)
+}
+
+fn render_decimal(mut digits: String, scale: i32, negative: bool) -> String {
+    if scale > 0 {
+        let scale = scale as usize;
+        if digits.len() > scale {
+            digits.insert(digits.len() - scale, '.');
+        } else {
+            digits = format!("0.{digits:0>scale$}");
+        }
+        digits.truncate(digits.trim_end_matches('0').trim_end_matches('.').len());
+    } else {
+        digits.extend(std::iter::repeat_n('0', scale.unsigned_abs() as usize));
+    }
+    if negative {
+        digits.insert(0, '-');
+    }
+    digits
+}
+
+fn needs_external_context(text: &str) -> bool {
+    let has_cue = |s: &str| {
+        [
+            "экран", "окн", "монитор", "диспле", "изображен", "картинк", "фотограф", "скрин",
+            "мою ", "моих ", "моего ", "моему ", "мы говорили",
+            "переведи это", "объясни это", "в этой строке", "в этом тексте",
+        ]
+        .iter()
+        .any(|cue| s.contains(cue))
+            || s.split(|c: char| !c.is_alphanumeric()).any(|word| word == "фото")
+    };
+    let quoted = [('«', '»'), ('"', '"'), ('“', '”'), ('„', '“')]
+        .into_iter()
+        .filter_map(|(open, close)| {
+            let (before, rest) = text.split_once(open)?;
+            let (literal, after) = rest.split_once(close)?;
+            literal.chars().any(char::is_alphanumeric).then_some((before, after))
+        })
+        .min_by_key(|(before, _)| before.len());
+    if let Some((before, literal)) = text.split_once(':') {
+        if (before.starts_with("переведи ") || before == "переведи")
+            && literal.chars().any(char::is_alphanumeric)
+            && quoted.is_none_or(|(prefix, _)| before.len() < prefix.len())
+        {
+            return has_cue(before);
+        }
+    }
+    if let Some((before, after)) = quoted {
+        return has_cue(before) || has_cue(after);
+    }
+    has_cue(text)
+}
+
+/// Conservative classifier for pure general-knowledge / explanation /
+/// translation questions that need no PC tools, personal memory, or live web.
+/// Routing these to a compact zero-tool prompt saves ~90% of input tokens.
+pub fn is_pure_knowledge_question(text: &str) -> bool {
+    let s = text.trim().to_lowercase().replace('ё', "е");
+    if s.len() < 10 || s.len() > 260 {
+        return false;
+    }
+    const TOOL_OR_FRESH_CUES: &[&str] = &[
+        "файл", "папк", "вкладк", "браузер", "громк", "ярк", "музык", "трек",
+        "таймер", "напомн", "календар", "задач", "погод", "новост", "курс ", "сегодня", "сейчас",
+        "вчера", "завтра", "запомни", "удали", "открой", "закрой", "запусти", "найди", "поищи",
+        "покажи", "обведи", "нажми", "введи", "скопируй", "буфер", "свет", "ламп", "климат",
+        "температур", "комп", "процесс", "батаре", "диск", "терминал", "проект", "приложен",
+        "установ", "скачай", "отправ", "телеграм", "почт", "письм", "заметк", "http://", "https://", "www.",
+        ".ru", ".com", "2025", "2026", "последн", "актуальн", "свеж", "погугли", "в интернете",
+        "меня", "мой ", "моя ", "мое ", "мои ", "моем ", "моей ", "я просил", "я говорил",
+        "я спрашивал", "мы обсуждали", "помнишь", "позавчера", "ранее", "прошлый раз",
+        "выделен", "скопирован", "отсюда", "оттуда",
+    ];
+    if TOOL_OR_FRESH_CUES.iter().any(|w| s.contains(w)) || needs_external_context(&s) {
+        return false;
+    }
+    const KNOWLEDGE_STARTS: &[&str] = &[
+        "что такое ", "кто такой ", "кто такая ", "кто такие ", "объясни ", "расскажи про ",
+        "расскажи о ", "в чем разница между ", "чем отличается ", "как работает ", "как устроен",
+        "как сварить ", "как приготовить ", "переведи ", "переведи:", "почему ", "зачем ", "когда появился ",
+        "что значит ", "что означает ", "дай определение ",
+    ];
+    KNOWLEDGE_STARTS.iter().any(|p| s.starts_with(p))
 }
 
 /// The player action a whole utterance asks for, if that is all it asks
@@ -963,6 +1218,98 @@ fn percent(s: &str) -> Option<u8> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn quick_math_requires_an_explicit_percent_and_a_finite_result() {
+        assert!(matches!(command_with("Джарвис, сколько будет 15 процентов от 2400?", false),
+            Some(Fast::Reply(answer)) if answer == "360"));
+        assert!(matches!(command_with("Посчитай 15% от 2400", false),
+            Some(Fast::Reply(answer)) if answer == "360"));
+        for text in ["Джарвис, сколько будет 15 от 2400?", "Сколько будет 1e308% от 1e308?"] {
+            assert!(command_with(text, false).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn quick_math_formats_results_without_losing_small_fractions() {
+        for (expr, expected) in [
+            ("0.00001 + 0.00001", "0.00002"),
+            ("100000000000 + 0.0625", "100000000000.0625"),
+            ("0.000000000001 + 0.000000000001", "0.000000000002"),
+            ("0.0000000000001 + 0.0000000000001", "0.0000000000002"),
+            ("0.3 - 0.2", "0.1"),
+            ("0.1 + 0.2", "0.3"),
+            ("1000000000000000000 + 128", "1000000000000000128"),
+            ("15 * 24", "360"),
+            ("15 процентов от 2400", "360"),
+            ("2469135780246912 / 2", "1234567890123456"),
+            ("0.125 / 0.0025", "50"),
+            ("1 / -40", "-0.025"),
+            ("10 / 3", "3.33333333333333"),
+            ("0,1 + 0,2", "0.3"),
+            ("0.00001 / 2", "0.000005"),
+            ("1% от 0,001", "0.00001"),
+            ("0 - 0.00001", "-0.00001"),
+            ("0.5 + 0.5", "1"),
+            ("0.5 - 0.5", "0"),
+        ] {
+            assert!(matches!(command_with(expr, false), Some(Fast::Reply(reply)) if reply == expected), "{expr}");
+        }
+    }
+
+    #[test]
+    fn knowledge_route_excludes_personal_history_and_desktop_context() {
+        for text in [
+            "как меня зовут",
+            "что я просил вчера",
+            "объясни мой проект",
+            "объясни, как меня зовут",
+            "расскажи о том, что я говорил",
+            "объясни моё решение",
+            "Переведи выделенное на английский",
+            "Переведи надпись на мониторе",
+            "Объясни, что написано на дисплее",
+            "Переведи надпись в окне",
+            "Объясни текст на снимке экрана",
+            "Переведи текст на картинке",
+            "Объясни надпись на изображении",
+            "Переведи надпись на фотографии",
+            "Переведи текст на фото",
+            "переведи отсюда на английский",
+            "переведи скопированный текст на английский",
+            "объясни https://example.org",
+            "Переведи это на английский",
+            "Объясни мою ошибку",
+            "Что означает это слово в этой строке?",
+            "Расскажи о том, о чём мы говорили",
+            "",
+        ] {
+            assert!(!is_pure_knowledge_question(text), "{text}");
+        }
+        assert!(is_pure_knowledge_question("что такое квантовая запутанность"));
+        assert!(is_pure_knowledge_question("как работает HTTPS"));
+        assert!(is_pure_knowledge_question("переведи привет на английский"));
+    }
+
+    #[test]
+    fn inline_translation_ignores_desktop_cues_in_the_supplied_text_only() {
+        assert!(is_pure_knowledge_question("Переведи на английский: этот монитор сломан"));
+        assert!(is_pure_knowledge_question("Переведи: окно закрыто"));
+        assert!(is_pure_knowledge_question("Переведи на английский «картинка на экране»"));
+        assert!(!is_pure_knowledge_question("Переведи надпись на мониторе"));
+        assert!(!is_pure_knowledge_question("Переведи на мониторе: заголовок"));
+        assert!(!is_pure_knowledge_question("Переведи слово «выход» на экране"));
+        assert!(!is_pure_knowledge_question("Объясни: что написано на экране?"));
+    }
+
+    #[test]
+    fn inline_translation_ignores_context_references_in_the_supplied_text_only() {
+        assert!(is_pure_knowledge_question("Переведи „в этой строке опечатка“ на английский"));
+        assert!(is_pure_knowledge_question("Переведи на английский: в этом тексте опечатка"));
+        assert!(is_pure_knowledge_question("Переведи «исправь мою ошибку» на английский"));
+        assert!(!is_pure_knowledge_question("Переведи это"));
+        assert!(!is_pure_knowledge_question("Переведи слово «опечатка» в этой строке"));
+    }
 
     #[test]
     fn fast_volume_answer_speaks_verified_value_without_reading_hardware_name() {

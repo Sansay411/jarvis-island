@@ -141,8 +141,11 @@ export default function ResetApp() {
 
   const afterClose = Boolean(iv && iv.reason !== "voluntary");
   const finish = useCallback(
-    async (kind: string, track: string, title: string, minutes: number, score: number, xp: number, extraXp: number, note: string) => {
-      const reward = await mentorIpc.complete(kind, track, title, minutes, score, xp, afterClose);
+    async (kind: string, track: string, title: string, minutes: number, score: number, xp: number, extraXp: number, note: string, revealDelayMs = 0) => {
+      const saved = mentorIpc.complete(kind, track, title, minutes, score, xp, afterClose);
+      const reward = revealDelayMs
+        ? (await Promise.all([saved, new Promise<void>((resolve) => window.setTimeout(resolve, revealDelayMs))]))[0]
+        : await saved;
       setScreen({ id: "done", reward, extraXp, kind, note });
     },
     [afterClose],
@@ -292,7 +295,7 @@ export default function ResetApp() {
             ) : PUZZLES.includes(screen.game) ? (
               (() => {
                 const g = screen.game;
-                const done = (score: number, note: string) => void finish("game", GAME_TRACK[g], GAME_TITLE[g], 3, score, Math.min(90, Math.round(score / 3)), 0, note);
+                const done = (score: number, note: string) => void finish("game", GAME_TRACK[g], GAME_TITLE[g], 3, score, Math.min(90, Math.round(score / 3)), 0, note, g === "schulte" ? 900 : 0);
                 return g === "sudoku" ? <Sudoku onDone={done} /> : g === "schulte" ? <Schulte onDone={done} /> : <Memory onDone={done} />;
               })()
             ) : (

@@ -45,10 +45,8 @@ const FALLBACK_SETTINGS: Settings = {
   voice: {
     enabled: true,
     engine: "local",
-    sttModel: "gigaam-v4",
     ttsVoice: "edge:ru-RU-DmitryNeural",
     ttsRate: 1.1,
-    ttsPitch: 0,
     autoSpeakReplies: false,
     wakeWord: false,
     realtimeUrl: "",
@@ -561,7 +559,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
   };
 
   return (
-    <div className="welcome">
+    <div className="welcome" data-motion={reduced ? "reduce" : undefined}>
       <TitleBar allowMaximize={false} onClose={step === 6 ? handleFinish : handleLater} />
 
       <header className="w-head" data-tauri-drag-region>
@@ -607,7 +605,7 @@ export default function WelcomeApp({ initialStep = 0, qaMode = false, onQaSaved 
             initial="enter"
             animate="center"
             exit="exit"
-            transition={{ duration: reduced ? 0.01 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: reduced ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
             className={`w-step w-step-${step}`}
           >
             {step === 0 && (

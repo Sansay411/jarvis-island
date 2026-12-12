@@ -229,6 +229,7 @@ impl Store {
         }
         settings.appearance.normalize();
         settings.persona.normalize();
+        settings.apply_mode();
         settings
     }
 
@@ -567,6 +568,23 @@ mod tests {
         assert_eq!(cfg.voice.mic_gain_mode, "auto");
         assert_eq!(cfg.voice.mic_gain_db, 0.0);
         assert_eq!(cfg.voice.noise_suppression, "auto");
+    }
+
+    #[test]
+    fn settings_roundtrip_uses_explicit_mode_for_voice_and_keeps_legacy_config() {
+        let store = Store::in_memory().unwrap();
+        let raw = r#"{"provider":{"preset":"ollama","model":"qwen:7b"},"voice":{"engine":"gemini-live","cloudStt":true,"ttsVoice":"edge:ru-RU-DmitryNeural","ttsPitch":3,"sttModel":"old"}}"#;
+        store.kv_set("settings", raw).unwrap();
+        let mut config = store.settings();
+        assert_eq!(config.voice.engine, "gemini-live");
+        config.provider.mode = "local".into();
+        store.save_settings(&config).unwrap();
+        let saved = store.settings();
+        assert_eq!(saved.provider.model, "qwen:7b");
+        assert_eq!(saved.voice.engine, "local");
+        assert!(!saved.voice.cloud_stt);
+        assert_eq!(saved.voice.tts_voice, "local:auto");
+        assert!(saved.provider.fallbacks.is_empty());
     }
 
     #[test]

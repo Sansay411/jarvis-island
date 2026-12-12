@@ -10,6 +10,8 @@ pub mod events;
 mod loop_guard;
 pub(crate) mod prompt;
 pub(crate) mod fast;
+#[cfg(test)]
+mod bench;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,7 +30,7 @@ use crate::ai::{self, OpenAiCompatible};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::settings::Settings;
-use crate::tools::{compact_offline_spec, Registry, Risk, ToolCtx, ToolOutput, ToolVision, COMPACT_OFFLINE_TOOLS};
+use crate::tools::{compact_offline_spec, compact_online_spec, Registry, Risk, ToolCtx, ToolOutput, ToolVision, COMPACT_OFFLINE_TOOLS};
 use events::{AgentEvent, EVT_AGENT};
 
 /// Messages of history sent to the model (older ones stay in SQLite).
@@ -39,6 +41,25 @@ const HISTORY_BLOCK: usize = 8;
 /// failed first), so the model does not take them for done — it once told
 /// the user it had pressed Enter after a cancelled confirmation.
 const NOT_EXECUTED: &str = r#"{"ok":false,"code":"not_executed","error":"Не выполнено: задачу остановили до этого действия."}"#;
+
+#[derive(Default)]
+struct CallBatch {
+    results: Vec<(ToolCall, AppResult<ToolOutput>)>,
+    cancelled: bool,
+}
+
+impl CallBatch {
+    fn record(&mut self, wave: impl IntoIterator<Item = (ToolCall, AppResult<ToolOutput>)>, cancel: &CancellationToken) {
+        for (call, result) in wave {
+            if matches!(result, Err(AppError::Cancelled)) {
+                self.cancelled = true;
+            } else {
+                self.results.push((call, result));
+            }
+        }
+        self.cancelled |= cancel.is_cancelled();
+    }
+}
 
 /// Models occasionally name a valid tool even when that tool was not offered
 /// in this turn. Never execute those calls: compact/offline turns omit whole
@@ -366,6 +387,38 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{head}… [обрезано]")
 }
 
+fn external_tool_output(name: &str, out: ToolOutput) -> String {
+    const LIMIT: usize = 6000;
+    let ToolOutput { ok, summary, data, .. } = out;
+    let full = json!({ "ok": ok, "summary": summary, "data": data }).to_string();
+    if full.chars().count() <= LIMIT {
+        return full;
+    }
+    let mut truncated = json!({ "ok": ok, "summary": truncate_chars(&summary, 500), "data": null, "truncated": true });
+    if let Some(hits) = (name == "brain_search").then(|| data["hits"].as_array()).flatten() {
+        truncated["data"] = json!({ "hits": [] });
+        let mut remaining = LIMIT.saturating_sub(truncated.to_string().chars().count());
+        let mut kept = Vec::new();
+        for hit in hits {
+            let cost = hit.to_string().chars().count() + usize::from(!kept.is_empty());
+            if cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            kept.push(hit.clone());
+        }
+        truncated["data"]["hits"] = Value::Array(kept);
+    }
+    truncated.to_string()
+}
+
+fn parse_tool_arguments(raw: &str) -> AppResult<Value> {
+    match serde_json::from_str(raw) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        _ => Err(AppError::invalid("Аргументы инструмента должны быть объектом JSON")),
+    }
+}
+
 impl Agent {
     pub fn new(app: AppHandle, registry: Arc<Registry>) -> Arc<Self> {
         let store = &app.state::<AppState>().store;
@@ -590,8 +643,12 @@ impl Agent {
     /// Run a full agent turn for a task and wait for its verified final answer
     /// (used by the voice session for multi-step work).
     pub async fn delegate(self: &Arc<Self>, task: String) -> AppResult<String> {
+        self.delegate_cancellable(task, CancellationToken::new()).await
+    }
+
+    pub async fn delegate_cancellable(self: &Arc<Self>, task: String, cancel: CancellationToken) -> AppResult<String> {
         let (tx, rx) = oneshot::channel();
-        self.start_turn(task, Vec::new(), Some(tx), true, None, None, Heard::Addressed, true)?;
+        self.start_turn_with_settings(task, Vec::new(), Some(tx), true, None, None, Heard::Addressed, true, self.state().store.settings(), None, cancel)?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -606,7 +663,7 @@ impl Agent {
         if gemini_fallback {
             ai::use_auto_provider(&mut settings);
         }
-        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings, None)?;
+        self.start_turn_with_settings(text, Vec::new(), Some(tx), true, Some(deltas), None, heard, true, settings, None, CancellationToken::new())?;
         rx.await.map_err(|_| AppError::internal("Задача агента прервалась"))?
     }
 
@@ -639,7 +696,7 @@ impl Agent {
             heard: Heard::Addressed,
         };
         let call = ToolCall { id: uuid::Uuid::new_v4().to_string(), name: name.to_string(), arguments: arguments.to_string(), extra: None };
-        let mut args: Value = match serde_json::from_str(arguments) {
+        let mut args = match parse_tool_arguments(arguments) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": format!("invalid JSON arguments: {e}") }).to_string(),
         };
@@ -649,7 +706,7 @@ impl Agent {
             None => return json!({ "ok": false, "error": format!("unknown tool {name}") }).to_string(),
         };
         match self.execute_one(&turn, &call, args, scope, risk, None).await {
-            Ok(out) => truncate_chars(&json!({ "ok": out.ok, "summary": out.summary, "data": out.data }).to_string(), 6000),
+            Ok(out) => external_tool_output(name, out),
             Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
         }
     }
@@ -680,13 +737,13 @@ impl Agent {
     }
 
     pub fn send(self: &Arc<Self>, text: String, attachments: Vec<String>, turn_id: Option<uuid::Uuid>) -> AppResult<SendResult> {
-        self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id)
+        self.start_turn_with_settings(text, attachments, None, false, None, None, Heard::Addressed, true, self.state().store.settings(), turn_id, CancellationToken::new())
     }
 
     pub(crate) fn continue_voice_in_text(self: &Arc<Self>, text: String) -> AppResult<SendResult> {
         let mut settings = self.state().store.settings();
         ai::use_auto_provider(&mut settings);
-        self.start_turn_with_settings(text, Vec::new(), None, false, None, None, Heard::Addressed, true, settings, None)
+        self.start_turn_with_settings(text, Vec::new(), None, false, None, None, Heard::Addressed, true, settings, None, CancellationToken::new())
     }
 
     /// A request from another program (`jarvis.exe --ask`). Anyone on this
@@ -714,7 +771,7 @@ impl Agent {
         heard: Heard,
         consume_area: bool,
     ) -> AppResult<SendResult> {
-        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings(), None)
+        self.start_turn_with_settings(text, attachments, waiter, voice, deltas, autonomy_override, heard, consume_area, self.state().store.settings(), None, CancellationToken::new())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -730,7 +787,11 @@ impl Agent {
         consume_area: bool,
         mut settings: Settings,
         turn_id: Option<uuid::Uuid>,
+        cancel: CancellationToken,
     ) -> AppResult<SendResult> {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let mut text = text.trim().to_string();
         let area_mgr = self.app.try_state::<Arc<crate::area::AreaManager>>();
         let has_pending_area = consume_area && !heard.may_be_silent() && area_mgr.as_ref().is_some_and(|m| m.has_pending());
@@ -759,7 +820,7 @@ impl Agent {
             None
         };
 
-        let turn = {
+        let (turn, conversation_id) = {
             let mut i = self.inner.lock();
             if i.active.is_some() {
                 // Put the area back if the agent was busy so the user does not lose it.
@@ -772,7 +833,7 @@ impl Agent {
             }
             let t = Turn {
                 id: turn_id.unwrap_or_else(uuid::Uuid::new_v4).to_string(),
-                cancel: CancellationToken::new(),
+                cancel,
                 attachments: Arc::new(attachments),
                 area,
                 settings,
@@ -784,9 +845,8 @@ impl Agent {
             if let Some(w) = waiter {
                 i.waiters.insert(t.id.clone(), w);
             }
-            t
+            (t, i.conversation_id.clone())
         };
-        let conversation_id = self.inner.lock().conversation_id.clone();
         let result = SendResult { turn_id: turn.id.clone(), conversation_id: conversation_id.clone() };
 
         let agent = Arc::clone(self);
@@ -1007,6 +1067,95 @@ impl Agent {
 
     /// `Ok(true)`: an ambient turn the model judged not meant for JARVIS.
     async fn turn_loop(&self, turn: &Turn, conversation_id: &str, client: &OpenAiCompatible, steps: &mut u32) -> AppResult<bool> {
+        let persist = turn.settings.privacy.store_history;
+        let compact_offline = crate::store::settings::is_compact_offline_model(&client.model);
+        let request = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
+        let mut failed: Vec<(String, Value)> = Vec::new();
+        // Fast-path & pure-knowledge routing run BEFORE local-model probing,
+        // DB context queries, and tool schema assembly so zero-token commands
+        // execute with near-zero overhead.
+        if turn.attachments.is_empty() && turn.area.is_none() {
+            let text = request.clone();
+            if compact_offline && fast::offline_web_request(&text) {
+                let answer = if turn.settings.persona.address == "vy" {
+                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включите онлайн-режим.".to_string()
+                } else {
+                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включи онлайн-режим.".to_string()
+                };
+                if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
+                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                return Ok(false);
+            }
+            if let Some(cmd) = fast::command(&text) {
+                match cmd {
+                    fast::Fast::Reply(answer) if !turn.heard.may_be_silent() => {
+                        if let Some(tx) = &turn.deltas {
+                            let _ = tx.send(answer.clone());
+                        }
+                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                        return Ok(false);
+                    }
+                    fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
+                        let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
+                        if compact_offline {
+                            let answer = fast::small_talk_answer(&text, emote);
+                            if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
+                            self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                            self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                            return Ok(false);
+                        }
+                        return self.run_smalltalk_turn(turn, conversation_id, client, steps).await;
+                    }
+                    fast::Fast::Call(call) => {
+                        *steps += 1;
+                        let mut req_msg = ChatMessage::text(Role::Assistant, "");
+                        req_msg.tool_calls.push(call.clone());
+                        self.push_history(conversation_id, req_msg, None, None, persist);
+                        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
+                        let batch = self.execute_calls(turn, &[call], None).await;
+                        if !batch.cancelled {
+                            self.learn_from(turn, &text, &mut failed, &batch.results);
+                        }
+                        for (call, result) in batch.results {
+                            let title = self.title_for(&call);
+                            let output = match result {
+                                Ok(out) => out,
+                                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                                Err(e) => ToolOutput::fail(e.to_string(), json!({})),
+                            };
+                            let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
+                            self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
+                            if batch.cancelled || turn.cancel.is_cancelled() {
+                                return Err(AppError::Cancelled);
+                            }
+                            let answer = if output.ok {
+                                Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
+                            } else if call.name == "media_control" {
+                                Some(fast::media_failure(&output.data))
+                            } else {
+                                None
+                            };
+                            if let Some(answer) = answer {
+                                let action = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.get("action")?.as_str().map(str::to_string));
+                                let quiet = output.ok && call.name == "media_control" && action.as_deref() != Some("status");
+                                if let Some(tx) = turn.deltas.as_ref().filter(|_| !quiet) { let _ = tx.send(answer.clone()); }
+                                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
+                                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
+                                return Ok(false);
+                            }
+                        }
+                        if batch.cancelled || turn.cancel.is_cancelled() {
+                            return Err(AppError::Cancelled);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if !turn.heard.may_be_silent() && fast::is_pure_knowledge_question(&text) {
+                return self.run_knowledge_turn(turn, conversation_id, client, steps).await;
+            }
+        }
         // Backups take over a step when the main model is unavailable; the
         // switch lasts for the rest of the turn.
         let mut client = client.clone();
@@ -1017,11 +1166,14 @@ impl Agent {
         if crate::brain::root(&turn.settings).is_none() {
             specs.retain(|s| !s.name.starts_with("brain_"));
         }
-        let compact_offline = crate::store::settings::is_compact_offline_model(&client.model);
         if compact_offline {
             specs.retain(|s| COMPACT_OFFLINE_TOOLS.contains(&s.name.as_str()));
             for spec in &mut specs {
                 compact_offline_spec(spec);
+            }
+        } else {
+            for spec in &mut specs {
+                compact_online_spec(spec);
             }
         }
         let local_probe = self
@@ -1070,92 +1222,6 @@ impl Agent {
         let turn_context = prompt::turn_context(&turn.settings, &self.state().history, turn.heard, &extra, turn.voice);
         let skills_index = self.app.state::<Arc<crate::skills::SkillStore>>().index_entries();
         let vision_model = ai::vision_model(&turn.settings);
-        let persist = turn.settings.privacy.store_history;
-        // The request as said, and calls that failed on earlier steps: a retry
-        // that works under another name teaches an alias (`learn_from`).
-        let request = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
-        let mut failed: Vec<(String, Value)> = Vec::new();
-        // Whole-utterance matching only. Execute through the normal registry
-        // so cancellation, verification, events and risk policy stay intact.
-        if turn.attachments.is_empty() && turn.area.is_none() {
-            let text = self.inner.lock().history.last().map(ChatMessage::joined_text).unwrap_or_default();
-            if compact_offline && fast::offline_web_request(&text) {
-                let answer = if turn.settings.persona.address == "vy" {
-                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включите онлайн-режим.".to_string()
-                } else {
-                    "В офлайн-режиме я не могу проверить интернет. Для свежих данных включи онлайн-режим.".to_string()
-                };
-                if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
-                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                return Ok(false);
-            }
-            if let Some(cmd) = fast::command(&text) {
-                match cmd {
-                    fast::Fast::Reply(answer) if !turn.heard.may_be_silent() => {
-                        if let Some(tx) = &turn.deltas {
-                            let _ = tx.send(answer.clone());
-                        }
-                        self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                        self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                        return Ok(false);
-                    }
-                    fast::Fast::SmallTalk(emote) if !turn.heard.may_be_silent() => {
-                        let _ = self.app.emit_to(crate::platform::island::LABEL, "island:emote", emote);
-                        if compact_offline {
-                            let answer = fast::small_talk_answer(&text, emote);
-                            if let Some(tx) = turn.deltas.as_ref() { let _ = tx.send(answer.clone()); }
-                            self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                            self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                            return Ok(false);
-                        }
-                        return self.run_smalltalk_turn(turn, conversation_id, &client, steps).await;
-                    }
-                    fast::Fast::Call(call) => {
-                        *steps += 1;
-                        let mut request = ChatMessage::text(Role::Assistant, "");
-                        request.tool_calls.push(call.clone());
-                        self.push_history(conversation_id, request, None, None, persist);
-                        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "acting" });
-                        let results = self.execute_calls(turn, &[call], None).await?;
-                        self.learn_from(turn, &text, &mut failed, &results);
-                        for (call, result) in results {
-                            let title = self.title_for(&call);
-                            let output = match result {
-                                Ok(out) => out,
-                                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                                Err(e) => ToolOutput::fail(e.to_string(), json!({})),
-                            };
-                            let body = json!({"ok":output.ok,"summary":output.summary,"data":output.data});
-                            self.push_history(conversation_id, ChatMessage::tool_result(&call.id, body.to_string()), Some(&title), Some(output.ok), persist);
-                            // A player that is not open or did not react: nothing for
-                            // the model to recover — it would open a music site.
-                            let answer = if output.ok {
-                                Some(fast::answer(&call.name, &call.arguments, &output.summary, &output.data))
-                            } else if call.name == "media_control" {
-                                Some(fast::media_failure(&output.data))
-                            } else {
-                                None
-                            };
-                            if let Some(answer) = answer {
-                                // A player command that worked is its own answer: the music
-                                // stops or goes on. Saying so over it only delayed the next
-                                // command (heard live 2026-11-21: 1–2.5 s of «Играет …»).
-                                // The chat still shows the line.
-                                let action = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.get("action")?.as_str().map(str::to_string));
-                                let quiet = output.ok && call.name == "media_control" && action.as_deref() != Some("status");
-                                if let Some(tx) = turn.deltas.as_ref().filter(|_| !quiet) { let _ = tx.send(answer.clone()); }
-                                self.emit(AgentEvent::TextDelta { turn_id: turn.id.clone(), text: answer.clone() });
-                                self.push_history(conversation_id, ChatMessage::text(Role::Assistant, answer), None, None, persist);
-                                return Ok(false);
-                            }
-                            // Let the model recover from a failed native action.
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
         let max_steps = turn.settings.agent.max_steps.max(1);
         let system = {
             let st = self.state();
@@ -1281,13 +1347,7 @@ impl Agent {
                         return Ok(false);
                     }
                     Err(e) if ai::can_fallback(&turn.settings, &model, &e) && !produced.load(std::sync::atomic::Ordering::Relaxed) && !turn.cancel.is_cancelled() => {
-                        let queue = backups.get_or_insert_with(|| {
-                            ai::fallback_clients(&turn.settings, &self.state().store, &client)
-                                .into_iter()
-                                .filter(|(_, next)| !compact_offline || ai::is_local_url(&next.base_url))
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                        });
+                        let queue = backups.get_or_insert_with(|| ai::fallback_clients(&turn.settings, &self.state().store, &client).into_iter());
                         let Some((label, next)) = queue.next() else { return Err(e) };
                         tracing::warn!(from = %model.model, to = %next.model, "model failed, switching to backup: {e}");
                         self.fallback_notice(&label);
@@ -1342,8 +1402,9 @@ impl Agent {
             } else {
                 None
             };
-            let valid_results = if calls.is_empty() { Vec::new() } else { self.execute_calls(turn, &calls, vision.as_ref()).await? };
-            let mut valid_by_id: HashMap<String, (ToolCall, AppResult<ToolOutput>)> = valid_results
+            let batch = self.execute_calls(turn, &calls, vision.as_ref()).await;
+            let cancelled = batch.cancelled || turn.cancel.is_cancelled();
+            let mut valid_by_id: HashMap<String, (ToolCall, AppResult<ToolOutput>)> = batch.results
                 .into_iter()
                 .map(|(call, result)| (call.id.clone(), (call, result)))
                 .collect();
@@ -1352,8 +1413,8 @@ impl Agent {
             // next step can choose an offered tool instead of disappearing.
             let results: Vec<(ToolCall, AppResult<ToolOutput>)> = original_calls
                 .iter()
-                .map(|call| {
-                    valid_by_id.remove(&call.id).unwrap_or_else(|| {
+                .filter_map(|call| {
+                    valid_by_id.remove(&call.id).or_else(|| (!cancelled).then(|| {
                         (
                             call.clone(),
                             Err(AppError::invalid(format!(
@@ -1361,10 +1422,12 @@ impl Agent {
                                 call.name
                             ))),
                         )
-                    })
+                    }))
                 })
                 .collect();
-            self.learn_from(turn, &request, &mut failed, &results);
+            if !cancelled {
+                self.learn_from(turn, &request, &mut failed, &results);
+            }
             let mut images = Vec::new();
             let mut step_results: Vec<(String, String, String)> = Vec::with_capacity(results.len());
             for (call, res) in &results {
@@ -1409,6 +1472,9 @@ impl Agent {
                 step_results.push((call.name.clone(), call.arguments.clone(), content.clone()));
                 self.push_history(conversation_id, ChatMessage::tool_result(&call.id, content), Some(&title), Some(ok), persist);
             }
+            if cancelled || turn.cancel.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
             if guard.step(step_results.iter().map(|(n, a, r)| (n.as_str(), a.as_str(), r.as_str()))) {
                 tracing::warn!(turn = %turn.id, "same calls keep returning the same results, winding the turn up");
                 stuck = true;
@@ -1432,6 +1498,84 @@ impl Agent {
             // whether the request needs more steps ("open X *and* compute Y").
             // The UI already shows each verified result the moment it lands.
         }
+    }
+
+    /// Fast, low-token path for pure knowledge/explanation/translation questions
+    /// (~140 system tokens, zero tool schemas, capped output).
+    async fn run_knowledge_turn(
+        &self,
+        turn: &Turn,
+        conversation_id: &str,
+        client: &OpenAiCompatible,
+        steps: &mut u32,
+    ) -> AppResult<bool> {
+        *steps += 1;
+        self.emit(AgentEvent::Phase { turn_id: turn.id.clone(), phase: "thinking" });
+
+        let mut tail: Vec<ChatMessage> = {
+            let i = self.inner.lock();
+            i.history
+                .iter()
+                .rev()
+                .filter(|m| match m.role {
+                    Role::User => !m.joined_text().starts_with("[tool-image]") && !m.joined_text().trim().is_empty(),
+                    Role::Assistant => m.tool_calls.is_empty() && !m.joined_text().trim().is_empty(),
+                    _ => false,
+                })
+                .take(6)
+                .cloned()
+                .collect()
+        };
+        tail.reverse();
+        while tail.first().is_some_and(|m| m.role != Role::User) {
+            tail.remove(0);
+        }
+        let memories = self.state().store.memories().unwrap_or_default();
+        let mut messages = Vec::with_capacity(tail.len() + 1);
+        messages.push(ChatMessage::text(Role::System, prompt::knowledge_system_prompt(&turn.settings, &memories, turn.voice)));
+        messages.extend(tail);
+
+        let max_out = if turn.voice { Some(512) } else { Some(1536) };
+        let mut backups = None;
+        let mut active = client.clone();
+        let completion = loop {
+            let turn_id = turn.id.clone();
+            let app = self.app.clone();
+            let deltas = turn.deltas.clone();
+            let mut produced = false;
+            let result = active
+                .complete(&messages, &[], &turn.cancel, max_out, |d| match d {
+                    StreamDelta::Text(t) => {
+                        if t.is_empty() {
+                            return;
+                        }
+                        produced = true;
+                        if let Some(tx) = &deltas {
+                            let _ = tx.send(t.clone());
+                        }
+                        let _ = app.emit(EVT_AGENT, AgentEvent::TextDelta { turn_id: turn_id.clone(), text: t });
+                    }
+                    StreamDelta::Waiting(seconds) => {
+                        let _ = app.emit(EVT_AGENT, AgentEvent::Waiting { turn_id: turn_id.clone(), seconds });
+                    }
+                    StreamDelta::ToolCallStarted { .. } => {}
+                })
+                .await;
+            match result {
+                Ok(completion) => break completion,
+                Err(error) if !produced && !turn.cancel.is_cancelled() && ai::can_fallback(&turn.settings, &active, &error) => {
+                    let queue = backups.get_or_insert_with(|| ai::fallback_clients(&turn.settings, &self.state().store, client).into_iter());
+                    let Some((label, next)) = queue.next() else { return Err(error) };
+                    tracing::warn!(from = %active.model, to = %next.model, "knowledge model failed, switching to backup: {error}");
+                    self.fallback_notice(&label);
+                    active = next;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+
+        self.push_history(conversation_id, completion.message, None, None, turn.settings.privacy.store_history);
+        Ok(false)
     }
 
     /// Ultra-fast, low-token path for greetings/thanks/small talk (~300 tokens,
@@ -1631,12 +1775,12 @@ impl Agent {
         }
     }
 
-    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], vision: Option<&ToolVision>) -> AppResult<Vec<(ToolCall, AppResult<ToolOutput>)>> {
+    async fn execute_calls(&self, turn: &Turn, calls: &[ToolCall], vision: Option<&ToolVision>) -> CallBatch {
         // Parse and assess everything first.
         let mut prepared = Vec::new();
         for call in calls {
             let mut call = call.clone();
-            let mut args: Result<Value, _> = serde_json::from_str(&call.arguments);
+            let mut args = parse_tool_arguments(&call.arguments);
             // The user's own word for a target that once failed and then
             // worked under its real name goes straight to the real name.
             if turn.settings.agent.self_learning {
@@ -1650,9 +1794,7 @@ impl Agent {
                     args = Ok(fixed);
                 }
             }
-            let args = args
-                .map_err(|e| AppError::invalid(format!("Аргументы не являются корректным JSON: {e}")))
-                .map(|mut a| {
+            let args = args.map(|mut a| {
                     let scope = ApprovalScope::prepare(&call.name, &mut a);
                     (a, scope)
                 });
@@ -1665,9 +1807,9 @@ impl Agent {
         }
 
         // Execute in ordered waves: consecutive Low-risk parallel_safe calls run concurrently.
-        let mut out = Vec::with_capacity(prepared.len());
+        let mut batch = CallBatch::default();
         let mut iter = prepared.into_iter().peekable();
-        while iter.peek().is_some() {
+        while iter.peek().is_some() && !batch.cancelled && !turn.cancel.is_cancelled() {
             let can_parallel = iter.peek().is_some_and(|(_, a, r, p)| a.is_ok() && *p && *r == Risk::Low);
             if can_parallel {
                 let mut wave = Vec::new();
@@ -1678,21 +1820,14 @@ impl Agent {
                     let (call, args, risk, _) = wave.pop().unwrap();
                     let (a, scope) = args.unwrap();
                     let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
-                    if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
-                        return Err(AppError::Cancelled);
-                    }
-                    out.push((call, res));
+                    batch.record([(call, res)], &turn.cancel);
                 } else {
                     let futs = wave.into_iter().map(|(call, args, risk, _)| async move {
                         let (a, scope) = args.unwrap();
                         let res = self.execute_one(turn, &call, a, scope, risk, vision).await;
                         (call, res)
                     });
-                    let wave_out = futures_util::future::join_all(futs).await;
-                    if turn.cancel.is_cancelled() || wave_out.iter().any(|(_, r)| matches!(r, Err(AppError::Cancelled))) {
-                        return Err(AppError::Cancelled);
-                    }
-                    out.extend(wave_out);
+                    batch.record(futures_util::future::join_all(futs).await, &turn.cancel);
                 }
             } else {
                 let (call, args, risk, _) = iter.next().unwrap();
@@ -1700,13 +1835,11 @@ impl Agent {
                     Ok((a, scope)) => self.execute_one(turn, &call, a, scope, risk, vision).await,
                     Err(e) => Err(e),
                 };
-                if matches!(res, Err(AppError::Cancelled)) || turn.cancel.is_cancelled() {
-                    return Err(AppError::Cancelled);
-                }
-                out.push((call, res));
+                batch.record([(call, res)], &turn.cancel);
             }
         }
-        Ok(out)
+        batch.cancelled |= turn.cancel.is_cancelled();
+        batch
     }
 
     async fn ask_confirmation(&self, turn: &Turn, call: &ToolCall, title: &str, risk: Risk, args: &Value) -> AppResult<bool> {
@@ -1777,7 +1910,7 @@ impl Agent {
                 details = format!("Удалить сохранённый навык «{name}» с диска.");
             }
         }
-        tracing::info!(tool = %call.name, risk = risk.as_str(), title = %title, "confirmation requested");
+        tracing::info!(tool = %call.name, risk = risk.as_str(), "confirmation requested");
         let (tx, rx) = oneshot::channel();
         self.inner.lock().confirms.insert(call.id.clone(), tx);
         self.emit(AgentEvent::ConfirmationRequired {
@@ -1789,14 +1922,18 @@ impl Agent {
             details: if call.name == "file_read" { args["path"].to_string() } else { truncate_chars(&details, 2000) },
         });
         let approved = tokio::select! {
-            _ = turn.cancel.cancelled() => return Err(AppError::Cancelled),
-            r = tokio::time::timeout(CONFIRM_TIMEOUT, rx) => matches!(r, Ok(Ok(true))),
+            biased;
+            _ = turn.cancel.cancelled() => Err(AppError::Cancelled),
+            r = tokio::time::timeout(CONFIRM_TIMEOUT, rx) => Ok(matches!(r, Ok(Ok(true)))),
         };
         self.inner.lock().confirms.remove(&call.id);
-        Ok(approved)
+        approved
     }
 
     async fn execute_one(&self, turn: &Turn, call: &ToolCall, args: Value, scope: AppResult<ApprovalScope>, risk: Risk, vision: Option<&ToolVision>) -> AppResult<ToolOutput> {
+        if turn.cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let Some(tool) = self.registry.describe(&call.name, &args) else {
             return Err(AppError::not_found(format!("Инструмента «{}» нет. Доступные: {}", call.name, self.registry.names().join(", "))));
         };
@@ -1811,7 +1948,20 @@ impl Agent {
             Risk::Low => false,
         };
         if needs_confirm {
-            let approved = self.ask_confirmation(turn, call, &title, risk, &args).await?;
+            let approved = match self.ask_confirmation(turn, call, &title, risk, &args).await {
+                Err(AppError::Cancelled) => {
+                    self.emit(AgentEvent::ToolFinished {
+                        turn_id: turn.id.clone(),
+                        call_id: call.id.clone(),
+                        ok: false,
+                        summary: "Действие отменено".into(),
+                        error: None,
+                        card: None,
+                    });
+                    return Err(AppError::Cancelled);
+                }
+                result => result?,
+            };
             store.audit(Some(&turn.id), &tool.name, risk.as_str(), &args_text, if approved { "approved" } else { "declined" }, None);
             if !approved {
                 self.emit(AgentEvent::ToolFinished {
@@ -1882,8 +2032,41 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_dangling_calls, retain_offered_calls, still_confirmed, truncate_chars, ApprovalScope, NOT_EXECUTED};
+    use super::{answer_dangling_calls, external_tool_output, parse_tool_arguments, retain_offered_calls, still_confirmed, truncate_chars, AppError, ApprovalScope, CallBatch, NOT_EXECUTED};
     use crate::ai::types::{ChatMessage, Role, ToolCall, ToolSpec};
+    use crate::tools::ToolOutput;
+    use serde_json::{json, Value};
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn cancelled_tool_batch_keeps_completed_results_from_both_waves() {
+        let call = |id: &str| ToolCall { id: id.into(), name: "tool".into(), arguments: "{}".into(), extra: None };
+        let cancel = CancellationToken::new();
+        let mut batch = CallBatch::default();
+        batch.record([(call("first"), Ok(ToolOutput::ok("Done", json!({}))))], &cancel);
+        cancel.cancel();
+        batch.record([
+            (call("interrupted"), Err(AppError::Cancelled)),
+            (call("completed"), Ok(ToolOutput::ok("Done", json!({})))),
+        ], &cancel);
+
+        assert!(batch.cancelled);
+        let mut assistant = ChatMessage::text(Role::Assistant, "");
+        assistant.tool_calls = ["first", "interrupted", "completed", "unstarted"].map(call).into();
+        let mut history = vec![assistant];
+        history.extend(batch.results.into_iter().map(|(call, result)| {
+            ChatMessage::tool_result(&call.id, json!({"ok": result.unwrap().ok}).to_string())
+        }));
+        let history = answer_dangling_calls(history);
+        for msg in &history[1..] {
+            match msg.tool_call_id.as_deref() {
+                Some("first" | "completed") => assert_eq!(msg.joined_text(), r#"{"ok":true}"#),
+                Some("interrupted" | "unstarted") => assert_eq!(msg.joined_text(), NOT_EXECUTED),
+                other => panic!("unexpected tool result: {other:?}"),
+            }
+        }
+        assert_eq!(history.len(), 5);
+    }
 
     #[test]
     fn unoffered_valid_tool_calls_are_never_executed() {
@@ -1973,6 +2156,40 @@ mod tests {
         let t = truncate_chars(&s, 7);
         assert!(t.starts_with("привет"));
         assert!(t.ends_with("[обрезано]"));
+    }
+
+    #[test]
+    fn only_json_objects_are_tool_arguments() {
+        for raw in ["", "{", "null", "[]", "42", r#""{}""#, r#""текст""#] {
+            assert!(parse_tool_arguments(raw).is_err());
+        }
+        assert_eq!(parse_tool_arguments(r#"{"title":"Привет"}"#).unwrap(), json!({"title": "Привет"}));
+    }
+
+    #[test]
+    fn external_tool_output_keeps_json_when_the_result_is_large() {
+        let short = external_tool_output("test", ToolOutput::ok("Готово", json!({ "count": 1 })));
+        assert_eq!(serde_json::from_str::<Value>(&short).unwrap(), json!({ "ok": true, "summary": "Готово", "data": { "count": 1 } }));
+        let long = external_tool_output("test", ToolOutput::fail("Не удалось", json!({ "details": "текст".repeat(2000) })));
+        assert_eq!(serde_json::from_str::<Value>(&long).unwrap(), json!({ "ok": false, "summary": "Не удалось", "data": null, "truncated": true }));
+    }
+
+    #[test]
+    fn truncated_note_search_keeps_as_many_ranked_hits_as_fit() {
+        let hits: Vec<Value> = (0..8).map(|i| json!({
+            "path": format!("заметки/заметка-{i}.md"),
+            "lines": vec![format!("1: {}", r#"«строка» "цитата""#.repeat(11)); 4],
+        })).collect();
+        let summary = "Нашёл в заметках: 8";
+        let encoded = external_tool_output("brain_search", ToolOutput::ok(summary, json!({ "hits": hits })));
+        assert!(encoded.chars().count() <= 6000);
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["summary"], summary);
+        assert_eq!(parsed["truncated"], true);
+        let kept = parsed["data"]["hits"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < hits.len());
+        assert_eq!(kept, &hits[..kept.len()]);
+        assert!(encoded.chars().count() + 1 + hits[kept.len()].to_string().chars().count() > 6000);
     }
 
     #[test]

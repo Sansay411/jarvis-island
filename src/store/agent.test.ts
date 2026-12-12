@@ -11,8 +11,29 @@ vi.mock("../lib/workspace-ipc", () => ({
 }));
 
 afterEach(() => {
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
   useAgent.setState({ items: [], activeTurn: null, phase: null, flash: null });
+});
+
+test("reserves one submission before IPC replies and preserves another active turn on rejection", async () => {
+  let reject!: (error: Error) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+  const first = useAgent.getState().send("Первый", []);
+  await useAgent.getState().send("Второй", []);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(useAgent.getState().items).toEqual([expect.objectContaining({ text: "Первый" })]);
+  applyAgentEvent({ type: "turnStarted", turnId: "voice", conversationId: "chat", userText: "Голос", voice: true });
+  reject(new Error("Занято"));
+  await first;
+  expect(useAgent.getState().activeTurn).toBe("voice");
+});
+
+test("a late completion does not clear a newer active turn", () => {
+  vi.stubGlobal("window", { clearTimeout });
+  useAgent.setState({ activeTurn: "new", phase: "thinking" });
+  applyAgentEvent({ type: "turnFinished", turnId: "old", status: "cancelled", error: null });
+  expect(useAgent.getState()).toMatchObject({ activeTurn: "new", phase: "thinking" });
 });
 
 test("an early provider error shows one user bubble and leaves the turn finished", async () => {

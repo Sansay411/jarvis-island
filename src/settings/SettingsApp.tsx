@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../lib/ipc";
 import { LOCAL_TTS_ID, offlineVoiceAfterPackDownload, offlineVoiceDownloadCompleted } from "./offlineVoice";
+import { apiOrigin, chooseMode, LOCAL_AUTO_VOICE, MODE_HINTS, MODES, presetsForMode, selectOfflineOllamaProvider, type AssistantMode } from "./settingsMode";
 import { settingsPlatformCopy } from "../lib/platform";
 import {
   CURATED_EDGE_VOICES,
@@ -55,6 +56,7 @@ export type PersonaStyle = "witty" | "sarcastic" | "playful" | "warm" | "concise
 
 export interface Settings {
   provider: {
+    mode?: AssistantMode;
     preset: string;
     baseUrl: string;
     model: string;
@@ -67,10 +69,8 @@ export interface Settings {
     engine: "auto" | "local" | "realtime" | "gemini-live";
     liveModel?: string;
     liveVoice?: string;
-    sttModel: string;
     ttsVoice: string;
     ttsRate: number;
-    ttsPitch: number;
     autoSpeakReplies: boolean;
     wakeWord: boolean;
     realtimeUrl: string;
@@ -128,6 +128,7 @@ interface SettingsView {
   presets: Preset[];
   hasLlmKey: boolean;
   llmKeyMatchesOrigin?: boolean;
+  llmKeyOrigin?: string;
   hasVoiceKey: boolean;
   hasAzureKey: boolean;
   azureRegion?: string;
@@ -169,7 +170,7 @@ interface AudioDevices {
   defaultOutput: string | null;
 }
 
-interface SpeechModel {
+export interface SpeechModel {
   id: string;
   kind: "stt" | "vad" | "tts";
   label: string;
@@ -203,7 +204,7 @@ interface TaskRecord {
 export type Section = "general" | "model" | "voice" | "persona" | "behaviour" | "mentor" | "calendar" | "telegram" | "privacy" | "memory" | "skills" | "mcp";
 type Tone = "ok" | "error" | "info";
 
-const OFFLINE_MODEL_NEEDS_PACK = "Офлайн-модель выбрана. Скачайте голосовой пакет выше и нажмите «Сохранить».";
+const OFFLINE_MODEL_NEEDS_PACK = "Модель выбрана. Сохраните настройки и скачайте пакет в разделе «Голос».";
 const OFFLINE_MODEL_PACK_READY = "Голосовой пакет готов. Нажмите «Сохранить» внизу.";
 const CLOUD_TTS_ID = /^(edge|yandex|eleven|azure|gemini):/;
 
@@ -219,10 +220,8 @@ const FALLBACK_SETTINGS_VIEW: SettingsView = {
     voice: {
       enabled: true,
       engine: "auto",
-      sttModel: "gigaam-v4",
       ttsVoice: "yandex:kirill",
       ttsRate: 1.0,
-      ttsPitch: 0,
       autoSpeakReplies: true,
       wakeWord: true,
       realtimeUrl: "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
@@ -402,9 +401,8 @@ function normalizeSettingsView(v: SettingsView): SettingsView {
         engine: v.settings.voice.engine === "gemini-live" || v.settings.voice.engine === "auto" ? v.settings.voice.engine : "local",
         liveModel: v.settings.voice.liveModel || "gemini-4-live",
         liveVoice: v.settings.voice.liveVoice || "Charon",
-        ttsVoice: v.settings.voice.ttsVoice || "yandex:kirill",
+        ttsVoice: v.settings.voice.ttsVoice ?? "",
         ttsRate: typeof v.settings.voice.ttsRate === "number" ? v.settings.voice.ttsRate : 1.0,
-        ttsPitch: typeof v.settings.voice.ttsPitch === "number" ? v.settings.voice.ttsPitch : 0,
         autoSpeakReplies: !!v.settings.voice.autoSpeakReplies,
         circleToAsk: v.settings.voice.circleToAsk ?? true,
         micGainMode: v.settings.voice.micGainMode === "manual" ? "manual" : "auto",
@@ -447,11 +445,11 @@ const LIVE_VOICES = [
 ];
 
 const SECTIONS: { id: Section; label: string; icon: IconName; hint: string }[] = [
-  { id: "general", label: "Основное", icon: "settings", hint: "Запуск, обновления и сочетания клавиш." },
-  { id: "model", label: "Модель", icon: "bolt", hint: "Нейросеть, которая понимает просьбы и выполняет задачи." },
+  { id: "model", label: "Режим работы", icon: "bolt", hint: "Где работает модель и куда отправляется речь." },
   { id: "voice", label: "Голос", icon: "mic", hint: "Как Джарвис говорит и как слышит." },
+  { id: "general", label: "Основное", icon: "settings", hint: "Запуск, обновления и сочетания клавиш." },
   { id: "persona", label: "Характер", icon: "chat", hint: "Облик, обращение и манера разговора." },
-  { id: "behaviour", label: "Самостоятельность", icon: "target", hint: "Что Джарвис делает сам, а что — только с вашего разрешения." },
+  { id: "behaviour", label: "Самостоятельность", icon: "target", hint: "Что Джарвис делает сам и для чего спрашивает разрешение." },
   { id: "mentor", label: "Наставник", icon: "timer", hint: "Короткие видео по минутам, а польза — в награду." },
   { id: "calendar", label: "Календарь", icon: "calendar", hint: "Планировщик и синхронизация с Google Календарём." },
   { id: "telegram", label: "Telegram", icon: "send", hint: "Свой бот: план утром, итог вечером, Джарвис с телефона." },
@@ -675,48 +673,6 @@ function YandexVoice({
   );
 }
 
-/** Gemini voices with the user's AI Studio key (the same key as the Gemini model). */
-function GeminiVoice({
-  has,
-  voices,
-  current,
-  notify,
-  onSaved,
-  onCleared,
-  onPick,
-}: {
-  has: boolean;
-  voices: TtsVoice[];
-  current: string;
-  notify: (tone: Tone, text: string) => void;
-  onSaved: (id: string) => void;
-  onCleared: () => void;
-  onPick: (id: string) => void;
-}) {
-  return (
-    <>
-      <p className="note">
-        Голоса Google Gemini по вашему ключу AI Studio (тот же ключ, что у модели Gemini). Естественная интонация, хорошо читают по-русски. Наружу уходит только текст ответа; при ошибке или без интернета говорит локальный голос.
-      </p>
-      <KeyField kind="gemini" has={has} notify={notify} onSaved={() => onSaved("gemini:Charon")} onCleared={onCleared} />
-      {has && voices.length > 0 && (
-        <Row label="Голос Gemini" hint="Голос обычной облачной озвучки. После выбора его можно проверить кнопкой «Проверить» выше.">
-          <select value={voices.some((voice) => voice.id === current) ? current : ""} onChange={(event) => onPick(event.target.value)}>
-            <option value="" disabled>
-              Выберите голос
-            </option>
-            {voices.map((voice) => (
-              <option key={voice.id} value={voice.id}>
-                {voice.name}
-              </option>
-            ))}
-          </select>
-        </Row>
-      )}
-    </>
-  );
-}
-
 /** ElevenLabs through the user's own plan: the most natural voice, streamed. */
 function ElevenVoice({
   has,
@@ -863,8 +819,8 @@ function KeyField({
 }
 
 /** Download state of the speech models. */
-function useModels() {
-  const [models, setModels] = useState<SpeechModel[]>([]);
+function useModels(qaModels?: SpeechModel[]) {
+  const [models, setModels] = useState<SpeechModel[]>(qaModels ?? []);
   const [progress, setProgress] = useState<ModelProgress | null>(null);
   const [offlinePackActive, setOfflinePackActive] = useState(false);
   const [offlinePackDoneIds, setOfflinePackDoneIds] = useState<string[]>([]);
@@ -1179,13 +1135,15 @@ function RoutinesSettingsManager({ notify }: { notify: (tone: Tone, text: string
 // ---------- the window ----------
 
 export default function SettingsApp({
-  initialSection = "general",
+  initialSection = "model",
   qaInitialProvider,
   qaModelMock,
+  qaSpeechModels,
 }: {
   initialSection?: Section;
   qaInitialProvider?: Partial<Settings["provider"]>;
   qaModelMock?: ModelSectionQaMock | null;
+  qaSpeechModels?: SpeechModel[];
 } = {}) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
@@ -1204,7 +1162,7 @@ export default function SettingsApp({
   const ttsSpeaking = useWorkspaceTts((s) => s.speaking);
 
   const preview = useVoicePreview();
-  const { models, progress, offlinePackActive, offlinePackDoneIds, offlineVoiceCompletion, download, downloadOfflinePack } = useModels();
+  const { models, progress, offlinePackActive, offlinePackDoneIds, offlineVoiceCompletion, download, downloadOfflinePack } = useModels(qaSpeechModels);
   const handledOfflineVoiceCompletion = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
   const demoTimer = useRef<number | undefined>(undefined);
@@ -1237,6 +1195,9 @@ export default function SettingsApp({
     if (!hasTauri()) {
       const norm = normalizeSettingsView(FALLBACK_SETTINGS_VIEW);
       if (qaInitialProvider) {
+        if (qaInitialProvider.mode) {
+          norm.settings = chooseMode(norm.settings, qaInitialProvider.mode, norm.presets);
+        }
         norm.settings.provider = { ...norm.settings.provider, ...qaInitialProvider };
       }
       setView(norm);
@@ -1387,12 +1348,12 @@ export default function SettingsApp({
       const localVoice = supertonicVoice ?? ttsVoices.find((voice) => LOCAL_TTS_ID.test(voice.id))?.id;
       set((current) => ({
         ...current,
-        provider: { ...current.provider, preset: "ollama", baseUrl: "", model },
+        provider: selectOfflineOllamaProvider(current.provider, model),
         voice: {
           ...current.voice,
           engine: "local",
           cloudStt: false,
-          ttsVoice: localVoice ?? current.voice.ttsVoice,
+          ttsVoice: localVoice ?? LOCAL_AUTO_VOICE,
         },
       }));
       notify(
@@ -1432,6 +1393,12 @@ export default function SettingsApp({
 
   const vy = draft.persona.address === "vy";
   const preset = view.presets.find((p) => p.id === draft.provider.preset) ?? view.presets[0]!;
+  const mode = draft.provider.mode;
+  const providerOrigin = apiOrigin(draft.provider.baseUrl.trim() || preset.baseUrl);
+  const sharedGeminiKey = draft.provider.preset === "auto" || (draft.provider.preset === "gemini" && providerOrigin === "https://generativelanguage.googleapis.com");
+  const compact = draft.provider.model.trim().toLowerCase().startsWith("jarvis-qwen");
+  const offlineSpeech = mode === "local" || compact;
+  const liveSpeech = !offlineSpeech && (draft.voice.engine === "gemini-live" || (draft.voice.engine === "auto" && view.hasGeminiKey));
   const current = SECTIONS.find((s) => s.id === section)!;
 
   const activeCurated = CURATED_EDGE_VOICES.find((v) => v.id === draft.voice.ttsVoice);
@@ -1439,7 +1406,7 @@ export default function SettingsApp({
   const voiceName =
     activeCurated?.shortName ??
     ttsVoices.find((v) => v.id === draft.voice.ttsVoice)?.name ??
-    "Дмитрий HD · Neural";
+    (draft.voice.ttsVoice === LOCAL_AUTO_VOICE ? "Автовыбор на компьютере" : draft.voice.ttsVoice || "Автовыбор");
 
   const mood: EyeMood =
     demoMood ?? (preview.playing || ttsSpeaking ? "speaking" : happy ? "happy" : busy || updates.checking ? "thinking" : "attentive");
@@ -1478,34 +1445,16 @@ export default function SettingsApp({
     }
   };
 
-  // A cloud key was just saved: make its voice the current one and store it
-  // right away — reloading the settings after the key used to drop the pick.
-  const useCloudVoice = async (id: string) => {
-    if (!draft) return;
-    const next = structuredClone(draft);
-    next.voice.ttsVoice = id;
-    try {
-      if (hasTauri()) {
-        await invoke("settings_save", { settings: next });
-        await load();
-      } else {
-        setDraft(next);
-      }
-    } catch (e) {
-      notify("error", errorMessage(e));
-    }
-  };
+  const useCloudVoice = (id: string) => set((s) => ({ ...s, voice: { ...s.voice, ttsVoice: id } }));
 
   const test = async () => {
     setBusy(true);
     notify("info", "Проверяю подключение…");
     try {
-      if (dirty && hasTauri()) await invoke("settings_save", { settings: draft });
-      const r = await invoke<{ latencyMs: number; model: string; reply: string | null }>("provider_test");
+      const r = await invoke<{ latencyMs: number; model: string; reply: string | null }>("provider_test", { settings: draft });
       notify("ok", r.reply === null
         ? `Подключение к ${r.model} подтверждено (${r.latencyMs} мс): модель израсходовала лимит проверки на рассуждение.`
         : `Модель ${r.model} ответила «${r.reply}» за ${r.latencyMs} мс`);
-      await load();
     } catch (e) {
       notify("error", errorMessage(e));
     } finally {
@@ -1525,13 +1474,22 @@ export default function SettingsApp({
   };
 
   const ttsModels = models.filter((m) => m.kind === "tts");
-  const sttModels = models.filter((m) => m.kind === "stt" && (m.id !== "gigaam-v3" || m.installed));
-  const nonEdgeVoices = ttsVoices.filter((v) => !CLOUD_TTS_ID.test(v.id));
-  const geminiTtsVoices = ttsVoices.filter((v) => v.id.startsWith("gemini:"));
+  const sttModels = models.filter((m) => m.kind === "vad" || (m.kind === "stt" && (m.id !== "gigaam-v3" || m.installed)));
+  const nonEdgeVoices = [
+    { id: LOCAL_AUTO_VOICE, name: "Автовыбор на компьютере" },
+    ...ttsVoices.filter((v) => LOCAL_TTS_ID.test(v.id)),
+  ];
+  const extraVoiceChoices = ttsVoices.filter((v) => !CURATED_EDGE_VOICES.some((edge) => edge.id === v.id)
+    && !LOCAL_TTS_ID.test(v.id)
+    && (!mode || mode === "own" && /^(gemini|azure|eleven):/.test(v.id)));
+  const voiceChoices = [...nonEdgeVoices, ...(!offlineSpeech ? extraVoiceChoices : [])];
+  const rateMin = /^(eleven|yandex):/.test(draft.voice.ttsVoice) ? 0.7 : 0.6;
+  const rateMax = draft.voice.ttsVoice.startsWith("eleven:") ? 1.2 : draft.voice.ttsVoice.startsWith("yandex:") ? 1.4 : 1.8;
+  const shownRate = Math.max(rateMin, Math.min(rateMax, draft.voice.ttsRate));
 
   return (
     <MotionConfig reducedMotion={draft.reduceMotion ? "always" : "user"}>
-      <div className="settings" data-skin={draft.appearance.skin} style={skinCssVars(draft.appearance.skin)}>
+      <div className="settings" data-motion={draft.reduceMotion ? "reduce" : undefined} data-skin={draft.appearance.skin} style={skinCssVars(draft.appearance.skin)}>
       <TitleBar />
       <aside className="rail">
         <Face
@@ -1724,7 +1682,7 @@ export default function SettingsApp({
                   <div className="tts-studio-title-wrap">
                     <h2 className="tts-studio-title">Голос Джарвиса</h2>
                     <p className="tts-studio-desc">
-                      Работают сразу. Без интернета Джарвис говорит скачанным голосом ({platformCopy.localTts}).
+                      {liveSpeech ? "Этот голос читает ответы в чате. В разговоре Gemini Live использует свой голос." : "Выберите голос для разговора и чтения ответов в чате."}
                     </p>
                   </div>
                 </div>
@@ -1770,7 +1728,7 @@ export default function SettingsApp({
                       </button>
                     </div>
                   )}
-                  {CURATED_EDGE_VOICES.map((cv) => {
+                  {!offlineSpeech && mode !== "own" && CURATED_EDGE_VOICES.map((cv) => {
                     const selected = draft.voice.ttsVoice === cv.id;
                     const pKey = `tts:hd-${cv.id}`;
                     const isPlayingThis = preview.playing === pKey;
@@ -1793,6 +1751,7 @@ export default function SettingsApp({
                         <button
                           type="button"
                           className={`tts-hd-play${isPlayingThis ? " is-playing" : ""}`}
+                          disabled={view.settings.provider.mode === "local"}
                           aria-label={isPlayingThis ? `Остановить ${cv.shortName}` : `Прослушать ${cv.shortName}`}
                           onClick={() =>
                             isPlayingThis
@@ -1818,6 +1777,16 @@ export default function SettingsApp({
                 </div>
 
                 <div className="tts-bench-box">
+                  <Row label="Другие голоса" hint={view.settings.provider.mode === "local" && mode !== "local" ? "Чтобы проверить облачную озвучку, сначала сохраните новый режим." : "Скачанные и подключённые голоса."}>
+                    <select
+                      aria-label="Другие голоса"
+                      value={voiceChoices.some((v) => v.id === draft.voice.ttsVoice) ? draft.voice.ttsVoice : ""}
+                      onChange={(e) => useCloudVoice(e.target.value)}
+                    >
+                      <option value="" disabled>Выберите голос</option>
+                      {voiceChoices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+                    </select>
+                  </Row>
                   <div className="tts-bench-label-row">
                     <span className="tts-bench-label">Проверить</span>
                     <span className="tts-bench-active-voice mono">{voiceName}</span>
@@ -1842,11 +1811,11 @@ export default function SettingsApp({
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={!samplePhrase.trim()}
+                        disabled={!samplePhrase.trim() || (view.settings.provider.mode === "local" && CLOUD_TTS_ID.test(draft.voice.ttsVoice))}
                         onClick={() =>
                           void preview.play(
                             "studio-sample",
-                            draft.voice.ttsVoice || "edge:ru-RU-DmitryNeural",
+                            draft.voice.ttsVoice,
                             draft.voice.ttsRate,
                             samplePhrase,
                           )
@@ -1860,6 +1829,22 @@ export default function SettingsApp({
                 </div>
               </section>
 
+              <Group title="Что используется">
+                <Row label="Режим работы" hint={mode ? MODE_HINTS[mode] : "Модель и голос настроены отдельно. Их можно объединить одним режимом."}>
+                  <button type="button" className="btn" onClick={() => setSection("model")}>Сменить режим</button>
+                </Row>
+                <Row
+                  label="Распознавание"
+                  hint={liveSpeech ? "Разговор идёт через Google. Для отклика на имя нужны локальные модели." : "Для разговора нужны GigaAM и Silero VAD, даже если подключено облако."}
+                >
+                  <span>{liveSpeech ? (view.hasGeminiKey ? "Gemini Live: ключ сохранён" : "Gemini Live: нет ключа") : offlineSpeech || !draft.voice.cloudStt ? "На компьютере" : "На компьютере + Jarvis Cloud"}</span>
+                </Row>
+                <Row label="Голосовые модели" hint="GigaAM и Silero VAD нужны, чтобы слышать вас. Supertonic отвечает голосом без сети.">
+                  <span>{offlineVoiceAssets.length === 0 ? "Статус недоступен" : offlineVoiceReady ? "Пакет скачан" : "Пакет скачан не полностью"}</span>
+                </Row>
+                <p className="note">Изменения применяются после «Сохранить». При смене режима, устройств или параметров Gemini Live текущий разговор перезапускается.</p>
+              </Group>
+
               <Group title="Речь">
                 <Row
                   label="Озвучивать ответы в чате"
@@ -1871,22 +1856,24 @@ export default function SettingsApp({
                     onChange={(v) => set((s) => ({ ...s, voice: { ...s.voice, autoSpeakReplies: v } }))}
                   />
                 </Row>
+                <p className="note">Громкость регулируется в системном микшере. Чтобы прервать голосовой ответ, начните говорить; Джарвис отличает речь от фоновых звуков.</p>
                 <Row
                   label="Скорость речи"
-                  hint={`Диапазон 0,6× – 1,8× · сейчас ${draft.voice.ttsRate.toFixed(2).replace(".", ",")}×`}
+                  hint={liveSpeech ? "Темп разговора Gemini Live задаёт Google." : "Доступный диапазон зависит от выбранного голоса."}
                 >
                   <div className="inline">
                     <input
                       className="slider"
                       type="range"
-                      min={0.6}
-                      max={1.8}
+                      min={rateMin}
+                      max={rateMax}
                       step={0.05}
-                      value={draft.voice.ttsRate}
+                      value={shownRate}
+                      disabled={draft.voice.ttsVoice.startsWith("gemini:")}
                       aria-label="Скорость речи"
                       onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, ttsRate: Number(e.target.value) } }))}
                     />
-                    <span className="slider-readout mono">{draft.voice.ttsRate.toFixed(2).replace(".", ",")}×</span>
+                    <span className="slider-readout mono">{draft.voice.ttsVoice.startsWith("gemini:") ? "Gemini задаёт сам" : `${shownRate.toFixed(2).replace(".", ",")}×`}</span>
                   </div>
                 </Row>
               </Group>
@@ -1899,13 +1886,13 @@ export default function SettingsApp({
                     onChange={(v) => set((s) => ({ ...s, voice: { ...s.voice, enabled: v } }))}
                   />
                 </Row>
-                <Row
+                {(!mode || mode === "own") && !offlineSpeech && <Row
                   label="Как разговаривать"
                   hint={
                     draft.voice.engine === "auto"
                       ? "С ключом используется Gemini Live, без ключа речь распознаётся на компьютере."
                       : draft.voice.engine === "gemini-live"
-                      ? "Gemini Live: живой разговор голосом с ответом за долю секунды, перебивать можно в любой момент. Быстрые действия делает сам, сложные отдаёт главному агенту. Нужен ключ Gemini; звук уходит в Google."
+                      ? "Gemini Live: микрофон передаёт звук в Google. Нужен ключ Google AI Studio."
                       : "Обычный: речь распознаётся на компьютере, отвечает выбранная модель, говорит выбранный голос."
                   }
                 >
@@ -1913,17 +1900,17 @@ export default function SettingsApp({
                     label="Как разговаривать"
                     value={draft.voice.engine === "realtime" ? "local" : draft.voice.engine}
                     options={[
-                      { id: "auto", label: "Авто" },
+                      ...(!mode ? [{ id: "auto" as const, label: "Авто" }] : []),
                       { id: "local", label: "Обычный" },
                       { id: "gemini-live", label: "Gemini Live" },
                     ]}
                     onChange={(engine) => set((s) => ({ ...s, voice: { ...s.voice, engine } }))}
                   />
-                </Row>
-                {(draft.voice.engine === "gemini-live" || (draft.voice.engine === "auto" && view.hasGeminiKey)) && (
+                </Row>}
+                {liveSpeech && (
                   <>
                     {!view.hasGeminiKey && (
-                      <p className="error-text">Добавьте ключ Gemini ниже, в «Облачных голосах», или в разделе «Модель».</p>
+                      <p className="error-text">Добавьте ключ Gemini в разделе «Режим работы» или ниже, в «Облачной озвучке».</p>
                     )}
                     <Row label="Модель Live">
                       <select
@@ -1951,7 +1938,7 @@ export default function SettingsApp({
                     </Row>
                   </>
                 )}
-                {view.geminiUsage && (
+                {liveSpeech && view.geminiUsage && (
                   <Row label="Токены Gemini Live" hint="Последний отчёт Google, не остаток квоты.">
                     <div>
                       Вход: {liveTokenBreakdown(view.geminiUsage.promptTokenCount, view.geminiUsage.promptTokensDetails)}<br />
@@ -1963,7 +1950,7 @@ export default function SettingsApp({
                 {draft.voice.engine !== "realtime" && (
                   <Row
                     label="Откликаться на имя"
-                    hint="Скажите «Джарвис, …». Выполнив просьбу, он снова ждёт имени. «Пауза», «дальше», «назад» работают и без имени."
+                    hint="Микрофон остаётся включённым и ждёт «Джарвис». Для этого нужны скачанные GigaAM и Silero VAD."
                   >
                     <Switch
                       label="Откликаться на имя"
@@ -1972,7 +1959,7 @@ export default function SettingsApp({
                     />
                   </Row>
                 )}
-                {(draft.voice.engine === "local" || (draft.voice.engine === "auto" && !view.hasGeminiKey)) && (
+                {!liveSpeech && (
                   <Row label="Приглушать музыку" hint="Пока вы говорите с Джарвисом, остальные приложения звучат тише.">
                     <Switch
                       label="Приглушать музыку"
@@ -2025,7 +2012,7 @@ export default function SettingsApp({
                   </Group>
 
                   <Group title="Распознавание речи">
-                    <Row
+                    {!mode && !offlineSpeech && !liveSpeech && <Row
                       label="Распознавание Яндекса"
                       hint="Готовая просьба уходит ещё и в SpeechKit через Jarvis Cloud, это бесплатно. Имя «Джарвис» слушает модель на компьютере, и она же отвечает, если сети нет."
                     >
@@ -2034,13 +2021,13 @@ export default function SettingsApp({
                         checked={draft.voice.cloudStt}
                         onChange={(v) => set((s) => ({ ...s, voice: { ...s.voice, cloudStt: v } }))}
                       />
-                    </Row>
+                    </Row>}
                     {sttModels.map((m) => (
                       <Row
                         key={m.id}
                         label={m.label}
                         hint={
-                          m.id === "gigaam-v4"
+                          m.kind === "vad" ? "Определяет начало и конец фразы на этом компьютере." : m.id === "gigaam-v4"
                             ? "Лучшее локальное распознавание русской и английской речи. Нужна для голосового режима без интернета."
                             : "Запасная модель для старых установок; для новых лучше GigaAM v4."
                         }
@@ -2050,38 +2037,8 @@ export default function SettingsApp({
                     ))}
                   </Group>
 
-                  <Group title="Голоса без интернета">
-                    <div className="voices" role="radiogroup" aria-label="Голос Джарвиса">
-                      {nonEdgeVoices.map((v) => {
-                        const on = draft.voice.ttsVoice === v.id;
-                        const key = `voice:${v.id}`;
-                        const pKey = `tts:${key}`;
-                        return (
-                          <div key={v.id || "auto"} className={`voice${on ? " is-on" : ""}`}>
-                            <button
-                              role="radio"
-                              aria-checked={on}
-                              className="voice-pick"
-                              onClick={() => set((s) => ({ ...s, voice: { ...s.voice, ttsVoice: v.id } }))}
-                            >
-                              <span className="voice-mark" aria-hidden="true" />
-                              <span className="voice-name">{v.name}</span>
-                            </button>
-                            <button
-                              className="play"
-                              aria-label={`Послушать: ${v.name}`}
-                              onClick={() =>
-                                preview.playing === pKey
-                                  ? preview.stop()
-                                  : void preview.play(key, v.id, draft.voice.ttsRate, samplePhrase)
-                              }
-                            >
-                              {preview.playing === pKey ? <span className="play-stop" /> : <span className="play-tri" />}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
+                  <details className="more">
+                    <summary>Дополнительные голоса для скачивания</summary>
                     {preview.error && <p className="error-text">{preview.error}</p>}
                     {ttsModels.some((m) => !m.installed) && (
                       <div className="packs">
@@ -2094,11 +2051,11 @@ export default function SettingsApp({
                           ))}
                       </div>
                     )}
-                  </Group>
+                  </details>
 
-                  <details className="more">
-                    <summary>Облачные голоса: Яндекс, Gemini, ElevenLabs, Azure</summary>
-                    <YandexVoice
+                  {!offlineSpeech && mode !== "cloud" && <details className="more">
+                    <summary>Облачная озвучка</summary>
+                    {!mode && <YandexVoice
                       has={view.hasYandexKey}
                       notify={notify}
                       onSaved={(id) => {
@@ -2110,23 +2067,23 @@ export default function SettingsApp({
                         loadVoices();
                         void refreshStored();
                       }}
-                    />
-                    <GeminiVoice
+                    />}
+                    {sharedGeminiKey ? (
+                      <p className="note">Ключ Gemini для модели, разговора и озвучки общий. Изменить его можно в разделе «Режим работы».</p>
+                    ) : <KeyField
+                      kind="gemini"
                       has={!!view.hasGeminiKey}
-                      voices={geminiTtsVoices}
-                      current={draft.voice.ttsVoice}
                       notify={notify}
-                      onSaved={(id) => {
+                      onSaved={() => {
                         loadVoices();
                         void refreshStored();
-                        void useCloudVoice(id);
+                        useCloudVoice("gemini:Charon");
                       }}
                       onCleared={() => {
                         loadVoices();
                         void refreshStored();
                       }}
-                      onPick={(id) => set((s) => ({ ...s, voice: { ...s.voice, ttsVoice: id } }))}
-                    />
+                    />}
                     <ElevenVoice
                       has={view.hasElevenlabsKey}
                       notify={notify}
@@ -2154,7 +2111,7 @@ export default function SettingsApp({
                         void refreshStored();
                       }}
                     />
-                  </details>
+                  </details>}
                 </>
 
               <Group title="Устройства">
@@ -2179,7 +2136,7 @@ export default function SettingsApp({
                     </button>
                   </div>
                 </Row>
-                <Row label="Вывод звука">
+                <Row label="Вывод звука" hint="Для проверки нового устройства сначала сохраните настройки.">
                   <select
                     value={draft.voice.outputDevice}
                     onChange={(e) => set((s) => ({ ...s, voice: { ...s.voice, outputDevice: e.target.value } }))}
@@ -2210,33 +2167,30 @@ export default function SettingsApp({
           )}
 
           {section === "model" && (
+            <>
+            <Group title="Режим работы">
+              <Row label="Где работает Джарвис" hint={mode ? MODE_HINTS[mode] : "Выберите режим, чтобы настроить модель и голос вместе, или оставьте текущие настройки."}>
+                <Segmented<AssistantMode | ""> label="Режим работы" value={mode ?? ""} options={[...MODES]} onChange={(next) => { if (next) set((s) => chooseMode(s, next, view.presets)); }} />
+              </Row>
+              <Row label="Речь и микрофон" hint={mode === "cloud" ? "Для распознавания на компьютере сначала скачайте модели." : "Здесь можно скачать голосовые модели и проверить оборудование."}>
+                <button type="button" className="btn" onClick={() => setSection("voice")}>Настроить голос</button>
+              </Row>
+            </Group>
             <ModelSection
               provider={draft.provider}
-              presets={view.presets}
+              presets={presetsForMode(view.presets, mode)}
               preset={preset}
               hasLlmKey={view.hasLlmKey}
-              llmKeyMatchesOrigin={
-                (view.llmKeyMatchesOrigin ?? view.hasLlmKey) &&
-                draft.provider.preset === view.settings.provider.preset &&
-                draft.provider.baseUrl.trim() === view.settings.provider.baseUrl.trim()
-              }
+              llmKeyMatchesOrigin={view.hasLlmKey && (view.llmKeyOrigin === undefined
+                ? (view.llmKeyMatchesOrigin ?? true) && draft.provider.preset === view.settings.provider.preset && draft.provider.baseUrl.trim() === view.settings.provider.baseUrl.trim()
+                : !view.llmKeyOrigin || view.llmKeyOrigin === providerOrigin)}
               busy={busy}
               onPatchProvider={patchProvider}
               onTest={() => void test()}
               onUseOfflineModel={useOfflineModel}
-              offlineVoicePack={{
-                ready: offlineVoiceReady,
-                loading: offlineVoiceAssets.length === 0,
-                sizeLabel: offlineVoiceAssets.length === 0 ? "…" : mb(offlineVoiceSize),
-                downloading: offlinePackActive,
-                percent: offlineVoicePercent,
-                error: offlineVoiceError,
-                onDownload: () => void downloadOfflinePack(),
-                onCancel: () => void invoke("stt_download_cancel"),
-              }}
               qaMock={qaModelMock}
               renderKeyField={(baseUrl) =>
-                draft.provider.preset === "gemini" || draft.provider.preset === "auto" ? (
+                sharedGeminiKey ? (
                   <KeyField
                     kind="gemini"
                     has={!!view.hasGeminiKey}
@@ -2256,6 +2210,7 @@ export default function SettingsApp({
                 )
               }
             />
+            </>
           )}
 
           {section === "behaviour" && (
@@ -2268,7 +2223,7 @@ export default function SettingsApp({
                   </div>
                   <h2>Полное управление</h2>
                   <p>
-                    Окна, программы, файлы и таймеры — без лишних вопросов. Удаление, покупки и отправку сообщений Джарвис всё равно
+                    Окна, программы, файлы и таймеры без лишних вопросов. Удаление, покупки и отправку сообщений Джарвис всё равно
                     сначала покажет {vy ? "вам" : "тебе"}.
                   </p>
                 </div>

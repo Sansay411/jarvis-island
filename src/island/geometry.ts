@@ -24,6 +24,10 @@ export interface Dims {
   h: number;
 }
 
+export function shellReady(w: number, h: number, targetW: number, targetH: number): boolean {
+  return Math.abs(w - targetW) <= 12 && Math.abs(h - targetH) <= 8;
+}
+
 export interface NotchGeometry {
   has_notch: boolean;
   notch_width: number;

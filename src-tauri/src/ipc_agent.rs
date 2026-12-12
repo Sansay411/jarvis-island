@@ -79,6 +79,7 @@ pub struct SettingsView {
     pub presets: &'static [ProviderPreset],
     pub has_llm_key: bool,
     pub llm_key_matches_origin: bool,
+    pub llm_key_origin: String,
     pub has_voice_key: bool,
     pub has_azure_key: bool,
     pub azure_region: String,
@@ -115,6 +116,7 @@ fn settings_view(app: &AppHandle, store: &crate::store::Store) -> SettingsView {
         presets: PRESETS,
         has_llm_key,
         llm_key_matches_origin,
+        llm_key_origin: key_origin,
         has_voice_key: secrets::exists(secrets::VOICE_API_KEY),
         has_azure_key: crate::voice::azure::configured(),
         azure_region,
@@ -136,19 +138,41 @@ pub async fn settings_save(app: AppHandle, state: State<'_, AppState>, settings:
 fn voice_refresh_needed(old: &Settings, settings: &Settings) -> bool {
     serde_json::to_value(&old.voice).ok() != serde_json::to_value(&settings.voice).ok()
         || old.persona.address != settings.persona.address
-        || crate::store::settings::is_compact_offline_model(&old.provider.model)
-            != crate::store::settings::is_compact_offline_model(&settings.provider.model)
+        || old.local_speech_only() != settings.local_speech_only()
+        || old.provider.mode != settings.provider.mode
 }
 
-fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings) -> AppResult<()> {
+fn live_voice_restart_needed(old: &Settings, settings: &Settings) -> bool {
+    matches!(settings.voice.engine.as_str(), "auto" | "gemini-live")
+        && (old.voice.live_model != settings.voice.live_model || old.voice.live_voice != settings.voice.live_voice)
+}
+
+fn validate_settings_for_save(settings: &Settings) -> AppResult<()> {
+    if settings.local_mode() {
+        if !ai::is_loopback_url(&settings.provider.effective_base_url()) {
+            return Err(AppError::invalid("Для локального режима укажите адрес модели на этом компьютере"));
+        }
+        if settings.provider.model.trim().is_empty() {
+            return Err(AppError::invalid("Выберите модель для ответов в разделе «Режим работы»"));
+        }
+    }
+    Ok(())
+}
+
+fn save_settings(app: AppHandle, store: &crate::store::Store, mut settings: Settings) -> AppResult<()> {
     static SETTINGS_EDIT: parking_lot::Mutex<()> = parking_lot::const_mutex(());
     let _edit = SETTINGS_EDIT.lock();
     let old = store.settings();
+    settings.apply_mode();
+    validate_settings_for_save(&settings)?;
     if old.launch_at_startup != settings.launch_at_startup {
         crate::sync_autostart(&app, settings.launch_at_startup)
             .map_err(|e| AppError::platform(format!("Автозапуск: {e}")))?;
     }
     store.save_settings(&settings)?;
+    if settings.local_speech_only() && !old.local_speech_only() {
+        app.state::<Arc<crate::voice::VoiceManager>>().stop_speaking();
+    }
     if old.shortcuts.workspace != settings.shortcuts.workspace
         || old.shortcuts.voice != settings.shortcuts.voice
         || old.shortcuts.clipboard != settings.shortcuts.clipboard
@@ -165,7 +189,9 @@ fn save_settings(app: AppHandle, store: &crate::store::Store, settings: Settings
     let voice_changed = voice_refresh_needed(&old, &settings);
     let _ = app.emit("settings:changed", ());
     if voice_changed {
-        app.state::<Arc<crate::voice::VoiceManager>>().apply_settings();
+        app.state::<Arc<crate::voice::VoiceManager>>().apply_edited_settings(
+            live_voice_restart_needed(&old, &settings) || old.provider.mode != settings.provider.mode,
+        );
     }
     Ok(())
 }
@@ -230,7 +256,7 @@ fn save_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind, v
     if matches!(kind, SecretKind::Gemini) {
         crate::voice::gemini_tts::forget_refusal();
     }
-    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
+    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs | SecretKind::Gemini) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
     }
     let _ = app.emit("settings:changed", ());
@@ -253,7 +279,7 @@ fn clear_secret(app: &AppHandle, store: &crate::store::Store, kind: SecretKind) 
     if matches!(kind, SecretKind::Azure) {
         let _ = secrets::delete(secrets::AZURE_SPEECH_REGION);
     }
-    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs) {
+    if matches!(kind, SecretKind::Yandex | SecretKind::Azure | SecretKind::Elevenlabs | SecretKind::Gemini) {
         app.state::<Arc<crate::voice::VoiceManager>>().invalidate_tts_caches();
     }
     let _ = app.emit("settings:changed", ());
@@ -271,8 +297,9 @@ pub struct ProviderTest {
 
 /// Send a tiny request to verify endpoint, key and model.
 #[tauri::command]
-pub async fn provider_test(state: State<'_, AppState>) -> AppResult<ProviderTest> {
-    let settings = state.store.settings();
+pub async fn provider_test(state: State<'_, AppState>, settings: Option<Settings>) -> AppResult<ProviderTest> {
+    let mut settings = settings.unwrap_or_else(|| state.store.settings());
+    settings.apply_mode();
     let client = ai::client_from_settings(&settings, &state.store)?;
     let started = Instant::now();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -377,14 +404,33 @@ fn pull_line_value(line: &[u8]) -> Option<Value> {
     serde_json::from_str(line).ok()
 }
 
-async fn cancel_prepare(app: &AppHandle, root: &str, target: &str) -> AppError {
-    emit_pull(app, target, "Отменено", 0, 0, "cancelled", None);
+async fn cancel_prepare(root: &str, target: &str) -> AppError {
     let _ = ai::openai::http_client()
         .delete(format!("{root}/api/delete"))
+        .timeout(Duration::from_secs(5))
         .json(&json!({ "model": target }))
         .send()
         .await;
     AppError::Cancelled
+}
+
+async fn finish_ollama_pull<T>(
+    work: impl std::future::Future<Output = AppResult<T>>,
+    emit: impl FnOnce(&str, &'static str, Option<String>),
+) -> AppResult<T> {
+    let result = work.await;
+    match &result {
+        Ok(_) => emit("Готово", "done", None),
+        Err(AppError::Cancelled) => emit("Отменено", "cancelled", None),
+        Err(e) => emit("Ошибка", "error", Some(e.to_string())),
+    }
+    result
+}
+
+fn emit_pull_finished(app: &AppHandle, model: &str, status: &str, state: &'static str, error: Option<String>) {
+    let mut current = OLLAMA_PULL.lock();
+    *current = None;
+    emit_pull(app, model, status, 0, 0, state, error);
 }
 
 /// Pull a model through Ollama's native API with progress events.
@@ -410,14 +456,10 @@ pub async fn ollama_pull(app: AppHandle, base_url: String, model: String) -> App
     };
 
     emit_pull(&app, &model, "Подключаюсь…", 0, 0, "downloading", None);
-    if ensure_ollama_running_cancellable(&root, &cancel).await.is_err() {
-        emit_pull(&app, &model, "Отменено", 0, 0, "cancelled", None);
-        *OLLAMA_PULL.lock() = None;
-        return Err(AppError::Cancelled);
-    }
-    let result = pull_ollama_model(&app, &root, &model, &model, cancel.clone(), true).await;
-    *OLLAMA_PULL.lock() = None;
-    result
+    finish_ollama_pull(async {
+        ensure_ollama_running_cancellable(&root, &cancel).await?;
+        pull_ollama_model(&app, &root, &model, &model, &cancel).await
+    }, |status, state, error| emit_pull_finished(&app, &model, status, state, error)).await
 }
 
 #[tauri::command]
@@ -459,6 +501,21 @@ async fn check_prepared_model_starts(root: &str, target: &str) -> Result<(), Str
     }
 }
 
+async fn prepared_model_exists(
+    cancel: &CancellationToken,
+    timeout: Duration,
+    show: impl std::future::Future<Output = reqwest::Result<reqwest::StatusCode>>,
+) -> AppResult<bool> {
+    let status = await_pull(cancel, timeout, show).await??;
+    if status.is_success() {
+        Ok(true)
+    } else if status == reqwest::StatusCode::NOT_FOUND {
+        Ok(false)
+    } else {
+        Err(AppError::Network(format!("Не удалось проверить установленную модель: HTTP {status}")))
+    }
+}
+
 /// Pull a base Ollama model and create JARVIS's derived variant with the
 /// larger context the desktop agent needs. The derived model reuses the same
 /// weights, so this costs only a few megabytes of metadata after the base pull.
@@ -491,51 +548,46 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
     };
 
     emit_pull(&app, &target, "Подключаюсь…", 0, 0, "downloading", None);
-    if ensure_ollama_running_cancellable(&root, &cancel).await.is_err() {
-        emit_pull(&app, &target, "Отменено", 0, 0, "cancelled", None);
-        *OLLAMA_PULL.lock() = None;
-        return Err(AppError::Cancelled);
-    }
-    let result = async {
+    finish_ollama_pull(async {
+        ensure_ollama_running_cancellable(&root, &cancel).await?;
         // Reuse an already prepared JARVIS model instead of overwriting it:
         // deleting a model that existed before this command would destroy user data.
-        let existing = ai::openai::http_client()
-            .post(format!("{root}/api/show"))
-            .json(&json!({ "model": target }))
-            .send()
-            .await;
-        if existing.is_ok_and(|r| r.status().is_success()) {
+        let existing = prepared_model_exists(&cancel, Duration::from_secs(10), async {
+            ai::openai::http_client()
+                .post(format!("{root}/api/show"))
+                .json(&json!({ "model": target }))
+                .send()
+                .await
+                .map(|r| r.status())
+        }).await?;
+        if existing {
             emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
             let checked = tokio::select! {
-                _ = cancel.cancelled() => {
-                    emit_pull(&app, &target, "Отменено", 0, 0, "cancelled", None);
-                    return Err(AppError::Cancelled);
-                }
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
                 r = check_prepared_model_starts(&root, &target) => r,
             };
             match checked {
-                Ok(()) => {
-                    emit_pull(&app, &target, "Модель уже установлена", 0, 0, "done", None);
-                    return Ok(target);
-                }
+                Ok(()) => return Ok(target.clone()),
                 Err(_) => {
                     // A partial or stale JARVIS-managed derivative is cheap to
                     // recreate: its weights remain shared with the base model.
                     let _ = ai::openai::http_client()
                         .delete(format!("{root}/api/delete"))
+                        .timeout(Duration::from_secs(5))
                         .json(&json!({ "model": target }))
                         .send()
                         .await;
                 }
             }
         }
-        pull_ollama_model(&app, &root, &model, &target, cancel.clone(), false).await?;
+        pull_ollama_model(&app, &root, &model, &target, &cancel).await?;
         if cancel.is_cancelled() {
-            return Err(cancel_prepare(&app, &root, &target).await);
+            return Err(AppError::Cancelled);
         }
         emit_pull(&app, &target, "Настраиваю контекст…", 0, 0, "downloading", None);
         let create = ai::openai::http_client()
             .post(format!("{root}/api/create"))
+            .timeout(Duration::from_secs(120))
             .json(&json!({
                 "model": target,
                 "from": model,
@@ -547,41 +599,39 @@ pub async fn ollama_prepare(app: AppHandle, base_url: String, model: String, tar
             }))
             .send();
         let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(cancel_prepare(&app, &root, &target).await),
+            _ = cancel.cancelled() => return Err(cancel_prepare(&root, &target).await),
             r = create => r.map_err(AppError::from)?,
         };
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = tokio::select! {
+            _ = cancel.cancelled() => return Err(cancel_prepare(&root, &target).await),
+            r = response.text() => r?,
+        };
         if !status.is_success() {
             let detail = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
                 .unwrap_or_else(|| format!("Ollama ответила HTTP {status}"));
-            emit_pull(&app, &target, "Ошибка", 0, 0, "error", Some(detail.clone()));
             return Err(AppError::Network(detail));
         }
         emit_pull(&app, &target, "Проверяю запуск…", 0, 0, "downloading", None);
         let checked = tokio::select! {
-            _ = cancel.cancelled() => return Err(cancel_prepare(&app, &root, &target).await),
+            _ = cancel.cancelled() => return Err(cancel_prepare(&root, &target).await),
             r = check_prepared_model_starts(&root, &target) => r,
         };
         let check_error = checked.err();
         if let Some(detail) = check_error {
             let _ = ai::openai::http_client()
                 .delete(format!("{root}/api/delete"))
+                .timeout(Duration::from_secs(5))
                 .json(&json!({ "model": target }))
                 .send()
                 .await;
             let detail = format!("Модель скачалась, но не запустилась: {detail}");
-            emit_pull(&app, &target, "Ошибка", 0, 0, "error", Some(detail.clone()));
             return Err(AppError::Network(detail));
         }
-        emit_pull(&app, &target, "Готово", 0, 0, "done", None);
-        Ok(target)
-    }
-    .await;
-    *OLLAMA_PULL.lock() = None;
-    result
+        Ok(target.clone())
+    }, |status, state, error| emit_pull_finished(&app, &target, status, state, error)).await
 }
 
 fn track_layer_progress(layers: &mut HashMap<String, (u64, u64)>, digest: &str, status: &str, done: u64, total: u64) -> (u64, u64) {
@@ -592,45 +642,49 @@ fn track_layer_progress(layers: &mut HashMap<String, (u64, u64)>, digest: &str, 
     if (status_lower.contains("already exists") || status_lower.contains("using existing")) && entry.1 > 0 {
         entry.0 = entry.1;
     }
-    let aggregate_done = layers.values().map(|(done, _)| *done).sum::<u64>();
-    let aggregate_total = layers.values().map(|(_, total)| *total).sum::<u64>();
+    let aggregate_done = layers.values().map(|(done, _)| *done).fold(0, u64::saturating_add);
+    let aggregate_total = layers.values().map(|(_, total)| *total).fold(0, u64::saturating_add);
     if aggregate_total > 0 { (aggregate_done.min(aggregate_total), aggregate_total) } else { (done, total) }
 }
 
-async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model: &str, cancel: CancellationToken, emit_done: bool) -> AppResult<()> {
-    let response = ai::openai::http_client()
+async fn await_pull<T>(
+    cancel: &CancellationToken,
+    timeout: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> AppResult<T> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AppError::Cancelled),
+        result = tokio::time::timeout(timeout, work) => result
+            .map_err(|_| AppError::Timeout("Ollama не прислала данные вовремя".into())),
+    }
+}
+
+async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model: &str, cancel: &CancellationToken) -> AppResult<()> {
+    let request = ai::openai::http_client()
         .post(format!("{root}/api/pull"))
         .json(&json!({ "model": model, "stream": true }))
-        .send()
-        .await
-        .map_err(AppError::from)?;
+        .send();
+    let response = await_pull(cancel, Duration::from_secs(60), request).await??;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let body = await_pull(cancel, Duration::from_secs(10), response.text()).await?.unwrap_or_default();
         let detail = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| format!("Ollama ответила HTTP {status}"));
-        emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(detail.clone()));
         return Err(AppError::Network(detail));
     }
 
     let mut stream = response.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    let mut saw_success = false;
     let mut last_percent = None::<u64>;
     // Ollama reports every layer independently. Aggregate them so the UI does
     // not jump backwards when another digest starts or finishes.
     let mut layers: HashMap<String, (u64, u64)> = HashMap::new();
 
     loop {
-        let chunk = tokio::select! {
-            _ = cancel.cancelled() => {
-                emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
-                return Err(AppError::Cancelled);
-            }
-            chunk = stream.next() => chunk,
-        };
+        let chunk = await_pull(cancel, Duration::from_secs(120), stream.next()).await?;
         let Some(chunk) = chunk else { break };
         let chunk = chunk.map_err(AppError::from)?;
         buf.extend_from_slice(&chunk);
@@ -639,7 +693,6 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
             let Some(v) = pull_line_value(&line) else { continue };
             if let Some(error) = v.get("error").and_then(Value::as_str) {
                 let error = error.chars().take(240).collect::<String>();
-                emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(error.clone()));
                 return Err(AppError::Network(error));
             }
             let status_text = v.get("status").and_then(Value::as_str).unwrap_or("").to_string();
@@ -648,12 +701,7 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
             if let Some(digest) = v.get("digest").and_then(Value::as_str) {
                 (done, total) = track_layer_progress(&mut layers, digest, &status_text, done, total);
             }
-            if status_text.eq_ignore_ascii_case("success") {
-                saw_success = true;
-                if emit_done {
-                    emit_pull(app, event_model, "Готово", total.max(done), total.max(done), "done", None);
-                }
-            } else {
+            if !status_text.eq_ignore_ascii_case("success") {
                 let percent = if total > 0 { done.saturating_mul(100) / total } else { 0 };
                 if Some(percent) != last_percent || total == 0 {
                     emit_pull(app, event_model, if status_text.is_empty() { "Скачиваю…" } else { status_text.as_str() }, done, total, "downloading", None);
@@ -667,24 +715,14 @@ async fn pull_ollama_model(app: &AppHandle, root: &str, model: &str, event_model
         if let Some(v) = pull_line_value(&buf) {
             if let Some(error) = v.get("error").and_then(Value::as_str) {
                 let error = error.chars().take(240).collect::<String>();
-                emit_pull(app, event_model, "Ошибка", 0, 0, "error", Some(error.clone()));
                 return Err(AppError::Network(error));
-            }
-            if v.get("status").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("success")) {
-                saw_success = true;
             }
         }
     }
     if cancel.is_cancelled() {
-        emit_pull(app, event_model, "Отменено", 0, 0, "cancelled", None);
         return Err(AppError::Cancelled);
     }
-    if emit_done {
-        // Ollama sometimes ends an already-present pull without an explicit
-        // success line; either way the model is usable when the stream closes.
-        let _ = saw_success;
-        emit_pull(app, event_model, "Готово", 0, 0, "done", None);
-    }
+    // Ollama sometimes ends an already-present pull without an explicit success line.
     Ok(())
 }
 
@@ -954,7 +992,86 @@ pub fn welcome_complete(app: AppHandle, state: State<'_, AppState>) -> AppResult
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn pull_emits_a_terminal_state_even_before_the_first_response() {
+        let cancel = CancellationToken::new();
+        let work = await_pull(&cancel, Duration::from_secs(60), std::future::pending::<()>());
+        let stop = async { tokio::task::yield_now().await; cancel.cancel() };
+        let mut events = Vec::new();
+        let (result, ()) = tokio::join!(finish_ollama_pull(work, |_, state, error| events.push((state, error))), stop);
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert_eq!(events, [("cancelled", None)]);
+
+        let result = finish_ollama_pull(
+            await_pull(&CancellationToken::new(), Duration::ZERO, std::future::pending::<()>()),
+            |_, state, error| events.push((state, error)),
+        ).await;
+        assert!(matches!(result, Err(AppError::Timeout(_))));
+        assert!(matches!(&events[1..], [("error", Some(_))]));
+
+        finish_ollama_pull(std::future::ready(Ok(())), |_, state, error| events.push((state, error))).await.unwrap();
+        assert_eq!(events[2..], [("done", None)]);
+    }
+
+    #[tokio::test]
+    async fn only_a_not_found_response_marks_the_prepared_model_absent() {
+        let cancel = CancellationToken::new();
+        let timeout = Duration::from_secs(10);
+        let absent = prepared_model_exists(&cancel, timeout, std::future::ready(Ok(reqwest::StatusCode::NOT_FOUND))).await;
+        assert!(!absent.unwrap());
+        let found = prepared_model_exists(&cancel, timeout, std::future::ready(Ok(reqwest::StatusCode::OK))).await;
+        assert!(found.unwrap());
+        let failed = prepared_model_exists(&cancel, timeout, std::future::ready(Ok(reqwest::StatusCode::SERVICE_UNAVAILABLE))).await;
+        assert!(matches!(failed, Err(AppError::Network(_))));
+        let delayed = prepared_model_exists(&cancel, Duration::ZERO, std::future::pending()).await;
+        assert!(matches!(delayed, Err(AppError::Timeout(_))));
+    }
+
+    #[tokio::test]
+    async fn silent_ollama_request_has_a_deadline_and_can_be_cancelled() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let result = super::await_pull(&cancel, std::time::Duration::ZERO, std::future::pending::<()>()).await;
+        assert!(matches!(result, Err(crate::error::AppError::Timeout(_))));
+        cancel.cancel();
+        let result = super::await_pull(&cancel, std::time::Duration::from_secs(60), std::future::ready(())).await;
+        assert!(matches!(result, Err(crate::error::AppError::Cancelled)));
+    }
+
+    #[test]
+    fn oversized_ollama_counters_saturate() {
+        let mut layers = std::collections::HashMap::new();
+        super::track_layer_progress(&mut layers, "a", "", u64::MAX, u64::MAX);
+        assert_eq!(super::track_layer_progress(&mut layers, "b", "", 1, 2), (u64::MAX, u64::MAX));
+    }
     use super::*;
+
+    #[test]
+    fn saving_local_settings_requires_a_model() {
+        let mut settings = Settings::default();
+        settings.provider.mode = "local".into();
+        settings.provider.preset = "ollama".into();
+        for model in ["", "   "] {
+            settings.provider.model = model.into();
+            let error = validate_settings_for_save(&settings).unwrap_err();
+            assert_eq!(error.to_string(), "Выберите модель для ответов в разделе «Режим работы»");
+        }
+        settings.provider.model = "qwen:7b".into();
+        assert!(validate_settings_for_save(&settings).is_ok());
+    }
+
+    #[test]
+    fn live_voice_selection_needs_another_session_but_chat_voice_does_not() {
+        let mut old = Settings::default();
+        old.voice.engine = "gemini-live".into();
+        let mut new = old.clone();
+        new.voice.tts_rate = 1.5;
+        assert!(voice_refresh_needed(&old, &new));
+        assert!(!live_voice_restart_needed(&old, &new));
+        new.voice.live_voice = "Aoede".into();
+        assert!(live_voice_restart_needed(&old, &new));
+        new.voice.engine = "local".into();
+        assert!(!live_voice_restart_needed(&old, &new));
+    }
 
     #[test]
     fn compact_mode_switch_refreshes_voice_even_when_voice_settings_are_unchanged() {
